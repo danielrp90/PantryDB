@@ -183,6 +183,7 @@ class GoogleKeep:
                 item = next(item for item in note_object.items if item.text == category)
                 item.indent(sub_item)
         # Sync the changes
+        note_object.sort_items()
         self.keep.sync()
         return self.parse_list(list_id)
         

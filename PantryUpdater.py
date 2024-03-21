@@ -1,11 +1,11 @@
 import os
+import load_dotenv
 import configparser
 import math
 import re
 from GoogleKeepApi import GoogleKeep
 from KrogerApi import KrogerAPI
 import DbApi
-
 class PantryManager:
     def __init__(self):
         self.config = configparser.ConfigParser()
@@ -182,50 +182,56 @@ class PantryManager:
                     category_found = True
         return formatted_list  
     
-    def main(self):
+    def main(self) -> None:
         """
         The main function to execute the whole process.
         """
-        gk_logged_in = self.gk.login(self.email, self.password)
-        if gk_logged_in:
-            # Create table timestamp connection
-            table_timestamps = DbApi.TableTimestamps(self.db)
+        if not self.gk.login(self.email, self.password):
+            raise Exception("Failed to log in")
 
-            # Proccess Grocery List within Google Keep
-            gk_gl_dict = self.get_google_keep_data("Grocery List")
-            self.gk.modify_list(self.gk.get_list("Pantry List"),add_items=gk_gl_dict['checked_items'],remove_items=gk_gl_dict['unchecked_items'])
-            self.gk.remove_checked_items(gk_gl_dict['list_id'])
-            # Proccess Pantry List within Google Keep
-            gk_pl_dict = self.get_google_keep_data("Pantry List")
-            self.gk.modify_list(self.gk.get_list("Grocery List"),add_items=gk_pl_dict['checked_items'],remove_items=gk_pl_dict['unchecked_items'])
-            self.gk.remove_checked_items(gk_pl_dict['list_id'])
+        table_timestamps = DbApi.TableTimestamps(self.db)
 
-            #Get Final GK Lists
-            gk_gl_dict = self.get_google_keep_data("Grocery List")
-            gk_pl_dict = self.get_google_keep_data("Pantry List")
+        self.process_list("Grocery List", table_timestamps)
+        self.process_list("Pantry List", table_timestamps)
 
-            # Check timestamp for DB GroceryList vs GK list
-            gl_db_update = table_timestamps.should_update("GroceryList", gk_gl_dict['timestamp'])
-            if gl_db_update:
-                gl_insert_items = self.enrich_list_items(gk_gl_dict['unchecked_items'])
-                self.update_db_list("GroceryList",gl_insert_items)
-            # Check timestamp for DB PantryList vs GK list
-            pl_db_update = table_timestamps.should_update("PantryList", gk_pl_dict['timestamp'])
-            if pl_db_update:
-                pl_insert_items = self.enrich_list_items(gk_pl_dict['unchecked_items'])
-                self.update_db_list("PantryList",pl_insert_items)
-            
-            # Format and update gk lists into categories
-            pl_list = self.format_db_list("PantryList")
-            checked_items, unchecked_items, final_pl_timestamp = self.gk.format_list("Pantry List",pl_list)
+        print("Your lists have been synced")
 
-            gl_list = self.format_db_list("GroceryList")
-            checked_items, unchecked_items, final_pl_timestamp = self.gk.format_list("Grocery List",gl_list)
-            
-            # Update timestamps
-            table_timestamps.safe_update_table("GroceryList", gk_gl_dict['timestamp'])
-            table_timestamps.safe_update_table("PantryList", final_pl_timestamp)
-            print("Your lists have been synced")
+    def process_list(self, list_name: str, table_timestamps: DbApi.TableTimestamps) -> None:
+        """
+        Process a list (either Grocery List or Pantry List).
+        """
+        db_list_name = list_name.replace(" ","")
+        gk_list_dict = self.get_google_keep_data(list_name)
+        if "Grocery" in list_name:
+            self.gk.modify_list(self.gk.get_list("Pantry List"), add_items=gk_list_dict['checked_items'], remove_items=gk_list_dict['unchecked_items'])
+        else:
+            self.gk.modify_list(self.gk.get_list("Grocery List"), add_items=gk_list_dict['checked_items'], remove_items=gk_list_dict['unchecked_items'])
+        self.gk.remove_checked_items(gk_list_dict['list_id'])
+
+        # Get Final GK Lists
+        gk_list_dict = self.get_google_keep_data(list_name)
+
+        # Check timestamp for DB list vs GK list
+        db_list_update = table_timestamps.should_update(db_list_name, gk_list_dict['timestamp'])
+        if db_list_update:
+            insert_items = self.enrich_list_items(gk_list_dict['unchecked_items'])
+            self.update_db_list(db_list_name, insert_items)
+
+        # Format and update gk lists into categories
+        db_list = self.format_db_list(db_list_name)
+        checked_items, unchecked_items, final_timestamp = self.gk.format_list(list_name, db_list)
+
+        # Update timestamps
+        self.update_timestamps(table_timestamps, db_list_name, final_timestamp)
+
+    def update_timestamps(self, table_timestamps: DbApi.TableTimestamps, list_name: str, timestamp: str) -> None:
+        """
+        Update the timestamps for a list.
+        """
+        try:
+            table_timestamps.safe_update_table(list_name, timestamp)
+        except Exception as e:
+            print(f"Failed to update timestamps for {list_name}: {e}")
 
 if __name__ == '__main__':
     pantry_manager = PantryManager()
