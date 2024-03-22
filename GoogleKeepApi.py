@@ -58,6 +58,7 @@ class GoogleKeep:
             if note.title == list_name:
                 if note.trashed:
                     note.untrash()
+                note.sort_items()
                 self.keep.sync()
                 return note.id
             

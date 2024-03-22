@@ -220,9 +220,11 @@ class PantryManager:
             insert_items = self.enrich_list_items(gk_list_dict['unchecked_items'])
             self.update_db_list(db_list_name, insert_items)
         # Format and update gk lists into categories
-        db_list = self.format_db_list(db_list_name)
-        checked_items, unchecked_items, final_timestamp = self.gk.format_list(list_name, db_list)
-
+        if "Pantry" in list_name:
+            db_list = self.format_db_list(db_list_name)
+            checked_items, unchecked_items, final_timestamp = self.gk.format_list(list_name, db_list)
+        else:
+            final_timestamp = gk_list_dict['timestamp']
         # Update timestamps
         self.update_timestamps(table_timestamps, db_list_name, final_timestamp)
 
