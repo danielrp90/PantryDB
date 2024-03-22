@@ -194,7 +194,10 @@ class PantryManager:
         self.process_list("Grocery List", table_timestamps)
         self.process_list("Pantry List", table_timestamps)
 
-        print("Your lists have been synced")
+        table_manager = DbApi.TableListManger(self.db, 'GroceryList')
+        item_count, total_cost = table_manager.summarize_table()
+        print(f"Number of items: {item_count}")
+        print(f"Total cost: {total_cost}")
 
     def process_list(self, list_name: str, table_timestamps: DbApi.TableTimestamps) -> None:
         """
@@ -216,7 +219,6 @@ class PantryManager:
         if db_list_update:
             insert_items = self.enrich_list_items(gk_list_dict['unchecked_items'])
             self.update_db_list(db_list_name, insert_items)
-
         # Format and update gk lists into categories
         db_list = self.format_db_list(db_list_name)
         checked_items, unchecked_items, final_timestamp = self.gk.format_list(list_name, db_list)

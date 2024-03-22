@@ -207,34 +207,18 @@ class TableListManger():
             return True
         else:
             return False
+    def summarize_table(self):
+        cursor = self.db_connection.cnxn.cursor()
+        cursor.execute(f"SELECT COUNT(*), SUM(Price*Quantity) FROM {self.table_name};")
+        result = cursor.fetchone()
+        item_count = result[0]
+        total_cost = result[1]
+        return item_count, total_cost
 if __name__ == '__main__':
     db = DBConnection()
     db.connect()
-    Plm = TableListManger(db, "PantryList")
-    Glm = TableListManger(db, "GroceryList")
-    Tsm = TableTimestamps(db)
-    # print(Lum.safe_update_table("Grocery List", datetime.datetime(2024, 3, 13, 13, 19, 42)))
-    item = {
-        'simple_id': 'milk',
-        'Product ID': None,
-        'Category': "['Natural & Organic', 'Dairy'],",
-        'Description': 'Simple Truth Organic® Whole Milk',
-        'Price': 3.99,
-        'Size': '1/2 gal',
-        'Stock': 'HIGH',
-        'Price/Size': 0.06234375
-    }
-
-    # Add the item to the PantryList table
-    Plm.safe_insert(
-        item['simple_id'],
-        item['Product ID'],
-        item['Category'],
-        item['Description'],
-        item['Price'],
-        item['Size'],
-        item['Stock'],
-        item['Price/Size']
-    )
-    Plm.safe_delete_item("milk")
+    table_manager = TableListManger(db, 'GroceryList')
+    item_count, total_cost = table_manager.summarize_table()
+    print(f"Number of items: {item_count}")
+    print(f"Total cost: {total_cost}")
     db.close()
