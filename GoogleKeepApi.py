@@ -100,7 +100,7 @@ class GoogleKeep:
                     else:
                         unchecked_items.append(item.text)
 
-            updated_timestamp = list_var.timestamps.updated
+            updated_timestamp = list_var.timestamps.edited
             updated_timestamp = updated_timestamp.strftime('%Y-%m-%d %H:%M:%S')
 
         return checked_items, unchecked_items, updated_timestamp
@@ -116,7 +116,7 @@ class GoogleKeep:
             remove_items (list): A list of items to remove from the list.
 
         Returns:
-            None
+            last_timestamp
         """
         note = self.keep.get(list_id)
         if add_items:
@@ -128,6 +128,7 @@ class GoogleKeep:
                 if list_item:
                     list_item.delete()
         self.keep.sync()
+        return note.timestamps.edited.strftime('%Y-%m-%d %H:%M:%S')
         
     def remove_checked_items(self, note_id):
         """
@@ -202,24 +203,8 @@ def main():
     gk = GoogleKeep()
     logged_in = gk.login()
     if logged_in:
-        list_id = gk.get_list("test")
+        list_id = gk.get_list("Test List")
         checked_items, unchecked_item, timestamp = gk.parse_list(list_id)
-        formatted_list = {}
-        formatted_list['Baking Goods'] = [{'id': 'Brown sugar', 'description': 'Wholesome Sweeteners Organic Light Brown Sugar', 'price': float('0.00'), 'size': '1', 'stock': None, 'price_per_size': float('0.00')}, {'id': 'Rice vinegar', 'description': 'Nakano Rice Vinegar - Vinegar - Case of 6 - 12 Fl oz.', 'price': float('0.00'), 'size': '1', 'stock': 'HIGH', 'price_per_size': float('0.00')}, {'id': 'Rye flour', 'description': 'King Arthur Flour Unbleached Bread Flour', 'price': float('0.00'), 'size': '5 lb', 'stock': 'HIGH', 'price_per_size': float('0.00')}]
-        formatted_list['Other'] = [{'id': 'Brown sugar', 'description': 'Wholesome Sweeteners Organic Light Brown Sugar', 'price': float('0.00'), 'size': '1', 'stock': None, 'price_per_size': float('0.00')}, {'id': 'Rice vinegar', 'description': 'Nakano Rice Vinegar - Vinegar - Case of 6 - 12 Fl oz.', 'price': float('0.00'), 'size': '1', 'stock': 'HIGH', 'price_per_size': float('0.00')}, {'id': 'Rye flour', 'description': 'King Arthur Flour Unbleached Bread Flour', 'price': float('0.00'), 'size': '5 lb', 'stock': 'HIGH', 'price_per_size': float('0.00')}]
-        gk.format_list("test", formatted_list)
-
-
-
-
-
-
-
-
-
-
-
-
-
+        print(gk.modify_list(list_id, add_items="[one]"))
 if __name__ == "__main__":
     main()
