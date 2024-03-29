@@ -54,7 +54,7 @@ class PantryManager:
 
     def search_kroger(self, simple_id):
         product_results = self.kroger.search_product(self.access_token, term=simple_id)
-        product_list = self.kroger.extract_product_info(product_results)
+        product_list = self.kroger.extract_product_info(product_results) if product_results else None
         item = self.kroger.item_selector(product_list)
         if item:
             item['simple_id'] = simple_id

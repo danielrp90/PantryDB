@@ -20,7 +20,7 @@ class KrogerAPI:
         self.client_secret = client_secret
         self.scope = scope
         
-    def handle_request_exception(exception):
+    def handle_request_exception(self, exception):
         if isinstance(exception, requests.exceptions.HTTPError):
             print(f"HTTP Error: {exception}")
         elif isinstance(exception, requests.exceptions.ConnectionError):
@@ -105,6 +105,10 @@ class KrogerAPI:
         # create params
         params = {}
         if term:
+            if term and len(term.split()) > 8:
+                print(f"Item exceeds the 8 word limit for searching")
+                term = ' '.join(term.split()[:8])
+                print(f"Using truncated term: {term}")
             params['filter.term'] = term
         if location_id:
             # params['filter.locationId'] = '01600264'
@@ -126,7 +130,7 @@ class KrogerAPI:
                 # send request
                 response = requests.get('https://api-ce.kroger.com/v1/products?filter.locationId=01600264', headers=headers, params=params)
                 response.raise_for_status()
-            except requests.exceptions as e:
+            except Exception as e:
                 self.handle_request_exception(e)
 
             # check for "invalid_token" error
