@@ -204,6 +204,7 @@ CONVERSION_FACTORS = {
     'kg': 56.323,
     'pt': 16,  # 1 pint = 16 oz
     'qt': 32,  # 1 quart = 32 oz
+    'ft': 1,
 }
 
 def convert_size(size_str, conversion_factors=CONVERSION_FACTORS):
