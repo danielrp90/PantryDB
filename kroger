@@ -1,4 +1,0 @@
-client_id : pantryandgrocerylist-58914bbab3bb35958777acd0212565a81710062050482304623
-client_secret : XM35RPQFqAj5leljpU9n5FKFL78fxWiEfBGfj00v
-scope : product.compact
-Grant_Type : authorization_code, client_credentials, refresh_token
