@@ -1,30 +1,18 @@
-import os
-import load_dotenv
-import configparser
 import math
 import re
 from GoogleKeepApi import GoogleKeep
-from KrogerApi import KrogerAPI
+from KrogerApi import KrogerApi
 import DbApi
+from Utility import Utilities
+
 class PantryManager:
     def __init__(self):
-        self.config = configparser.ConfigParser()
-        self.config_file = os.path.join(os.path.dirname(__file__), 'config.ini')
-        self.config.read(self.config_file)
-
+        self.utilities = Utilities()
+        self.config = self.utilities.config
         #GoogleKeep Configs
-        self.email = self.config['GoogleKeep']['email']
-        self.password = self.config['GoogleKeep']['password']
-
-        #Kroger Configs
-        self.client_id = self.config['Kroger']['client_id']
-        self.client_secret = self.config['Kroger']['client_secret']
-        self.scope = self.config['Kroger']['scope']
-
-        self.gk = GoogleKeep(self.email,self.password)
+        self.gk = GoogleKeep(self.utilities)
         try:
-            self.kroger = KrogerAPI(self.client_id, self.client_secret)
-            self.access_token = self.kroger.get_access_token()['access_token']
+            self.kroger = KrogerApi(self.utilities)
         except:
             pass
 
@@ -53,7 +41,7 @@ class PantryManager:
         return data_dict
 
     def search_kroger(self, simple_id):
-        product_results = self.kroger.search_product(self.access_token, term=simple_id)
+        product_results = self.kroger.search_product(term=simple_id)
         product_list = self.kroger.extract_product_info(product_results) if product_results else None
         item = self.kroger.item_selector(product_list)
         if item:
@@ -186,7 +174,7 @@ class PantryManager:
         """
         The main function to execute the whole process.
         """
-        if not self.gk.login(self.email, self.password):
+        if not self.gk.login():
             raise Exception("Failed to log in")
 
         table_timestamps = DbApi.TableTimestamps(self.db)

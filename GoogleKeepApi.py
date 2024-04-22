@@ -1,8 +1,7 @@
 import gkeepapi
-import configparser
-import os
-import datetime
+
 from typing import Tuple, List
+from Utility import Utilities
 
 class GoogleKeep:
     """
@@ -12,21 +11,23 @@ class GoogleKeep:
         api (gkeepapi.Keep): An instance of the gkeepapi.Keep class.
     """
 
-    def __init__(self, email=None, password=None):
+    def __init__(self, utilities=None, email=None, password=None):
         """
         Initialize the GoogleKeep object.
 
         Args:
+            utilities (Utilities): An instance of the Utilities class.
             email (str): The email address to use for logging in.
             password (str): The password to use for logging in.
         """
-        config = configparser.ConfigParser()
-        config_file = os.path.join(os.path.dirname(__file__), 'config.ini')
-        config.read(config_file)
+        if not utilities:
+            self.utilities = Utilities()
+        else:
+            self.utilities = utilities
         if not email:
-            self.email = config['GoogleKeep']['email']
+            self.email = self.utilities.get_config('GoogleKeep', 'email')
         if not password:
-            self.password = config['GoogleKeep']['password']
+            self.password = self.utilities.get_config('GoogleKeep', 'password')
         self.keep = gkeepapi.Keep()
         
 
