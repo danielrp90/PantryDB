@@ -1,13 +1,18 @@
 import pyodbc
 import datetime
+from Utility import Utilities
 
 class DBConnection:
     def __init__(self):
+        utils = Utilities()
+        server = utils.get_config("DB","server")
+        database = utils.get_config("DB","database")
+        uid = utils.get_config("DB","uid")
         drivers = pyodbc.drivers()
         self.cnxn = None
         if drivers:
             driver_name = drivers[0]
-            self.conn_string = f"DRIVER={driver_name};SERVER=DESKTOP-L2VHU0E;DATABASE=PantryDB;UID=DESKTOP-L2VHU0E\danp9;Trusted_Connection=Yes"
+            self.conn_string = f"DRIVER={driver_name};SERVER={server};DATABASE={database};UID={uid};Trusted_Connection=Yes"
 
     def connect(self):
         self.cnxn = pyodbc.connect(self.conn_string)

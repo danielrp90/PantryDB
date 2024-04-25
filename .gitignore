@@ -2,3 +2,5 @@ __pycache__
 .pyc
 config.ini
 config.ini
+credentials.json
+service_account_file.json
