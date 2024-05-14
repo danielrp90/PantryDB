@@ -11,6 +11,8 @@ class PantryManager:
         self.config = self.utilities.config
         #GoogleKeep Configs
         self.gk = GoogleKeep(self.utilities)
+        if not self.gk.login():
+            raise Exception("Failed to log in")
         try:
             self.kroger = KrogerApi(self.utilities)
         except:
@@ -107,7 +109,7 @@ class PantryManager:
             'stock': None,
             'price_per_size': '0.00'}
 
-        List_manager = DbApi.TableListManger(self.db, list_name)
+        List_manager = DbApi.TableListManager(self.db, list_name)
         List_manager.clear_table(list_name)
         for product in enriched_dict_list:
             if isinstance(product, dict):
@@ -150,7 +152,7 @@ class PantryManager:
             dict: A dictionary containing the formatted list data.
             formatted_list['Baking Goods']
         """
-        List_manager = DbApi.TableListManger(self.db, list_name)
+        List_manager = DbApi.TableListManager(self.db, list_name)
         list_data = List_manager.read_item()
         formatted_list = {}
         for item in list_data:
@@ -174,15 +176,12 @@ class PantryManager:
         """
         The main function to execute the whole process.
         """
-        if not self.gk.login():
-            raise Exception("Failed to log in")
-
         table_timestamps = DbApi.TableTimestamps(self.db)
 
         self.process_list("Grocery List", table_timestamps)
         self.process_list("Pantry List", table_timestamps)
 
-        table_manager = DbApi.TableListManger(self.db, 'GroceryList')
+        table_manager = DbApi.TableListManager(self.db, 'GroceryList')
         item_count, total_cost = table_manager.summarize_table()
         print(f"Number of items: {item_count}")
         print(f"Total cost: {total_cost}")

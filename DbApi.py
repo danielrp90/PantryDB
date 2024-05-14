@@ -93,7 +93,7 @@ class TableTimestamps:
             else:
                 return False
 
-class TableListManger():
+class TableListManager():
     def __init__(self, db_connection, table_name):
         self.db_connection = db_connection
         self.table_name = table_name
@@ -122,10 +122,58 @@ class TableListManger():
 
     def create_item(self, Simple_ID, Product_ID=None, Category=None, Description=None, Price=None, Size=None, Stock=None, Price_Per_Size=None, Quantity=1):
         cursor = self.db_connection.cnxn.cursor()
+        columns = ['Simple_ID']
+        values = [Simple_ID]
+        params = ['?']
+
+        if Product_ID is not None:
+            columns.append('Product_ID')
+            values.append(Product_ID)
+            params.append('?')
+
+        if Category is not None:
+            columns.append('Category')
+            values.append(Category)
+            params.append('?')
+
+        if Description is not None:
+            columns.append('Description')
+            values.append(Description)
+            params.append('?')
+
+        if Price is not None:
+            columns.append('Price')
+            values.append(Price)
+            params.append('?')
+
+        if Size is not None:
+            columns.append('Size')
+            values.append(Size)
+            params.append('?')
+
+        if Stock is not None:
+            columns.append('Stock')
+            values.append(Stock)
+            params.append('?')
+
+        if Price_Per_Size is not None:
+            columns.append('Price_Per_Size')
+            values.append(Price_Per_Size)
+            params.append('?')
+
+        if Quantity != 1:
+            columns.append('Quantity')
+            values.append(Quantity)
+            params.append('?')
+
+        column_str = ', '.join(columns)
+        param_str = ', '.join(params)
+
         cursor.execute(f"""
-            INSERT INTO {self.table_name} (Simple_ID, Product_ID, Category, Description, Price, Size, Stock, Price_Per_Size, Quantity)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
-        """, Simple_ID, Product_ID, Category, Description, Price, Size, Stock, Price_Per_Size, Quantity)
+            INSERT INTO {self.table_name} ({column_str})
+            VALUES ({param_str});
+        """, *values)
+
         self.db_connection.cnxn.commit()
         return True if cursor.rowcount > 0 else False
 
@@ -222,7 +270,7 @@ class TableListManger():
 if __name__ == '__main__':
     db = DBConnection()
     db.connect()
-    table_manager = TableListManger(db, 'GroceryList')
+    table_manager = TableListManager(db, 'GroceryList')
     item_count, total_cost = table_manager.summarize_table()
     print(f"Number of items: {item_count}")
     print(f"Total cost: {total_cost}")

@@ -1,61 +1,69 @@
-from AllRecipesApi import RecipeSearcher
+from GoogleKeepApi import GoogleKeep
 import DbApi
+from DbApi import TableTimestamps, TableListManager 
+from PantryUpdater import PantryManager
+from RecipeFinder import RecipeFinder
 
-class RecipeFinder:
-    def __init__(self, db_connection):
-        self.rs = RecipeSearcher()
-        self.db_connection = db_connection
+class MealPlanner:
+    def __init__(self):
+        self.gk = GoogleKeep()
+        self.gk.login()
+        self.pantry_manager = PantryManager()
+        # Initialize Recipe Finder
+        self.db = DbApi.DBConnection()
+        self.db.connect()
+        # Find recipes for each item on the list
+        # recipe_finder = RecipeFinder(self.db)
+        # for item in unchecked_items:
+        #     recipes = recipe_finder.find_recipes(item)
+        #     top_recipes = recipe_finder.recipe_ranker(recipes)
+        #     print(f"Recipes for {item}:")
+        #     for recipe in top_recipes:
+        #         print(recipe[0])
+        self.meal_planner_table_name = 'MealPlannerMains'
 
-    def search_ingredients(self, ingredients_dict):
-        found_ingredients = []
-        missing_ingredients = []
+    def get_main_ingredients(self):
+        self.list_id = self.gk.get_list(self.meal_planner_table_name)
+        _, self.main_ingredients, self.main_ingredients_timestamp = self.gk.parse_list(self.list_id)
 
-        for ingredient_name in ingredients_dict:
-            result = self.search_db(ingredient_name)
-            if result:
-                found_ingredients.append(ingredient_name)
-            else:
-                missing_ingredients.append(ingredient_name)
+    def add_items_to_planner(self, simple_id=None):
+        if not simple_id:
+            simple_id = self.main_ingredients
+        self.gk.modify_list(self.list_id, add_items=[simple_id])
 
-        return found_ingredients, missing_ingredients
+    def move_to_db(self):
+        self.update_pantry()
+        self.update_main_ingredients_table()
+    
+    def update_pantry(self):
+        db_list_name = "PantryList"
+        table_timestamps = DbApi.TableTimestamps(self.db)
+        db_list_update = table_timestamps.should_update(db_list_name, self.main_ingredients_timestamp)
+        if db_list_update:
+            pantry_insert_items = self.pantry_manager.enrich_list_items(self.main_ingredients)
+            self.pantry_manager.update_db_list(db_list_name, pantry_insert_items)
+            self.pantry_manager.update_timestamps(table_timestamps, db_list_name, self.main_ingredients_timestamp)
+        return True
+    
+    def update_main_ingredients_table(self):
+        db_list_name = self.meal_planner_table_name
+        table_timestamps = DbApi.TableTimestamps(self.db)
+        db_list_update = table_timestamps.should_update(db_list_name, self.main_ingredients_timestamp)
+        if db_list_update:
+            table_list_manager = DbApi.TableListManager(self.db, db_list_name)
+            for main_ingredient in self.main_ingredients:
+                table_list_manager.create_item(main_ingredient)
+            self.pantry_manager.update_timestamps(table_timestamps, db_list_name, self.main_ingredients_timestamp)
+        return
 
-    def search_db(self, ingredient_name):
-        table_manager = DbApi.TableListManger(self.db_connection, 'PantryList')
-        results = table_manager.read_item(Simple_ID=ingredient_name.lower())
-        return len(results) > 0
+    def mains_planner(self):
+        return
+    
+    def remove_items(self):
+        self.gk.remove_all_items(self.list_id)     
 
-    def find_recipes(self, query):
-        recipes = self.rs.search_and_get_ingredients(query)
-        recipe_dict = {}
-
-        for title, recipe in recipes.items():
-            url = recipe['url']
-            ingredients = recipe['ingredients']
-            found, missing = self.search_ingredients(ingredients)
-            score = len(found) / (len(found) + len(missing)) if (len(found) + len(missing)) > 0 else 0
-            recipe_dict[title] = {'url': url, 'found': found, 'missing': missing, 'score': score}
-
-        return recipe_dict
-
-    def recipe_ranker(self, recipe_dict):
-        sorted_recipes = sorted(recipe_dict.items(), key=lambda x: x[1]['score'], reverse=True)
-        top_three = sorted_recipes[:3]
-        return top_three
-
-# Usage
-db = DbApi.DBConnection()
-db.connect()
-recipe_finder = RecipeFinder(db)
-search_meal = "Chuck Roast"
-recipes = recipe_finder.find_recipes(search_meal)
-top_recipes = recipe_finder.recipe_ranker(recipes)
-all_picks = []
-choices = {search_meal : top_recipes}
-all_picks.append(choices)
-search_meal = "Chicken Breast"
-recipes = recipe_finder.find_recipes(search_meal)
-top_recipes = recipe_finder.recipe_ranker(recipes)
-choices = {search_meal : top_recipes}
-all_picks.append(choices)
-print(all_picks)
-db.close()
+if __name__ == "__main__":
+    mp = MealPlanner()
+    mp.get_main_ingredients()
+    mp.move_to_db()
+    mp.remove_items()

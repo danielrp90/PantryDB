@@ -3,7 +3,7 @@ import sys
 db_conn_path = os.path.join(os.path.dirname(__file__), '..')
 sys.path.insert(0, db_conn_path)
 import unittest
-from MealDBApi import MealDBAPI
+from Workspace.PantryDB.RecipeFinder_MealDBApi import MealDBAPI
 class TestMealDBAPI(unittest.TestCase):
     def setUp(self):
         self.meal_db = MealDBAPI("1")
