@@ -9,18 +9,10 @@ class MealPlanner:
         self.gk = GoogleKeep()
         self.gk.login()
         self.pantry_manager = PantryManager()
-        # Initialize Recipe Finder
         self.db = DbApi.DBConnection()
         self.db.connect()
-        # Find recipes for each item on the list
-        # recipe_finder = RecipeFinder(self.db)
-        # for item in unchecked_items:
-        #     recipes = recipe_finder.find_recipes(item)
-        #     top_recipes = recipe_finder.recipe_ranker(recipes)
-        #     print(f"Recipes for {item}:")
-        #     for recipe in top_recipes:
-        #         print(recipe[0])
         self.meal_planner_table_name = 'MealPlannerMains'
+        self.meal_planner_options_manager = DbApi.MealPlannerOptionsManager(self.db)
 
     def get_main_ingredients(self):
         self.list_id = self.gk.get_list(self.meal_planner_table_name)
@@ -34,7 +26,7 @@ class MealPlanner:
     def move_to_db(self):
         self.update_pantry()
         self.update_main_ingredients_table()
-    
+
     def update_pantry(self):
         db_list_name = "PantryList"
         table_timestamps = DbApi.TableTimestamps(self.db)
@@ -44,7 +36,7 @@ class MealPlanner:
             self.pantry_manager.update_db_list(db_list_name, pantry_insert_items)
             self.pantry_manager.update_timestamps(table_timestamps, db_list_name, self.main_ingredients_timestamp)
         return True
-    
+
     def update_main_ingredients_table(self):
         db_list_name = self.meal_planner_table_name
         table_timestamps = DbApi.TableTimestamps(self.db)
@@ -52,10 +44,37 @@ class MealPlanner:
         if db_list_update:
             table_list_manager = DbApi.TableListManager(self.db, db_list_name)
             for main_ingredient in self.main_ingredients:
-                table_list_manager.create_item(main_ingredient)
+                if not table_list_manager.read_item(Simple_ID=main_ingredient):
+                    table_list_manager.create_item(main_ingredient)
             self.pantry_manager.update_timestamps(table_timestamps, db_list_name, self.main_ingredients_timestamp)
         return
 
+    def find_recipes(self):
+        recipe_finder = RecipeFinder(self.db)
+        table_list_manager = DbApi.TableListManager(self.db, 'MealPlannerMain')
+        table_timestamps = DbApi.TableTimestamps(self.db)
+
+        # Create an entry for MealPlannerOptions in the ListUpdates table if it doesn't exist
+        table_timestamps.safe_create_table('MealPlannerOptions', self.main_ingredients_timestamp)
+
+        for ingredient in self.main_ingredients:
+            if len(table_list_manager.read_item(Simple_ID=ingredient)) > 0:
+                recipes = recipe_finder.find_recipes(ingredient)
+                top_recipes = recipe_finder.recipe_ranker(recipes)
+                for recipe in top_recipes:
+                    if table_timestamps.should_update('MealPlannerOptions', self.main_ingredients_timestamp):
+                        self.meal_planner_options_manager.create_item(
+                            Simple_ID=ingredient,
+                            RecipeName=recipe[0],
+                            URL=recipe[1]['url'],
+                            Score=recipe[1]['score'],
+                            FoundIngredients=', '.join(recipe[1]['found']),
+                            MissingIngredients=', '.join(recipe[1]['missing'])
+                        )
+
+        # Update the timestamp for the MealPlannerOptions table
+        table_timestamps.update_table('MealPlannerOptions', self.main_ingredients_timestamp)
+    
     def mains_planner(self):
         return
     
@@ -66,4 +85,4 @@ if __name__ == "__main__":
     mp = MealPlanner()
     mp.get_main_ingredients()
     mp.move_to_db()
-    mp.remove_items()
+    mp.find_recipes()

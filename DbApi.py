@@ -267,6 +267,84 @@ class TableListManager():
         item_count = result[0]
         total_cost = result[1]
         return item_count, total_cost
+    
+class MealPlannerOptionsManager:
+    def __init__(self, db_connection):
+        self.db_connection = db_connection
+        self.table_name = 'MealPlannerOptions'
+
+    def read_item(self, RecipeID=None, Simple_ID=None, RecipeName=None, URL=None, Score=None, FoundIngredients=None, MissingIngredients=None):
+        cursor = self.db_connection.cnxn.cursor()
+        params = {
+            'RecipeID': RecipeID,
+            'Simple_ID': Simple_ID,
+            'RecipeName': RecipeName,
+            'URL': URL,
+            'Score': Score,
+            'FoundIngredients': FoundIngredients,
+            'MissingIngredients': MissingIngredients
+        }
+        for key, value in params.items():
+            if value is not None:
+                cursor.execute(f"SELECT * FROM {self.table_name} WHERE {key} = ?;", value)
+                results = cursor.fetchall()
+                return results
+        cursor.execute(f"SELECT * FROM {self.table_name};")
+        results = cursor.fetchall()
+        return results
+
+    def create_item(self, Simple_ID, RecipeName, URL, Score, FoundIngredients, MissingIngredients):
+        cursor = self.db_connection.cnxn.cursor()
+        cursor.execute("""
+            INSERT INTO MealPlannerOptions (Simple_ID, RecipeName, URL, Score, FoundIngredients, MissingIngredients)
+            VALUES (?, ?, ?, ?, ?, ?);
+        """, Simple_ID, RecipeName, URL, Score, FoundIngredients, MissingIngredients)
+        self.db_connection.cnxn.commit()
+        return True if cursor.rowcount > 0 else False
+
+    def update_item(self, RecipeID, Simple_ID=None, RecipeName=None, URL=None, Score=None, FoundIngredients=None, MissingIngredients=None):
+        cursor = self.db_connection.cnxn.cursor()
+        current_recipe = self.read_recipe(RecipeID)
+        current_recipe = dict(zip([col[0] for col in current_recipe[0].cursor_description], current_recipe[0]))
+        if Simple_ID is None:
+            Simple_ID = current_recipe['Simple_ID']
+        if RecipeName is None:
+            RecipeName = current_recipe['RecipeName']
+        if URL is None:
+            URL = current_recipe['URL']
+        if Score is None:
+            Score = current_recipe['Score']
+        if FoundIngredients is None:
+            FoundIngredients = current_recipe['FoundIngredients']
+        if MissingIngredients is None:
+            MissingIngredients = current_recipe['MissingIngredients']
+        
+        cursor.execute("""
+            UPDATE MealPlannerOptions
+            SET Simple_ID = ?,
+                RecipeName = ?,
+                URL = ?,
+                Score = ?,
+                FoundIngredients = ?,
+                MissingIngredients = ?
+            WHERE RecipeID = ?;
+        """, Simple_ID, RecipeName, URL, Score, FoundIngredients, MissingIngredients, RecipeID)
+
+        self.db_connection.cnxn.commit()
+        return cursor.rowcount
+
+    def delete_item(self, RecipeID):
+        cursor = self.db_connection.cnxn.cursor()
+        cursor.execute("""
+            DELETE FROM MealPlannerOptions
+            WHERE RecipeID = ?;
+        """, RecipeID)
+        self.db_connection.cnxn.commit()
+        if cursor.rowcount > 0:
+            return True
+        else:
+            return False
+        
 if __name__ == '__main__':
     db = DBConnection()
     db.connect()

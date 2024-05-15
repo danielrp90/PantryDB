@@ -42,7 +42,7 @@ class RecipeFinder:
         top_three = sorted_recipes[:3]
         return top_three
     
-if __name__ == "main":
+if __name__ == "__main__":
     # Usage
     db = DbApi.DBConnection()
     db.connect()
@@ -56,7 +56,8 @@ if __name__ == "main":
     search_meal = "Chicken Breast"
     recipes = recipe_finder.find_recipes(search_meal)
     top_recipes = recipe_finder.recipe_ranker(recipes)
+    print(top_recipes)
     choices = {search_meal : top_recipes}
     all_picks.append(choices)
-    print(all_picks)
+    # print(all_picks)
     db.close()

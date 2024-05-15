@@ -8,6 +8,7 @@ class Utilities:
         'oz': 1,
         'lb': 16,
         'gal': 128,
+        'gallon': 1,
         'liter': 33.814,
         'kg': 56.323,
         'pt': 16,  # 1 pint = 16 oz
