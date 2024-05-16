@@ -3,6 +3,7 @@ import DbApi
 from DbApi import TableTimestamps, TableListManager 
 from PantryUpdater import PantryManager
 from RecipeFinder import RecipeFinder
+import datetime
 
 class MealPlanner:
     def __init__(self):
@@ -51,27 +52,27 @@ class MealPlanner:
 
     def find_recipes(self):
         recipe_finder = RecipeFinder(self.db)
-        table_list_manager = DbApi.TableListManager(self.db, 'MealPlannerMain')
+        table_list_manager = DbApi.TableListManager(self.db, 'MealPlannerMains')
         table_timestamps = DbApi.TableTimestamps(self.db)
 
-        # Create an entry for MealPlannerOptions in the ListUpdates table if it doesn't exist
-        table_timestamps.safe_create_table('MealPlannerOptions', self.main_ingredients_timestamp)
+        timestamp = datetime.datetime.strptime(self.main_ingredients_timestamp, '%Y-%m-%d %H:%M:%S')
+        one_second_ago = timestamp - datetime.timedelta(seconds=1)
+        formatted_date = one_second_ago.strftime('%Y-%m-%d %H:%M:%S')
 
-        for ingredient in self.main_ingredients:
-            if len(table_list_manager.read_item(Simple_ID=ingredient)) > 0:
-                recipes = recipe_finder.find_recipes(ingredient)
-                top_recipes = recipe_finder.recipe_ranker(recipes)
-                for recipe in top_recipes:
-                    if table_timestamps.should_update('MealPlannerOptions', self.main_ingredients_timestamp):
+        table_timestamps.safe_create_table('MealPlannerOptions', formatted_date)
+        if table_timestamps.should_update('MealPlannerOptions', self.main_ingredients_timestamp):
+            for ingredient in self.main_ingredients:
+                if len(table_list_manager.read_item(Simple_ID=ingredient)) > 0:
+                    url = recipe[1]['url']
+                    if not self.meal_planner_options_manager.read_item(URL=url):
                         self.meal_planner_options_manager.create_item(
                             Simple_ID=ingredient,
                             RecipeName=recipe[0],
-                            URL=recipe[1]['url'],
+                            URL=url,
                             Score=recipe[1]['score'],
                             FoundIngredients=', '.join(recipe[1]['found']),
                             MissingIngredients=', '.join(recipe[1]['missing'])
                         )
-
         # Update the timestamp for the MealPlannerOptions table
         table_timestamps.update_table('MealPlannerOptions', self.main_ingredients_timestamp)
     
