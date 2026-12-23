@@ -36,6 +36,7 @@ def client(monkeypatch):
     monkeypatch.setattr(settings, "default_grocery_provider", "azure_standard")
     monkeypatch.delenv("AZURE_STANDARD_ENABLED", raising=False)
     monkeypatch.delenv("KROGER_CLIENT_ID", raising=False)
+    monkeypatch.delenv("THEMEALDB_ENABLED", raising=False)
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()

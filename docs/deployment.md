@@ -63,7 +63,10 @@ docker compose --profile llm logs -f ollama-init
 
 The `llm` profile starts `ollama` and one-shot `ollama-init`. Wait for
 `ollama-init` to finish; it downloads `llama3.2` if absent into the
-`ollama_data` volume. Ollama has no host port; the backend uses
+`ollama_data` volume and preloads the model before the first suggestion.
+The Compose server retains the model in memory for 30 minutes by default
+(`OLLAMA_KEEP_ALIVE`), and the backend caps Ollama responses at 1024 generated
+tokens. Ollama has no host port; the backend uses
 `http://ollama:11434` on the Compose network. Use `OLLAMA_BASE_URL` or
 `OLLAMA_MODEL` to override the defaults; they fall back to `LLM_BASE_URL`
 or `LLM_MODEL` if set. [PR #14](https://github.com/danielrp90/PantryDB/pull/14)
@@ -97,17 +100,14 @@ with a one-hour cache (including 404s) instead of paging `/categories`.
 
 Daniel chose [TheMealDB](https://www.themealdb.com/) (free, public key `1`)
 in place of AllRecipes (blocked; paid API only).
-[PR #7](https://github.com/danielrp90/PantryDB/pull/7) added the adapter but
-did not register it in the default app. To opt in, follow the
-[adapter registration instructions](../backend/INTEGRATIONS.md#pantrydb-adapter-contracts).
-No key configuration is needed for personal use. The adapter reads
-`THEMEALDB_API_KEY` from the backend process environment and uses `1` if
-unset or blank. The bundled Compose file does not forward that variable from
-`.env`; supplying a different value in Compose requires a backend environment
-override.
+[PR #7](https://github.com/danielrp90/PantryDB/pull/7) added the adapter.
+Set `THEMEALDB_ENABLED=true` in `.env` and apply it with
+`docker compose up -d` to include live matches. Without the opt-in, search
+only returns saved recipes. No key configuration is needed for personal
+use: set `THEMEALDB_API_KEY` in `.env` only to override the public key `1`.
 
-By default, `GET /api/recipes/search?q=...` returns matching saved recipes.
-With the adapter registered, it also searches TheMealDB for nonblank
+`GET /api/recipes/search?q=...` returns matching saved recipes. With TheMealDB
+enabled, it also searches TheMealDB for nonblank
 queries. The adapter calls
 `/api/json/v1/{key}/search.php?s=...` on `www.themealdb.com` with a six-second
 timeout. When TheMealDB is unavailable, the API returns matching saved recipes

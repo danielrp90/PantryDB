@@ -58,6 +58,15 @@ def test_api_key_can_be_configured_and_explicit_key_takes_precedence(monkeypatch
     assert paths == ["/api/json/v1/test-env-key/search.php", "/api/json/v1/test-override/search.php"]
 
 
+def test_search_collapses_query_whitespace():
+    def handle(request):
+        assert request.url.params["s"] == "chicken breast garlic"
+        return httpx.Response(200, json={"meals": None})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        assert TheMealDBProvider(client=client).search("  chicken   breast\t garlic  ") == []
+
+
 def test_empty_query_does_not_call_upstream():
     def handle(_request):
         pytest.fail("Empty query should not call TheMealDB")
@@ -98,6 +107,37 @@ def test_malformed_json_or_unexpected_payload_raises_integration_unavailable(bod
     with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, content=body))) as client:
         with pytest.raises(IntegrationUnavailable):
             TheMealDBProvider(client=client).search("chicken")
+
+
+@pytest.mark.parametrize("enabled", [None, "false", "true"])
+def test_recipe_search_opts_in_to_themealdb(signed_in, monkeypatch, enabled):
+    if enabled is not None:
+        monkeypatch.setenv("THEMEALDB_ENABLED", enabled)
+    searches = []
+
+    def search(_provider, query):
+        searches.append(query)
+        if query == "offline":
+            raise IntegrationUnavailable
+        return [ExternalRecipe(name="Chicken Handi", source="TheMealDB", url=MEAL_URL)]
+
+    monkeypatch.setattr(TheMealDBProvider, "search", search)
+    empty = signed_in.get("/api/recipes/search").raise_for_status().json()
+    assert empty == {"warning": None, "recipes": []}
+
+    result = signed_in.get("/api/recipes/search", params={"q": "chicken"}).raise_for_status().json()
+    if enabled == "true":
+        assert [recipe["name"] for recipe in result["recipes"]] == ["Chicken Handi"]
+        assert result["warning"] is None
+        offline = signed_in.get("/api/recipes/search", params={"q": "offline"}).raise_for_status().json()
+        assert offline == {
+            "warning": "External recipe search is unavailable. Showing matching saved recipes.",
+            "recipes": [],
+        }
+        assert searches == ["chicken", "offline"]
+    else:
+        assert result == {"warning": None, "recipes": []}
+        assert searches == []
 
 
 def test_recipe_search_scores_themealdb_results_and_preserves_saved_recipes(signed_in, monkeypatch):

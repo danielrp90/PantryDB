@@ -4,7 +4,7 @@ from urllib.parse import quote
 
 import httpx
 
-from .integrations import ExternalRecipe, IntegrationUnavailable, RecipeProvider
+from .integrations import ExternalRecipe, IntegrationUnavailable, RecipeProvider, get_recipe_provider
 
 _BASE_URL = "https://www.themealdb.com"
 
@@ -44,7 +44,7 @@ class TheMealDBProvider(RecipeProvider):
         self._client = client
 
     def search(self, query: str) -> list[ExternalRecipe]:
-        query = query.strip()
+        query = " ".join(query.split())
         if not query:
             return []
 
@@ -69,3 +69,9 @@ class TheMealDBProvider(RecipeProvider):
             return [_parse_meal(meal) for meal in meals]
         except (httpx.HTTPError, ValueError):
             raise IntegrationUnavailable("TheMealDB is unavailable.") from None
+
+
+def configured_recipe_provider() -> RecipeProvider:
+    if os.getenv("THEMEALDB_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}:
+        return TheMealDBProvider()
+    return get_recipe_provider()

@@ -9,7 +9,7 @@ The budget is **$0**: use free/open-source images and dependencies and free serv
 ## Local architecture: three core containers
 
 The rebuild runs three core services by default. Grocery adapters and local
-suggestions are opt-in, TheMealDB requires explicit adapter registration,
+suggestions and TheMealDB search are opt-in,
 and the live Google Keep adapter is still pending.
 
 ```mermaid
@@ -85,13 +85,13 @@ PR #4 expands Azure Standard product results into packs and ranks available pack
 
 ### Recipe finder and meal planner
 
-Daniel chose [TheMealDB](https://www.themealdb.com/) (free, public key `1`) in place of AllRecipes (blocked; paid API only). [PR #7](https://github.com/danielrp90/PantryDB/pull/7) added the adapter. By default, `GET /api/recipes/search?q=...` searches saved recipes only. When the adapter is [registered](deployment.md#external-recipe-search), nonblank searches combine matching saved and remote recipes, de-duplicate remote results by URL, and fall back to matching saved recipes with a warning if TheMealDB is unavailable. Ingredient names normalize to lowercase `simple_id`; results show found and missing ingredients and a pantry score of `found / total` (zero if there are no ingredients).
+Daniel chose [TheMealDB](https://www.themealdb.com/) (free, public key `1`) in place of AllRecipes (blocked; paid API only). [PR #7](https://github.com/danielrp90/PantryDB/pull/7) added the adapter. By default, `GET /api/recipes/search?q=...` searches saved recipes only. With [`THEMEALDB_ENABLED=true`](deployment.md#external-recipe-search), nonblank searches combine matching saved and remote recipes, de-duplicate remote results by URL, and fall back to matching saved recipes with a warning if TheMealDB is unavailable. Ingredient names normalize to lowercase `simple_id`; results show found and missing ingredients and a pantry score of `found / total` (zero if there are no ingredients).
 
 Pick a scored recipe, schedule it in the weekly plan, and add its missing ingredients to the grocery list. Export scheduled meals as an iCalendar file for manual import. Direct Google Calendar API v3 export remains a target.
 
 ### Optional suggestions
 
-[PR #5](https://github.com/danielrp90/PantryDB/pull/5) added local Ollama integration. The optional Compose `llm` profile starts `ollama` and one-shot `ollama-init`, which loads `llama3.2` into `ollama_data`. Ollama publishes no host port. The backend uses the offline stub unless `LLM_PROVIDER` is set, even when the profile is running. [PR #14](https://github.com/danielrp90/PantryDB/pull/14) raised the default `LLM_TIMEOUT` to 180 seconds for CPU-only inference. Authenticated `POST /api/suggestions/{meals,searches,items}` endpoints return suggestions only and never mutate lists or carts. See [Ollama setup](deployment.md#optional-local-ollama-suggestions).
+[PR #5](https://github.com/danielrp90/PantryDB/pull/5) added local Ollama integration. The optional Compose `llm` profile starts `ollama` and one-shot `ollama-init`, which downloads `llama3.2` into `ollama_data` if needed and preloads it into memory. Ollama publishes no host port. The backend uses the offline stub unless `LLM_PROVIDER` is set, even when the profile is running. [PR #14](https://github.com/danielrp90/PantryDB/pull/14) raised the default `LLM_TIMEOUT` to 180 seconds for CPU-only inference. Authenticated `POST /api/suggestions/{meals,searches,items}` endpoints return suggestions only and never mutate lists or carts. See [Ollama setup](deployment.md#optional-local-ollama-suggestions).
 
 ## Authentication and security boundaries
 
