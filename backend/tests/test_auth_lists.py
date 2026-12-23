@@ -110,3 +110,59 @@ def test_crud_price_summary_and_bidirectional_check(signed_in):
 def test_invalid_recipe_url_returns_validation_error(signed_in):
     result = signed_in.post("/api/recipes", json={"name": "Soup", "url": "ftp://invalid.example"})
     assert result.status_code == 422
+
+
+def test_patch_replaces_and_clears_linked_product(signed_in):
+    from app.integrations import ProductMatch, get_grocery_providers
+    from app.main import app
+
+    class FakeProvider:
+        name = "azure_standard"
+
+        def search(self, term: str, *, limit: int = 20):
+            return [
+                ProductMatch(
+                    provider="azure_standard", provider_product_id="pack-1",
+                    description="Rolled Oats 5 lb", category="Grains",
+                    size="5 lb", price=Decimal("10.00"), unit_price=Decimal("2.00"),
+                    stock_status="IN_STOCK",
+                ),
+                ProductMatch(
+                    provider="azure_standard", provider_product_id="pack-2",
+                    description="Rolled Oats 25 lb", category="Grains",
+                    size="25 lb", price=Decimal("40.00"), unit_price=Decimal("1.60"),
+                    stock_status="IN_STOCK",
+                ),
+            ]
+
+    app.dependency_overrides[get_grocery_providers] = lambda: {
+        "azure_standard": FakeProvider(), "kroger": FakeProvider(),
+    }
+    try:
+        matches = signed_in.post("/api/products/search", json={"term": "oats"}).json()
+        assert len(matches) == 2
+        assert all(isinstance(m["product_id"], int) for m in matches)
+        by_code = {m["provider_product_id"]: m for m in matches}
+
+        item = signed_in.post("/api/grocery", json={"name": "Oats"}).json()
+        assert signed_in.patch(f"/api/grocery/{item['id']}", json={"product_id": 999999}).status_code == 404
+
+        first = signed_in.patch(f"/api/grocery/{item['id']}", json={
+            "price": by_code["pack-1"]["price"], "size": by_code["pack-1"]["size"],
+            "unit_price": by_code["pack-1"]["unit_price"], "product_id": by_code["pack-1"]["product_id"],
+        }).json()
+        assert first["product_id"] == by_code["pack-1"]["product_id"]
+
+        replaced = signed_in.patch(f"/api/grocery/{item['id']}", json={
+            "price": by_code["pack-2"]["price"], "size": by_code["pack-2"]["size"],
+            "unit_price": by_code["pack-2"]["unit_price"], "product_id": by_code["pack-2"]["product_id"],
+        }).json()
+        assert replaced["product_id"] == by_code["pack-2"]["product_id"]
+
+        pantry = signed_in.post(f"/api/grocery/{item['id']}/check").json()
+        assert pantry["product_id"] == by_code["pack-2"]["product_id"]
+
+        cleared = signed_in.patch(f"/api/pantry/{pantry['id']}", json={"product_id": None}).json()
+        assert cleared["product_id"] is None
+    finally:
+        app.dependency_overrides.pop(get_grocery_providers, None)

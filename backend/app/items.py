@@ -44,6 +44,7 @@ class ItemPatch(BaseModel):
     price: Price | None = None
     size: Size | None = None
     unit_price: UnitPrice | None = None
+    product_id: int | None = None
 
     @model_validator(mode="after")
     def required_fields_cannot_be_cleared(self):
@@ -51,6 +52,10 @@ class ItemPatch(BaseModel):
                for field in ("name", "category", "quantity")):
             raise ValueError("Name, category, and quantity cannot be cleared.")
         return self
+
+
+class ProductSearchOut(ProductMatch):
+    product_id: int
 
 
 class ItemOut(ItemIn):
@@ -143,16 +148,21 @@ def grocery_summary(db: DB, user: CurrentUser):
     return {"estimated_total": sum(totals.values(), Decimal(0)), "categories": totals, "unpriced_items": unpriced}
 
 
-@router.post("/products/search", tags=["Products"], response_model=list[ProductMatch],
+@router.post("/products/search", tags=["Products"], response_model=list[ProductSearchOut],
              summary="Find and cache ranked catalog matches",
              description="Returns an empty list when no catalog adapter or in-stock match is available.",
              responses={503: {"description": "Catalog unavailable or provider not configured"}})
 def product_search(payload: SearchIn, db: DB, user: CurrentUser, adapters: GroceryProviders):
     matches = lookup(payload.term, payload.provider or provider_for(user), adapters)
+    product_ids = {}
     for match in sorted(matches, key=lambda match: match.provider_product_id):
-        cache_match(db, match)
+        product = cache_match(db, match)
+        product_ids[(match.provider, match.provider_product_id)] = product.id
     db.commit()
-    return matches
+    return [
+        ProductSearchOut(**match.model_dump(), product_id=product_ids[(match.provider, match.provider_product_id)])
+        for match in matches
+    ]
 
 
 @router.get("/settings/grocery-provider", tags=["Settings"], response_model=ProviderSettings,
@@ -195,6 +205,8 @@ def list_router(prefix: str, model, destination):
     def update_item(item_id: int, payload: ItemPatch, db: DB, user: CurrentUser):
         item = find(db, user, item_id)
         updates = payload.model_dump(exclude_unset=True)
+        if updates.get("product_id") is not None and db.get(Product, updates["product_id"]) is None:
+            raise HTTPException(404, "Product not found.")
         if "name" in updates and normalize(updates["name"]) != item.simple_id:
             item.simple_id = normalize(updates["name"])
             item.product_id = None
