@@ -320,6 +320,7 @@ class LlmRecommender:
             'Return {"recommendations":[{"title":"","reason":"","substitutions":{"missing":"substitute"}}]}.',
             scored_recipes, top_n, key="title", pantry_items=pantry_items, preferences=preferences,
         )
+        pantry_names = {item.casefold(): item for item in _strings(pantry_items)}
         recommendations = []
         for title, row in rankings:
             recipe = scored_recipes[title]
@@ -328,9 +329,9 @@ class LlmRecommender:
             recommendations.append({
                 "title": title, "recipe": recipe, "reason": _text(row.get("reason")),
                 "substitutions": {
-                    missing_names[ingredient.casefold()]: _text(substitute)
+                    missing_names[ingredient.casefold()]: pantry_names[_text(substitute).casefold()]
                     for ingredient, substitute in substitutions.items()
-                    if ingredient.casefold() in missing_names and _text(substitute)
+                    if ingredient.casefold() in missing_names and _text(substitute).casefold() in pantry_names
                 } if isinstance(substitutions, dict) else {},
             })
         return {"recommendations": recommendations}

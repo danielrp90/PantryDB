@@ -271,6 +271,16 @@ class TestLlmRecommender(unittest.TestCase):
             {"title": "Rice bowl", "recipe": recipe, "reason": "Uses rice", "substitutions": {"Egg": "tofu"}},
         ]})
 
+    def test_recipe_substitutions_only_use_ingredients_in_the_pantry(self):
+        recipes = {"Rice bowl": {"missing": ["Egg", "Scallions", "Pepper"]}}
+        self.client.chat_json.return_value = {"recommendations": [
+            {"title": "Rice bowl", "substitutions": {"egg": " TOFU ", "scallions": "chives", "pepper": None}},
+        ]}
+        for pantry, expected in ((["Tofu"], {"Egg": "Tofu"}), ([], {})):
+            with self.subTest(pantry=pantry):
+                result = self.recommender.recommend_recipes(pantry, recipes)
+                self.assertEqual(result["recommendations"][0]["substitutions"], expected)
+
     def test_dispatcher_routes_all_pairs_and_rejects_unknown_names(self):
         routes = [
             ("kroger", "suggest_queries", "suggest_kroger_search_queries"),
