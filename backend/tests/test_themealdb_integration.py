@@ -100,6 +100,37 @@ def test_malformed_json_or_unexpected_payload_raises_integration_unavailable(bod
             TheMealDBProvider(client=client).search("chicken")
 
 
+@pytest.mark.parametrize("enabled", [None, "false", "true"])
+def test_recipe_search_opts_in_to_themealdb(signed_in, monkeypatch, enabled):
+    if enabled is not None:
+        monkeypatch.setenv("THEMEALDB_ENABLED", enabled)
+    searches = []
+
+    def search(_provider, query):
+        searches.append(query)
+        if query == "offline":
+            raise IntegrationUnavailable
+        return [ExternalRecipe(name="Chicken Handi", source="TheMealDB", url=MEAL_URL)]
+
+    monkeypatch.setattr(TheMealDBProvider, "search", search)
+    empty = signed_in.get("/api/recipes/search").raise_for_status().json()
+    assert empty == {"warning": None, "recipes": []}
+
+    result = signed_in.get("/api/recipes/search", params={"q": "chicken"}).raise_for_status().json()
+    if enabled == "true":
+        assert [recipe["name"] for recipe in result["recipes"]] == ["Chicken Handi"]
+        assert result["warning"] is None
+        offline = signed_in.get("/api/recipes/search", params={"q": "offline"}).raise_for_status().json()
+        assert offline == {
+            "warning": "External recipe search is unavailable. Showing matching saved recipes.",
+            "recipes": [],
+        }
+        assert searches == ["chicken", "offline"]
+    else:
+        assert result == {"warning": None, "recipes": []}
+        assert searches == []
+
+
 def test_recipe_search_scores_themealdb_results_and_preserves_saved_recipes(signed_in, monkeypatch):
     def handle(request):
         if request.url.params["s"] == "offline":

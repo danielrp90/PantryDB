@@ -42,12 +42,10 @@ class LLMProvider(Protocol):
   The cursor is stored per account and must not contain credentials.
 - **Recipes:** Return external title, source, optional HTTP(S) URL and
   ingredients. The backend normalizes and scores them with the saved recipes.
-  To opt in to live TheMealDB search, register `app.themealdb.TheMealDBProvider`
-  at application startup with
-  `app.dependency_overrides[get_recipe_provider] = lambda: TheMealDBProvider()`.
-  The adapter reads `THEMEALDB_API_KEY` from the backend process environment
-  and defaults to TheMealDB's public key `1` for personal use. The default
-  recipe provider remains offline unless you register the adapter.
+  To opt in to live TheMealDB search, set `THEMEALDB_ENABLED=true` in the
+  local Compose `.env` or the backend process environment. The adapter
+  uses TheMealDB's public key `1` for personal use unless you set
+  `THEMEALDB_API_KEY`. Without the opt-in, recipe search stays offline.
 - **Suggestions:** Only ingredient names, optional preferences, optional
   source, and candidate names are passed to the LLM. Suggested source labels
   include `azure_standard`, `kroger`, and `recipes`.
@@ -67,8 +65,11 @@ docker compose --profile llm up -d --build
 docker compose --profile llm logs -f ollama-init
 ```
 
-The first run downloads `llama3.2` to the `ollama_data` volume. Wait for
-`ollama-init` to finish before requesting suggestions. Set `OLLAMA_MODEL` in
+The first run downloads `llama3.2` to the `ollama_data` volume.
+`ollama-init` preloads the model even if it is already downloaded; wait for
+it to finish before requesting suggestions. Ollama keeps the model in memory
+for 30 minutes by default in Compose (`OLLAMA_KEEP_ALIVE`), and the backend
+caps Ollama responses at 512 generated tokens. Set `OLLAMA_MODEL` in
 the ignored `.env` file to use another local model. Ollama has no published
 port: the backend reaches it via `http://ollama:11434` on the Compose
 network by default. Without the profile, that internal service is not

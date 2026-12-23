@@ -79,9 +79,9 @@ Calendar; configure and authorize those integrations separately.
   `1`) is the chosen source in place of AllRecipes (blocked; paid API only).
   [PR #7](https://github.com/danielrp90/PantryDB/pull/7) added the adapter.
   `GET /api/recipes/search?q=...` searches saved recipes by default and
-  includes TheMealDB matches for nonblank queries if the adapter is
-  [registered](docs/deployment.md#external-recipe-search). Normalize ingredient names to a
-  canonical lowercase `simple_id`, and score against current pantry
+  includes TheMealDB matches for nonblank queries with
+  [`THEMEALDB_ENABLED=true`](docs/deployment.md#external-recipe-search).
+  Normalize ingredient names to a canonical lowercase `simple_id`, and score against current pantry
   inventory as `found / total` (zero for recipes with no ingredients).
   Show found and missing ingredients alongside the score.
 - **Meal Picker & Planner:** Suggest meals from current pantry inventory,
