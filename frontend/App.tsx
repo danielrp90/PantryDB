@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, errorMessage, type GrocerySummary, type Item, type ListName, type User } from './api';
 import { SignIn, useSession } from './Auth';
 import { CartApproval, needsDecision, useCartDecisions } from './CartApproval';
@@ -8,6 +8,15 @@ import { Settings } from './Settings';
 
 const pages = ['Decisions', 'Grocery', 'Pantry', 'Recipes', 'Meal Planner', 'Settings'] as const;
 type Page = typeof pages[number];
+
+const navPaths: Record<Page, string> = {
+  Decisions: 'M4 10h16l-2 10H6L4 10Zm3 0 3-6m7 6-3-6m-5 11 2 2 4-4',
+  Grocery: 'M7 8h10l2 12H5L7 8Zm2 2V7a3 3 0 0 1 6 0v3',
+  Pantry: 'M5 4h14v16H5zM5 12h14M9 8h6m-6 8h6',
+  Recipes: 'M12 6v14m0-14C9 4 6 4 3 5v14c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1Z',
+  'Meal Planner': 'M4 6h16v14H4zM4 10h16M8 4v4m8-4v4m-8 7h2m4 0h2',
+  Settings: 'M4 6h5m4 0h7M4 12h10m4 0h2M4 18h2m4 0h10M9 4v4m5 2v4m-8 2v4',
+};
 
 function useLists() {
   const [data, setData] = useState<{ grocery: Item[]; pantry: Item[]; summary: GrocerySummary }>();
@@ -38,7 +47,10 @@ export function App() {
 }
 
 function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
-  const [page, setPage] = useState<Page>('Decisions');
+  const [destination, setDestination] = useState<{ page: Page }>();
+  const page = destination?.page ?? 'Decisions';
+  const header = useRef<HTMLElement>(null);
+  const workspace = useRef<HTMLElement>(null);
   const [recipesVisited, setRecipesVisited] = useState(false);
   const [scheduleRecipe, setScheduleRecipe] = useState<number>();
   const [reviewItem, setReviewItem] = useState<number>();
@@ -47,6 +59,12 @@ function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const pending = lists.data?.grocery.filter((item) => needsDecision(item, cart.decisions)).length;
+
+  useLayoutEffect(() => {
+    if (!destination || reviewItem !== undefined) return;
+    workspace.current?.focus({ preventScroll: true });
+    header.current?.scrollIntoView?.({ block: 'start' });
+  }, [destination, reviewItem]);
 
   async function write(path: string, method: string, body?: unknown, afterSave?: () => void) {
     if (busy) return false;
@@ -70,7 +88,7 @@ function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
     setError('');
     setScheduleRecipe(undefined);
     setReviewItem(undefined);
-    setPage(next);
+    setDestination({ page: next });
   }
 
   function inventory(name: ListName) {
@@ -86,7 +104,7 @@ function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
   }
 
   return <>
-    <header className="site-header">
+    <header className="site-header" ref={header}>
       <a href="#workspace" className="brand"><span aria-hidden="true" className="brand-mark">P</span>
         <span>PantryDB<small>THE KITCHEN LEDGER</small></span></a>
       <div className="account"><span>{user.name || user.email}</span>
@@ -102,10 +120,17 @@ function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
     <nav className="navigation" aria-label="Kitchen">
       {pages.map((name) => <button key={name} aria-current={page === name ? 'page' : undefined}
         className={page === name ? 'active' : ''} onClick={() => changePage(name)}>
-        {name}{name === 'Decisions' && pending != null && <span className="nav-count">{pending}</span>}
+        <svg className="nav-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none"
+          stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d={navPaths[name]} />
+        </svg>
+        <span className="nav-label">{name === 'Meal Planner' ? <><span className="nav-label-prefix">Meal </span>Planner</> : name}</span>
+        {name === 'Decisions' && pending != null && (pending > 99 ? <>
+          <span className="nav-count" aria-hidden="true">99+</span><span className="visually-hidden">{pending}</span>
+        </> : <span className="nav-count">{pending}</span>)}
       </button>)}
     </nav>
-    <main id="workspace" className="workspace">
+    <main id="workspace" className="workspace" ref={workspace} tabIndex={-1}>
       {error && <p className="notice error" role="alert">{error}</p>}
       {lists.failure && <div className="notice error" role="alert">{lists.failure} <button className="quiet" onClick={() => void lists.refresh()}>Retry lists</button></div>}
       {!lists.data && !lists.failure && ['Decisions', 'Grocery', 'Pantry'].includes(page) && <p role="status">Loading your lists…</p>}

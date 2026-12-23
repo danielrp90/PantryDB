@@ -100,7 +100,7 @@ sudo systemctl enable --now pantrydb.service
    nano /etc/pantrydb/backup.env  # replace the example age recipient
    sudo systemctl start pantrydb-backup.service
    sudo journalctl -u pantrydb-backup.service -n 30 --no-pager
-   rclone lsf gdrive:PantryDB-Backups
+   ./deploy/verify-backup.sh
    sudo systemctl enable --now pantrydb-backup.timer
    systemctl list-timers pantrydb-backup.timer
    ```
@@ -108,30 +108,74 @@ sudo systemctl enable --now pantrydb.service
    If using a non-default rclone config file, set `RCLONE_CONFIG` in
    `/etc/pantrydb/backup.env` and make that file mode 600 too. The timer runs
    daily at 03:30 in the VM's time zone, plus up to 15 minutes of jitter.
-   Backups are UTC-stamped; retention applies only to matching backup files.
-   Drive may move deleted files to Trash; monitor the free quota. The dump
-   does not cover `.env`, tailnet settings, Drive tokens, or browser data;
-   keep separate private recovery copies of required configuration.
+   Every run uploads two files with the same UTC timestamp: the encrypted
+   Postgres dump (`.dump.age`) and encrypted config bundle
+   (`.config.tar.gz.age`) containing `.env`, `backup.env` and a manifest
+   with the timestamp and Git revision, when available. Neither bundle
+   contains the age identity or rclone's OAuth credentials. Retention
+   applies to both backup types; Drive may move deleted files to Trash,
+   so monitor the free quota. Keep the age identity offline, retain
+   independent access to the Google account for Drive authorization, and
+   keep separate private records of tailnet settings if needed. Browser
+   data is not backed up by the VM.
 
-3. Drill on a **disposable** PantryDB stack on a trusted recovery machine.
-   Start the app revision that made the dump via `./deploy/deploy.sh` with
-   a fresh database volume and no existing production stack on that machine.
-   Download a `.dump.age` file with rclone and run the following from the
-   disposable checkout (the identity file must be mode 600):
+3. Run `./deploy/verify-backup.sh` after setup and regularly from a trusted
+   machine with access to the same remote. It exits nonzero unless the
+   newest non-empty dump/config pair with a shared, valid, non-future UTC
+   timestamp is recent (36 hours by default). Set
+   `BACKUP_MAX_AGE_HOURS` in the private backup config or override it with
+   `--max-age-hours N`. An off-VM check can detect missed backups even if
+   OCI has reclaimed the VM. This checks remote metadata, not whether the
+   contents can be restored; drill recovery separately.
 
-   ```sh
-   BACKUP_AGE_IDENTITY=/path/to/pantrydb-backup.key \
-     ./deploy/restore.sh /path/to/pantrydb-YYYYMMDDTHHMMSSZ.dump.age
-   ```
+### Rebuild after VM reclamation
 
-   Alternatively, configure the Drive remote and a private backup config on
-   the recovery machine (use `BACKUP_ENV_FILE` to point at it) and pass
-   `--from-remote latest` or `--from-remote pantrydb-YYYYMMDDTHHMMSSZ.dump.age`.
-   The restore prompts unless `--yes` is provided, replaces objects in the
-   dump, restarts the backend, and checks API health. Verify expected pantry
-   entries and planned meals, not just health. For a real disaster, restore
-   to a fresh database before cutover, and return the identity to offline
-   storage after recovery.
+Provision a fresh VM as in section 1. Clone PantryDB into `/opt/pantrydb`
+as in section 2, but do not run `./setup.sh` or start the app. If recovering
+an older snapshot, the encrypted config's `manifest.txt` identifies the
+revision that produced it. Drill on a **disposable** machine with a fresh
+database volume and no production stack.
+
+Reauthorize rclone for the same Google Drive account and recreate the
+remote name, keeping its config mode 600. Create a mode-600 bootstrap file
+with `BACKUP_RCLONE_REMOTE=gdrive:PantryDB-Backups` (and `RCLONE_CONFIG` if
+needed). Make `/etc/pantrydb` available and give the deployment user a
+writable destination for the restored backup config:
+
+```sh
+sudo install -d -o ubuntu -g ubuntu -m 0755 /etc/pantrydb
+```
+
+Use the age identity from offline storage as a private mode-600 file and
+run this command from the new checkout:
+
+```sh
+BACKUP_ENV_FILE="$HOME/pantrydb-bootstrap.env" \
+BACKUP_AGE_IDENTITY=/path/to/pantrydb-backup.key \
+  ./deploy/rebuild.sh --from-remote latest --restore-backup-env /etc/pantrydb/backup.env
+```
+
+The rebuild selects the same newest non-empty pair as the freshness
+check. It stops if no complete pair with a valid, non-future timestamp
+exists. Pass `--from-remote YYYYMMDDTHHMMSSZ` to require an exact pair
+or `--dump PATH --config PATH` for already-downloaded encrypted files.
+Add `--with-llm` to enable the Ollama profile for this run, and use `--yes`
+only after verifying the desired files. Restore only from a Drive folder
+or local files you trust: a public age recipient protects confidentiality
+but does not authenticate who made the backup.
+
+The command validates decryption and checks the dump's PostgreSQL archive
+header before installing `.env` (and optionally `backup.env`) with mode 600.
+If the database restore fails, it rolls back the config changes. On success,
+it builds and starts the app and checks its local health. Verify expected pantry entries and
+planned meals before cutover. If the Tailscale HTTPS origin changed,
+update the Google OAuth client's allowed origin and the restored
+`.env` accordingly, then redeploy. Follow section 2 to re-enable
+Tailscale Serve and the app service, check `RCLONE_CONFIG` in the restored
+backup config, and repeat the backup service/timer steps above. Remove
+the age identity from the VM and return it to offline storage once
+recovery is verified. Use `deploy/restore.sh` for a database-only restore
+on an already configured stack.
 
 ## 4. Update and troubleshoot
 
