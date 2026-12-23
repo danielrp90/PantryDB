@@ -14,7 +14,7 @@ export type GrocerySummary = {
   estimated_total: Decimal; categories: Record<string, Decimal>; unpriced_items: number;
 };
 export type Product = {
-  provider: Provider; provider_product_id: string; description: string; category: string;
+  product_id: number; provider: Provider; provider_product_id: string; description: string; category: string;
   price: Decimal | null; size: string | null; size_unit: string | null;
   unit_price: Decimal | null; stock_status: string;
 };
