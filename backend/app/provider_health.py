@@ -52,6 +52,9 @@ def _probe_kroger(client: Client) -> None:
 
 
 def _model_tag(model: str) -> str:
+    model = model.removeprefix("registry.ollama.ai/")
+    if model.count("/") == 1:
+        model = model.removeprefix("library/")
     return model if ":" in model.rsplit("/", 1)[-1] else f"{model}:latest"
 
 

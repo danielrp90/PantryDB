@@ -152,6 +152,12 @@ def test_http_probe_errors_are_sanitized(monkeypatch, mock_http, provider, failu
 
 
 @pytest.mark.parametrize(("model", "names", "status"), [
+    ("library/llama3.2", [{"name": "llama3.2:latest"}], "ok"),
+    ("registry.ollama.ai/library/llama3.2:latest", [{"name": "llama3.2:latest"}], "ok"),
+    ("llama3.2", [{"name": "registry.ollama.ai/library/llama3.2:latest"}], "ok"),
+    ("team/llama3.2", [{"name": "llama3.2:latest"}], "error"),
+    ("team/llama3.2", [{"name": "registry.ollama.ai/team/llama3.2:latest"}], "ok"),
+    ("registry.example.test/library/llama3.2", [{"name": "llama3.2:latest"}], "error"),
     ("registry:5000/team/model", [{"model": "registry:5000/team/model:latest"}], "ok"),
     ("private-model:latest", [{"name": "private-model"}], "ok"),
     ("private-model:custom", [{"name": "private-model:latest"}], "error"),
