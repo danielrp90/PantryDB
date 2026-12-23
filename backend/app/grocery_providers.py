@@ -75,9 +75,9 @@ def _size_unit(size):
         return None
 
 
-def _variant_order(match):
+def _match_order(match: ProductMatch, *, prefer_confirmed: bool = False):
     stock = match.stock_status.strip().upper().replace("-", "_").replace(" ", "_")
-    tier = 2 if stock in _UNAVAILABLE else 1 if stock == "UNKNOWN" else 0
+    tier = 2 if stock in _UNAVAILABLE else 1 if prefer_confirmed and stock == "UNKNOWN" else 0
     return tier, not bool(match.unit_price), match.unit_price or Decimal(0)
 
 
@@ -158,7 +158,9 @@ class AzureStandardProvider:
                     )
                     if match is not None:
                         matches.append((match, pack.get("primary-category")))
-            matches = matches[:limit]
+            if len(matches) > limit:
+                matches.sort(key=lambda entry: _match_order(entry[0]))
+                matches = matches[:limit]
             categories = azure_categories(client, {category for _, category in matches if isinstance(category, int)})
             for match, category in matches:
                 if isinstance(category, int):
@@ -263,7 +265,7 @@ class KrogerProvider:
                 if match is not None:
                     variants.append(match)
             if variants:
-                matches.append(min(variants, key=_variant_order))
+                matches.append(min(variants, key=lambda match: _match_order(match, prefer_confirmed=True)))
         return matches[:limit]
 
 

@@ -58,7 +58,7 @@ def test_azure_public_requests_stock_mapping_and_limit(mock_http):
         if request.url.path == "/categories":
             assert dict(request.url.params) == {"limit": "250", "start": "0"}
             return httpx.Response(200, json=[{"id": 24554, "name": "Rolled Oats"}])
-        assert dict(request.url.params) == {"search": "oats", "limit": "3"}
+        assert dict(request.url.params) == {"search": "oats", "limit": "6"}
         return httpx.Response(200, json=[None, {
             "name": "Rolled oats",
             "packaging": [
@@ -76,15 +76,40 @@ def test_azure_public_requests_stock_mapping_and_limit(mock_http):
     mock_http(handler)
     provider = providers.AzureStandardProvider()
     assert provider.name == "azure_standard"
-    hits = provider.search(" oats ", limit=3)
-    assert [hit.provider_product_id for hit in hits] == ["low", "out", "bulk"]
-    assert [hit.stock_status for hit in hits] == ["LOW", "OUT_OF_STOCK", "IN_STOCK"]
+    hits = provider.search(" oats ", limit=6)
+    assert [hit.provider_product_id for hit in hits] == ["low", "out", "bulk", "small", "zero", "missing"]
+    assert [hit.stock_status for hit in hits[:3]] == ["LOW", "OUT_OF_STOCK", "IN_STOCK"]
     assert hits[2] == ProductMatch(
         provider="azure_standard", provider_product_id="bulk", description="Rolled oats",
         category="Rolled Oats", size="2 lb", price=Decimal(8), size_unit="oz",
         unit_price=Decimal("0.25"), stock_status="IN_STOCK",
     )
     assert seen == ["/products", "/categories"]
+
+
+@pytest.mark.parametrize(("early_stock", "early_price"), [(0, 1), (5, 6)])
+def test_azure_limit_preserves_late_available_and_lower_priced_packages(mock_http, early_stock, early_price):
+    def handler(request):
+        assert request.url.path == "/products"
+        return httpx.Response(200, json=[{
+            "name": "Rolled oats",
+            "packaging": [
+                {"code": code, "stock": stock, "size": "16 oz", "price": {"retail": {"dollars": price}}}
+                for code, stock, price in [
+                    *((f"early-{i}", early_stock, early_price) for i in range(21)),
+                    ("zero", 5, 0),
+                    ("late", 5, 2),
+                ]
+            ],
+        }])
+
+    mock_http(handler)
+    hits = providers.AzureStandardProvider().search("oats")
+    assert len(hits) == 20
+    assert hits[0].provider_product_id == "late"
+    assert hits[0].unit_price == Decimal("0.125")
+    if early_stock == 0:
+        assert hits[1].provider_product_id == "zero"
 
 
 def test_azure_no_results_skips_categories(mock_http):
