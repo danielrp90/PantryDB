@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   api, ApiError, errorMessage, money, storeNames, unitMoney,
   type Item, type Product, type Recommendation,
@@ -62,6 +62,7 @@ export function CartApproval({ items, decisions, setDecision, busy, reviewItem, 
   busy: boolean; reviewItem?: number; write: Write;
 }) {
   const [matches, setMatches] = useState<Record<string, MatchState | undefined>>({});
+  const inFlight = useRef(new Set<string>());
   const queue = items.filter((item) => needsDecision(item, decisions));
   const approved = items.filter((item) => decisionFor(item, decisions)?.status === 'approved');
   const subtotal = approved.reduce((sum, item) => sum + Number(item.price ?? 0) * Number(item.quantity), 0);
@@ -71,6 +72,13 @@ export function CartApproval({ items, decisions, setDecision, busy, reviewItem, 
 
   async function findMatches(item: Item) {
     const key = itemKey(item);
+    if (inFlight.current.has(key)) return;
+    inFlight.current.add(key);
+    try { await loadMatches(item, key); }
+    finally { inFlight.current.delete(key); }
+  }
+
+  async function loadMatches(item: Item, key: string) {
     const update = (state: MatchState) => setMatches((current) => ({ ...current, [key]: state }));
     update({ ...emptyMatch, pending: true });
     let products: Product[];
@@ -174,7 +182,9 @@ function DecisionCard({ item, result, busy, onFind, onApprove, onSkip, onRemove 
       <div><p className="eyebrow">{item.category} · QTY {item.quantity}</p><h3>{item.name}</h3></div>
       <button className="secondary" disabled={busy || result.pending} onClick={onFind}>Find Store Matches</button>
     </div>
-    {result.pending && <p role="status">{products.length ? 'Looking for AI recommendations…' : 'Looking up store matches…'}</p>}
+    {result.pending && <p className="notice" role="status">{products.length
+      ? 'Ranking store matches… The local model can take a minute or two.'
+      : 'Looking up store matches…'}</p>}
     {result.notice && <p className="notice" role="status">{result.notice}</p>}
     {!!products.length && <fieldset>
       <legend>Choose a store product</legend>

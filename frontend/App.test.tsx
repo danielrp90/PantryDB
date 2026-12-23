@@ -13,9 +13,16 @@ const product = (id: string, description: string, price: string): Product => ({
   provider: 'azure_standard', provider_product_id: id, description, price, category: 'Grains',
   size: '16 oz', unit_price: '0.125', size_unit: 'oz', stock_status: 'IN_STOCK',
 });
-type Handler = (body: unknown) => [status: number, data?: unknown];
+type Reply = [status: number, data?: unknown];
+type Handler = (body: unknown) => Reply | Promise<Reply>;
 const success = (value: unknown): Handler => () => [200, value];
 const unavailable: Handler = () => [503, { detail: 'Not configured' }];
+
+function deferredReply() {
+  let respond!: (reply: Reply) => void;
+  const pending = new Promise<Reply>((resolve) => { respond = resolve; });
+  return { handler: vi.fn(() => pending), respond };
+}
 
 function fakeApi(options: { signedIn?: boolean; grocery?: Item[]; pantry?: Item[]; routes?: Record<string, Handler> } = {}) {
   let signedIn = options.signedIn ?? true;
@@ -28,7 +35,7 @@ function fakeApi(options: { signedIn?: boolean; grocery?: Item[]; pantry?: Item[
     const body = request.body ? JSON.parse(String(request.body)) : undefined;
     const reply = (status: number, data?: unknown) => new Response(data === undefined ? null : JSON.stringify(data), { status });
     const handler = options.routes?.[method + ' ' + path];
-    if (handler) return reply(...handler(body));
+    if (handler) return reply(...await handler(body));
     if (path === '/auth/me') return signedIn ? reply(200, user) : reply(401);
     if (path === '/auth/config') return reply(200, { google_client_id: '', dev_auth_enabled: true });
     if (path === '/auth/dev-login') { signedIn = true; return reply(200, user); }
@@ -197,6 +204,31 @@ describe('lists', () => {
 });
 
 describe('cart decisions', () => {
+  it('explains slow rankings and blocks repeat lookups from either cart button', async () => {
+    const ranking = deferredReply();
+    const catalog = vi.fn(success([product('short', 'Short Grain Rice', '2.00')]));
+    fakeApi({ grocery: [item(1, 'Rice')], routes: {
+      'POST /products/search': catalog,
+      'POST /suggestions/items': ranking.handler,
+    } });
+    render(<App />);
+    await screen.findByRole('article', { name: 'Rice' });
+    click('Review All');
+    const progress = await screen.findByText(/Ranking store matches.*local model can take a minute or two/);
+    expect(progress).toHaveAttribute('role', 'status');
+    expect(screen.getByRole('button', { name: 'Find Store Matches' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Review All' })).toBeDisabled();
+    click('Find Store Matches');
+    click('Review All');
+    expect(catalog).toHaveBeenCalledTimes(1);
+    expect(ranking.handler).toHaveBeenCalledTimes(1);
+    ranking.respond([200, [{ item: 'Short Grain Rice', source: 'azure_standard', reason: 'Lower price' }]]);
+    expect(await screen.findByText('AI Recommended')).toBeInTheDocument();
+    expect(progress).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Find Store Matches' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Review All' })).toBeEnabled();
+  });
+
   it('uses ranked matches, patches the chosen product and moves a purchase to the pantry', async () => {
     const api = fakeApi({ grocery: [item(1, 'Rice')], routes: {
       'POST /products/search': success([product('long', 'Long Grain Rice', '3.00'), product('short', 'Short Grain Rice', '2.00')]),
@@ -368,6 +400,41 @@ const recipe: Recipe = {
 };
 
 describe('recipes and meal planner', () => {
+  it.each([
+    ['meals', 'Suggest meals', /Generating meal suggestions/, [200, [{ name: 'Pea Soup', ingredients: [], reason: null }]], 'Pea Soup'],
+    ['searches', 'Suggest search terms', /Generating search suggestions/, [503, { detail: 'Unavailable' }], /local model is unavailable/],
+  ] satisfies [string, string, RegExp, Reply, string | RegExp][])(
+    'explains slow %s suggestions, prevents duplicates, and clears progress when the request settles',
+    async (kind, trigger, message, reply, result) => {
+      const pending = deferredReply();
+      const other = vi.fn(success([]));
+      fakeApi({ routes: {
+        'GET /recipes': success([]),
+        'POST /suggestions/meals': kind === 'meals' ? pending.handler : other,
+        'POST /suggestions/searches': kind === 'searches' ? pending.handler : other,
+      } });
+      render(<App />);
+      await screen.findByRole('heading', { name: 'Cart Decisions' });
+      selectPage('Recipes');
+      click(trigger);
+      const progress = screen.getByText(message);
+      expect(progress).toHaveAttribute('role', 'status');
+      expect(progress).toHaveTextContent('The local model can take a minute or two.');
+      selectPage('Pantry');
+      selectPage('Recipes');
+      for (const button of ['Suggest meals', 'Suggest search terms']) {
+        expect(screen.getByRole('button', { name: button })).toBeDisabled();
+        click(button);
+      }
+      expect(pending.handler).toHaveBeenCalledTimes(1);
+      expect(other).not.toHaveBeenCalled();
+      pending.respond(reply);
+      expect(await screen.findByText(result)).toBeInTheDocument();
+      expect(progress).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: trigger })).toBeEnabled();
+    },
+  );
+
   it('warns about scheduled meals, honors cancellation, and reports the cascade on confirmation', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
     const plan: MealPlan = { id: 5, scheduled_date: '2026-12-30', recipe };

@@ -39,6 +39,7 @@ export function App() {
 
 function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [page, setPage] = useState<Page>('Decisions');
+  const [recipeSuggestionsPending, setRecipeSuggestionsPending] = useState(false);
   const [scheduleRecipe, setScheduleRecipe] = useState<number>();
   const [reviewItem, setReviewItem] = useState<number>();
   const lists = useLists();
@@ -112,9 +113,11 @@ function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
         write={(suffix, method, body, afterSave) => write('/grocery' + suffix, method, body, afterSave)} /></div>}
       {page === 'Grocery' && inventory('grocery')}
       {page === 'Pantry' && inventory('pantry')}
-      {page === 'Recipes' && <Recipes refreshLists={lists.refresh} onSchedule={(id) => {
-        changePage('Meal Planner'); setScheduleRecipe(id);
-      }} />}
+      {(page === 'Recipes' || recipeSuggestionsPending) && <div hidden={page !== 'Recipes'}>
+        <Recipes refreshLists={lists.refresh} onSuggestionsPending={setRecipeSuggestionsPending} onSchedule={(id) => {
+          changePage('Meal Planner'); setScheduleRecipe(id);
+        }} />
+      </div>}
       {page === 'Meal Planner' && <Meals refreshLists={lists.refresh} recipeId={scheduleRecipe} />}
       {page === 'Settings' && <Settings refreshLists={lists.refresh} />}
     </main>

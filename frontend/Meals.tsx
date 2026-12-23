@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, errorMessage, type MealPlan, type MealSuggestion, type Recipe, type RecipeInput } from './api';
 
 type RefreshLists = () => Promise<void>;
@@ -9,11 +9,13 @@ function showAdded({ added }: Added) {
 }
 
 function useAction() {
+  const inFlight = useRef(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   async function run(action: () => Promise<void>, unavailable?: string) {
-    if (busy) return;
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     setError('');
     setNotice('');
@@ -21,7 +23,10 @@ function useAction() {
     catch (failure) {
       if (unavailable && failure instanceof ApiError && failure.status === 503) setNotice(unavailable);
       else setError(errorMessage(failure));
-    } finally { setBusy(false); }
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
   }
   return { busy, notice, error, run, setNotice };
 }
@@ -44,7 +49,9 @@ function Ingredients({ recipe }: { recipe: Recipe }) {
   </>;
 }
 
-export function Recipes({ refreshLists, onSchedule }: { refreshLists: RefreshLists; onSchedule: (id: number) => void }) {
+export function Recipes({ refreshLists, onSchedule, onSuggestionsPending }: {
+  refreshLists: RefreshLists; onSchedule: (id: number) => void; onSuggestionsPending: (pending: boolean) => void;
+}) {
   const [saved, setSaved] = useState<Recipe[]>();
   const [loadError, setLoadError] = useState('');
   const [search, setSearch] = useState('');
@@ -52,6 +59,7 @@ export function Recipes({ refreshLists, onSchedule }: { refreshLists: RefreshLis
   const [preferences, setPreferences] = useState('');
   const [suggestions, setSuggestions] = useState<MealSuggestion[]>([]);
   const [terms, setTerms] = useState<string[]>([]);
+  const [suggesting, setSuggesting] = useState<'meals' | 'searches'>();
   const action = useAction();
   useEffect(() => {
     let active = true;
@@ -59,6 +67,31 @@ export function Recipes({ refreshLists, onSchedule }: { refreshLists: RefreshLis
       .catch((error) => { if (active) setLoadError(errorMessage(error)); });
     return () => { active = false; };
   }, []);
+
+  function requestSuggestions(kind: 'meals' | 'searches') {
+    const fallback = kind === 'meals' ? 'search or create a recipe' : 'search by typing a term';
+    void action.run(async () => {
+      setSuggesting(kind);
+      onSuggestionsPending(true);
+      const selectedPreferences = preferences.trim() || null;
+      try {
+        if (kind === 'meals') {
+          setSuggestions([]);
+          const meals = await api<MealSuggestion[]>('/suggestions/meals', 'POST', { preferences: selectedPreferences });
+          setSuggestions(meals);
+          if (!meals.length) action.setNotice(`No meal suggestions were returned. You can still ${fallback}.`);
+        } else {
+          setTerms([]);
+          const searches = await api<string[]>('/suggestions/searches', 'POST', { source: 'recipes', preferences: selectedPreferences });
+          setTerms([...new Set(searches)]);
+          if (!searches.length) action.setNotice(`No search suggestions were returned. You can still ${fallback}.`);
+        }
+      } finally {
+        setSuggesting(undefined);
+        onSuggestionsPending(false);
+      }
+    }, `The local model is unavailable. You can still ${fallback}.`);
+  }
 
   async function save(recipe: RecipeInput, external?: Recipe) {
     const created = await api<Recipe>('/recipes', 'POST', recipe);
@@ -128,19 +161,12 @@ export function Recipes({ refreshLists, onSchedule }: { refreshLists: RefreshLis
     <section className="panel"><h2>AI Meal Suggestions</h2>
       <label>Preferences <input value={preferences} maxLength={1000} placeholder="e.g. quick vegetarian dinners" onChange={(event) => setPreferences(event.target.value)} /></label>
       <div className="actions">
-        <button disabled={action.busy} onClick={() => void action.run(async () => {
-          setSuggestions([]);
-          const meals = await api<MealSuggestion[]>('/suggestions/meals', 'POST', { preferences: preferences.trim() || null });
-          setSuggestions(meals);
-          if (!meals.length) action.setNotice('No meal suggestions were returned. You can still search or create a recipe.');
-        }, 'The local model is unavailable. You can still search or create a recipe.')}>Suggest meals</button>
-        <button className="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
-          setTerms([]);
-          const searches = await api<string[]>('/suggestions/searches', 'POST', { source: 'recipes', preferences: preferences.trim() || null });
-          setTerms([...new Set(searches)]);
-          if (!searches.length) action.setNotice('No search suggestions were returned. You can still search by typing a term.');
-        }, 'The local model is unavailable. You can still search by typing a term.')}>Suggest search terms</button>
+        <button disabled={action.busy} onClick={() => requestSuggestions('meals')}>Suggest meals</button>
+        <button className="secondary" disabled={action.busy} onClick={() => requestSuggestions('searches')}>Suggest search terms</button>
       </div>
+      {suggesting && <p className="notice" role="status">
+        {suggesting === 'meals' ? 'Generating meal suggestions…' : 'Generating search suggestions…'} The local model can take a minute or two.
+      </p>}
       {!!terms.length && <div className="actions">{terms.map((term) => <button className="secondary" key={term} disabled={action.busy}
         onClick={() => searchRecipes(term)}>{term}</button>)}</div>}
       {suggestions.map((meal, index) => <article className="list-row" key={index} aria-label={meal.name}>
