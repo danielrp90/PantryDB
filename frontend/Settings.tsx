@@ -1,7 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   api, ApiError, storeNames, type KeepConfig, type KeepLists, type Provider,
-  type ProviderCheck, type SetupProvider, type SetupStatus,
+  type ProviderCheck, type SecretFieldState, type SetupCredentials, type SetupCredentialsUpdate, type SetupProvider, type SetupStatus,
 } from './api';
 import { SetupGuide } from './SetupGuides';
 
@@ -14,6 +14,17 @@ const setupHints: Record<SetupProvider, string> = {
   themealdb: 'Check that THEMEALDB_ENABLED is set to true in .env and that the server can reach TheMealDB.',
   ollama: 'Set LLM_PROVIDER=ollama in .env and start Compose with --profile llm. Wait for the model download to finish.',
 };
+const liveSetupHints: Record<SetupProvider, string> = {
+  keep: 'Enable Google Keep and save its account credentials below. Google Sign-In does not grant access to Keep.',
+  azure_standard: 'Enable Azure Standard and check that the server can reach the public catalog.',
+  kroger: 'Enable Kroger and save its client ID, client secret, and store location ID below.',
+  themealdb: 'Enable TheMealDB and check that the server can reach its catalog.',
+  ollama: 'Enable Ollama and make sure its server is running and the model has finished downloading.',
+};
+type CredentialScope = SetupProvider | 'google';
+type CredentialKey = Exclude<keyof SetupCredentialsUpdate, `${SetupProvider}_enabled`>;
+type CredentialField = { name: CredentialKey; label: string; status: SecretFieldState; masked?: boolean };
+type CredentialSave = (changes: SetupCredentialsUpdate, onSaved?: () => void) => void;
 type CheckStatus = Pick<ProviderCheck, 'status' | 'latency_ms'>;
 const setupUnavailable = 'Could not load setup status. Check that the PantryDB server is running and try again.';
 const keepSyncUnavailable = 'Keep sync is not enabled on the server for this account.';
@@ -28,7 +39,58 @@ function SetupBadge({ status, children }: { status: CheckStatus['status']; child
   return <span className="setup-badge" data-status={status}>{children}</span>;
 }
 
-function GoogleSetup({ auth, busy, test }: { auth: SetupStatus['auth']; busy: boolean; test: () => void }) {
+function CredentialForm({ fields, busy, save }: { fields: CredentialField[]; busy: boolean; save: CredentialSave }) {
+  const [empty, setEmpty] = useState(false);
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    const changes: SetupCredentialsUpdate = {};
+    for (const { name } of fields) {
+      const value = String(values.get(name) ?? '').trim();
+      if (value) changes[name] = value;
+    }
+    if (Object.keys(changes).length) save(changes, () => form.reset());
+    else setEmpty(true);
+  }
+
+  return <form className="credential-form stack" onSubmit={submit} onChange={() => setEmpty(false)}>
+    <p className="muted">Enter only the values you want to replace. Use Clear to remove a saved value.</p>
+    {fields.map(({ name, label, status, masked }) => <div className="credential-field" key={name}>
+      <label>{label}
+        <input name={name} type={masked ? 'password' : 'text'} autoComplete={masked ? 'new-password' : 'off'}
+          autoCapitalize="none" spellCheck={false} maxLength={8192} aria-describedby={name + '-status'} disabled={busy} />
+      </label>
+      {status.configured && <button className="secondary danger" type="button" disabled={busy} aria-label={'Clear ' + label}
+        onClick={(event) => {
+          const input = event.currentTarget.form?.elements.namedItem(name);
+          setEmpty(false);
+          save({ [name]: '' }, () => { if (input instanceof HTMLInputElement) input.value = ''; });
+        }}>Clear</button>}
+      <p className="muted credential-hint" id={name + '-status'}>
+        {status.configured ? <>Saved{status.hint && <> · <span>{status.hint}</span></>}</> : 'No value saved'}
+      </p>
+    </div>)}
+    <div className="actions"><button disabled={busy}>Save credentials</button></div>
+    {empty && <p className="muted" role="status">Enter a new value before saving.</p>}
+  </form>;
+}
+
+function providerFields(name: SetupProvider, credentials: SetupCredentials): CredentialField[] {
+  if (name === 'keep') return [
+    { name: 'keep_email', label: 'Keep email', status: credentials.keep_email, masked: true },
+    { name: 'keep_master_token', label: 'Keep master token', status: credentials.keep_master_token, masked: true },
+  ];
+  if (name === 'kroger') return [
+    { name: 'kroger_client_id', label: 'Kroger client ID', status: credentials.kroger_client_id, masked: true },
+    { name: 'kroger_client_secret', label: 'Kroger client secret', status: credentials.kroger_client_secret, masked: true },
+    { name: 'kroger_location_id', label: 'Kroger location ID', status: { configured: Boolean(credentials.kroger_location_id), hint: credentials.kroger_location_id } },
+  ];
+  return [];
+}
+
+function GoogleSetup({ auth, busy, test, children }: { auth: SetupStatus['auth']; busy: boolean; test: () => void; children?: ReactNode }) {
   return <article className="setup-row" aria-labelledby="setup-google">
     <div className="stack">
       <div className="setup-row-heading"><h3 id="setup-google">Google Sign-In</h3>
@@ -38,11 +100,13 @@ function GoogleSetup({ auth, busy, test }: { auth: SetupStatus['auth']; busy: bo
       </div>
       <p className="muted">{auth.google_configured
         ? 'If Google Sign-In fails, check that this site’s URL is listed under Authorized JavaScript origins in Google Cloud.'
-        : 'Run ./setup.sh to add your Google OAuth client ID and register this site under Authorized JavaScript origins in Google Cloud.'}</p>
+        : children ? 'Save your Google OAuth client ID below and register this site under Authorized JavaScript origins in Google Cloud.'
+          : 'Run ./setup.sh to add your Google OAuth client ID and register this site under Authorized JavaScript origins in Google Cloud.'}</p>
       <p className="muted">{auth.allowed_emails_configured ? 'Sign-in is limited to allowed emails.' : 'No email allowlist is configured.'}{' '}
         {auth.secure_cookies ? 'Secure session cookies are enabled.' : 'Secure cookies are off; enable them when serving PantryDB over HTTPS.'}</p>
       <p className="muted">This check reads your server’s sign-in settings; it doesn’t contact Google.</p>
       <SetupGuide provider="google" />
+      {children}
     </div>
     <div className="actions"><button className="secondary" disabled={busy} onClick={test}>Test connection</button></div>
   </article>;
@@ -58,20 +122,30 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
   const [keepError, setKeepError] = useState('');
   const [setup, setSetup] = useState<SetupStatus>();
   const [setupError, setSetupError] = useState('');
+  const [credentials, setCredentials] = useState<SetupCredentials>();
+  const [credentialsUnavailable, setCredentialsUnavailable] = useState(false);
+  const [credentialFeedback, setCredentialFeedback] = useState<{ scope: CredentialScope; message: string; error?: boolean }>();
   const [checks, setChecks] = useState<Partial<Record<SetupProvider, CheckStatus>>>({});
   const [keepNeedsReconnect, setKeepNeedsReconnect] = useState(false);
+  const keepConfigVersion = useRef(0);
 
   useEffect(() => {
     let active = true;
+    const keepVersion = keepConfigVersion.current;
     api<{ provider: Provider }>('/settings/grocery-provider').then((value) => {
       if (active) setProvider(value.provider);
     }).catch(() => { if (active) setProviderError('Could not load your default store. Reload the page to try again.'); });
     api<KeepConfig>('/sync/keep/config').then((value) => {
-      if (active) setKeep(value);
-    }).catch(() => { if (active) setKeepError('Could not load Google Keep list settings. Reload the page to try again.'); });
+      if (active && keepVersion === keepConfigVersion.current) setKeep(value);
+    }).catch(() => {
+      if (active && keepVersion === keepConfigVersion.current) setKeepError('Could not load Google Keep list settings. Reload the page to try again.');
+    });
     api<SetupStatus>('/setup/status').then((value) => {
       if (active) setSetup(value);
     }).catch(() => { if (active) setSetupError(setupUnavailable); });
+    api<SetupCredentials>('/setup/credentials').then((value) => {
+      if (active) setCredentials(value);
+    }).catch(() => { if (active) setCredentialsUnavailable(true); });
     return () => { active = false; };
   }, []);
 
@@ -84,18 +158,64 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
     finally { setBusy(false); }
   }
 
+  async function loadSetup() {
+    setSetupError('');
+    try {
+      const status = await api<SetupStatus>('/setup/status');
+      setSetup(status);
+      if (status.providers.keep.status === 'error') {
+        setChecks((current) => ({ ...current, keep: status.providers.keep }));
+      }
+    } catch { setSetupError(setupUnavailable); }
+  }
+
   function refreshSetup() {
+    void run(loadSetup);
+  }
+
+  function saveCredentials(scope: CredentialScope, changes: SetupCredentialsUpdate, onSaved?: () => void) {
     void run(async () => {
-      setSetupError('');
+      setCredentialFeedback(undefined);
+      let saved: SetupCredentials;
       try {
-        const status = await api<SetupStatus>('/setup/status');
-        setSetup(status);
-        if (status.providers.keep.status === 'error') {
-          setChecks((current) => ({ ...current, keep: status.providers.keep }));
+        saved = await api<SetupCredentials>('/setup/credentials', 'PUT', changes);
+      } catch (failure) {
+        const status = failure instanceof ApiError ? failure.status : undefined;
+        let message = requestFailure(failure);
+        if (status === 403) {
+          message = 'You do not have permission to change these settings. Sign in with an authorized Google account and try again.';
+        } else if (status === 422) {
+          message = scope === 'google' ? 'Check your values. Google OAuth client IDs must end in .apps.googleusercontent.com.'
+            : 'The server rejected these credential values. Check them and try again.';
+        }
+        setCredentialFeedback({ scope, message, error: true });
+        return;
+      }
+      setCredentials(saved);
+      onSaved?.();
+      setCredentialFeedback({ scope, message: 'Settings saved.' });
+      if (scope !== 'google') {
+        setChecks((current) => ({ ...current, [scope]: undefined }));
+      }
+      if (scope === 'keep') {
+        keepConfigVersion.current += 1;
+        if (!saved.toggles.keep || !saved.keep_email.configured || !saved.keep_master_token.configured) {
+          setKeepNeedsReconnect(false);
+          setKeep((current) => current && { ...current, configured: false });
         }
       }
-      catch { setSetupError(setupUnavailable); }
+      await Promise.all([
+        loadSetup(),
+        scope === 'keep' && loadKeepConfig(),
+      ]);
     });
+  }
+
+  function feedback(scope: CredentialScope) {
+    if (credentialFeedback?.scope !== scope) return null;
+    return <p className={credentialFeedback.error ? 'notice error' : 'notice'} role={credentialFeedback.error ? 'alert' : 'status'}>
+      {credentialFeedback.message}
+    </p>;
   }
 
   function testProvider(name: SetupProvider) {
@@ -119,6 +239,16 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
     });
   }
 
+  async function loadKeepConfig(synced?: boolean) {
+    try {
+      const value = await api<KeepConfig>('/sync/keep/config');
+      setKeep(synced === false ? { ...value, configured: false } : value);
+      setKeepError('');
+    } catch {
+      setKeepError('Could not refresh Google Keep list settings. Reload the page to try again.');
+    }
+  }
+
   function syncKeep() {
     void run(async () => {
       let result: { status: 'synced' | 'not_configured' };
@@ -139,10 +269,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
       }
       await Promise.all([
         synced && refreshLists(),
-        api<KeepConfig>('/sync/keep/config').then((value) => {
-          setKeep(synced ? value : { ...value, configured: false });
-          setKeepError('');
-        }).catch(() => setKeepError('Could not refresh Google Keep list settings. Reload the page to try again.')),
+        loadKeepConfig(synced),
       ]);
     });
   }
@@ -163,6 +290,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
     {notice && <p className="notice" role="status">{notice}</p>}
     <section className="panel stack" aria-labelledby="setup-heading">
       <h2 id="setup-heading">Setup Checklist</h2>
+      {credentialsUnavailable && <p className="muted" role="status">Live credential editing is unavailable. You can still use the setup guides and test connections.</p>}
       {setupError && <p className="notice error" role="alert">{setupError}</p>}
       {!setup && (setupError
         ? <div className="actions"><button className="secondary" disabled={busy} onClick={refreshSetup}>Retry setup status</button></div>
@@ -171,24 +299,49 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
         {setup.database === 'error' && <p className="notice error" role="alert">The database is unavailable. Check that the database container is running, then check setup again.</p>}
         {(keepNeedsReconnect || (checks.keep ?? setup.providers.keep).status === 'error') && <div className="notice error setup-reconnect">
           <div role="alert"><h3>Reconnect Google Keep</h3>
-            <p>PantryDB couldn’t connect to Google Keep. If access has expired, renew it for the Keep account in ./setup.sh, apply your updated settings with docker compose up -d, and try again.</p></div>
+            <p>{credentials
+              ? 'PantryDB couldn’t connect to Google Keep. If access has expired, save your renewed credentials below and re-test the connection.'
+              : 'PantryDB couldn’t connect to Google Keep. If access has expired, renew it for the Keep account in ./setup.sh, apply your updated settings with docker compose up -d, and try again.'}</p></div>
           <div className="actions"><button className="secondary" disabled={busy} onClick={() => testProvider('keep')}>Re-test connection</button></div>
         </div>}
-        <GoogleSetup auth={setup.auth} busy={busy} test={refreshSetup} />
+        <GoogleSetup auth={setup.auth} busy={busy} test={refreshSetup}>
+          {credentials && <>
+            <CredentialForm busy={busy} save={(changes, onSaved) => saveCredentials('google', changes, onSaved)} fields={[
+              { name: 'google_client_id', label: 'Google OAuth client ID', status: {
+                configured: Boolean(credentials.google_client_id), hint: credentials.google_client_id,
+              } },
+              { name: 'allowed_emails', label: 'Allowed emails (comma-separated)', status: {
+                configured: credentials.allowed_emails_configured,
+                hint: `${credentials.allowed_emails_count} allowed email${credentials.allowed_emails_count === 1 ? '' : 's'}`,
+              } },
+            ]} />
+            {feedback('google')}
+          </>}
+        </GoogleSetup>
         {setupProviders.map((name) => {
           const check = checks[name] ?? setup.providers[name];
           const label = check.status === 'error' ? 'Needs attention' : check.status === 'not_configured' ? 'Not configured'
             : check.latency_ms === null ? 'Configured' : 'Connected';
+          const fields = credentials ? providerFields(name, credentials) : [];
           return <article className="setup-row" key={name} aria-labelledby={'setup-' + name}>
             <div className="stack">
               <div className="setup-row-heading"><h3 id={'setup-' + name}>{setupNames[name]}</h3>
                 <SetupBadge status={check.status}>{label}</SetupBadge>
                 {check.latency_ms !== null && <span className="muted">{check.latency_ms} ms</span>}
               </div>
-              <p className="muted">{check.status !== 'ok' ? setupHints[name]
+              <p className="muted">{check.status !== 'ok' ? (credentials ? liveSetupHints : setupHints)[name]
                 : check.latency_ms === null ? 'Settings are present; no connection timing was reported.' : 'The connection test passed.'}</p>
               {name === 'keep' && keep && !keep.configured && <p className="muted">{keepSyncUnavailable}</p>}
               <SetupGuide provider={name} />
+              {credentials && <>
+                <button className="secondary provider-toggle" type="button" role="switch" aria-label={setupNames[name] + ' enabled'}
+                  aria-checked={credentials.toggles[name]} disabled={busy}
+                  onClick={() => saveCredentials(name, { [name + '_enabled']: !credentials.toggles[name] })}>
+                  <span>{setupNames[name]}</span><span className="provider-toggle-state" aria-hidden="true">{credentials.toggles[name] ? 'On' : 'Off'}</span>
+                </button>
+                {fields.length > 0 && <CredentialForm fields={fields} busy={busy} save={(changes, onSaved) => saveCredentials(name, changes, onSaved)} />}
+                {feedback(name)}
+              </>}
             </div>
             <div className="actions">
               <button className="secondary" disabled={busy} onClick={() => testProvider(name)}>Test connection</button>

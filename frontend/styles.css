@@ -136,6 +136,13 @@ legend { margin-bottom: .55rem; font-weight: 650; }
 }
 .setup-origin code { min-width: 0; flex: 1 1 10rem; }
 .setup-copy-status:not(:empty) { margin-top: .35rem; }
+.credential-form { padding: .75rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--soft); }
+.credential-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .3rem .5rem; align-items: end; }
+.credential-field:not(:has(> button)) > label, .credential-hint { grid-column: 1 / -1; }
+.credential-hint { font-size: .88rem; }
+.provider-toggle { display: flex; justify-content: space-between; align-items: center; gap: .6rem; width: 100%; text-align: start; }
+.provider-toggle-state { padding: .15rem .5rem; border-radius: 1rem; background: #fff; font-size: .85rem; }
+.provider-toggle[aria-checked="true"] .provider-toggle-state { background: var(--green); color: #fff; }
 .recipe-tools, .recipe-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr)); gap: .8rem; margin: 1rem 0; }
 .recipe-tools { align-items: start; }
 .score { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; margin: .5rem 0; font-size: .9rem; color: var(--muted); }

@@ -39,7 +39,7 @@ function OriginCopy() {
   </>;
 }
 
-export function GoogleSetupSteps() {
+export function GoogleSetupSteps({ liveSetup }: { liveSetup?: ReactNode }) {
   return <ol className="setup-steps">
     <li><a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer">Open Google Cloud Console Credentials</a> and select or create
       a project. In Google Auth Platform, configure the OAuth consent screen with an <strong>External</strong> audience,
@@ -48,6 +48,7 @@ export function GoogleSetupSteps() {
       You do not need a redirect URI or client secret for PantryDB.
       <OriginCopy />
     </li>
+    {liveSetup ? <li>{liveSetup}</li> : <>
     <li>On the PantryDB host, run <code>./setup.sh</code> from the PantryDB directory. Paste the client ID at the
       {' '}<strong>Google OAuth client ID</strong> prompt to set <code>GOOGLE_CLIENT_ID</code>. To restrict PantryDB sign-in to your household,
       set <code>ALLOWED_EMAILS</code>; Google’s Testing mode is not a PantryDB allowlist.
@@ -60,6 +61,7 @@ export function GoogleSetupSteps() {
       {' '}<code>/opt/pantrydb/.env</code> for the VM deployment (keep mode <code>0600</code>, owner read/write only) or the local PantryDB directory’s <code>.env</code>.
       Add the origin copied above to the comma-separated <code>CORS_ORIGINS</code> list. For HTTPS, set <code>SECURE_COOKIES=true</code>.
       From that directory, run <code>docker compose up -d</code> locally. <ApplyVmSettings /></li>
+    </>}
   </ol>;
 }
 

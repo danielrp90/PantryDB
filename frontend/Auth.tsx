@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { api, ApiError, errorMessage, type RuntimeConfig, type User } from './api';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { api, ApiError, errorMessage, type BootstrapResponse, type RuntimeConfig, type User } from './api';
 import { GoogleSetupSteps } from './SetupGuides';
 
 type GoogleIdentity = {
@@ -95,7 +95,7 @@ export function SignIn({ onLogin }: { onLogin: (user: User) => void }) {
   }, [checking]);
 
   function recheck() {
-    if (checking) return;
+    if (busy || checking) return;
     setError('');
     setChecking(true);
     setConfigAttempt((value) => value + 1);
@@ -110,6 +110,35 @@ export function SignIn({ onLogin }: { onLogin: (user: User) => void }) {
     finally { setBusy(false); }
   }
 
+  async function bootstrap(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!config?.bootstrap_available || busy || checking) return;
+    const fields = new FormData(event.currentTarget);
+    const google_client_id = String(fields.get('google_client_id')).trim();
+    const allowed_emails = String(fields.get('allowed_emails')).trim();
+    if (!/^[A-Za-z0-9._-]+\.apps\.googleusercontent\.com$/.test(google_client_id)) {
+      setError('Enter a Google OAuth client ID ending in .apps.googleusercontent.com.');
+      return;
+    }
+    setError('');
+    setBusy(true);
+    try {
+      const saved = await api<BootstrapResponse>('/setup/bootstrap', 'POST', {
+        google_client_id, ...(allowed_emails ? { allowed_emails } : {}),
+      });
+      setConfig({ ...config, ...saved });
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 409) {
+        setConfig({ ...config, bootstrap_available: false });
+        setError('First-run setup has already been completed. Recheck configuration to load the current sign-in options.');
+      } else if (failure instanceof ApiError && failure.status === 422) {
+        setError('The server rejected the setup values. Check the Google OAuth client ID and allowed emails, then try again.');
+      } else {
+        setError('Could not save sign-in settings. Check that the PantryDB server is running, then try again.');
+      }
+    } finally { setBusy(false); }
+  }
+
   return <main className="signin">
     <div className="signin-card">
       <p className="eyebrow">PANTRYDB / THE KITCHEN LEDGER</p>
@@ -119,9 +148,15 @@ export function SignIn({ onLogin }: { onLogin: (user: User) => void }) {
       {config?.dev_auth_enabled && <button disabled={busy} onClick={() => void signIn('/auth/dev-login')}>Local Demo Login</button>}
       {config && !config.dev_auth_enabled && !config.google_client_id && <section className="stack signin-setup" aria-labelledby="signin-setup-heading">
         <h2 id="signin-setup-heading">Set up Google Sign-In</h2>
-        <GoogleSetupSteps />
+        <GoogleSetupSteps liveSetup={config.bootstrap_available && <form className="credential-form stack" onSubmit={bootstrap}>
+          <h3>First-Run Google Sign-In</h3>
+          <p className="muted">Google’s Testing mode is not a PantryDB allowlist. To restrict sign-in to your household, enter their email addresses.</p>
+          <label>Google OAuth client ID<input name="google_client_id" required maxLength={8192} autoCapitalize="none" spellCheck={false} disabled={busy || checking} /></label>
+          <label>Allowed emails (optional)<input name="allowed_emails" maxLength={8192} placeholder="Comma-separated email addresses" autoCapitalize="none" spellCheck={false} disabled={busy || checking} /></label>
+          <div className="actions"><button disabled={busy || checking}>{busy ? 'Saving…' : 'Save and enable Google Sign-In'}</button></div>
+        </form>} />
         <div className="actions">
-          <button ref={recheckButton} type="button" aria-disabled={checking} onClick={recheck}>
+          <button ref={recheckButton} type="button" aria-disabled={busy || checking} onClick={recheck}>
             {checking ? 'Checking configuration…' : 'Recheck configuration'}
           </button>
         </div>

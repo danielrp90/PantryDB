@@ -2,7 +2,7 @@ import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
-import type { Item, ItemInput, ListName, MealPlan, Product, ProviderCheck, Recipe, RuntimeConfig, SetupProvider, SetupStatus } from './api';
+import type { Item, ItemInput, ListName, MealPlan, Product, ProviderCheck, Recipe, RuntimeConfig, SetupCredentials, SetupProvider, SetupStatus } from './api';
 
 const user = { id: 9, name: 'Daniel', email: 'daniel@example.com' };
 const item = (id: number, name: string, fields: Partial<Item> = {}): Item => ({
@@ -34,6 +34,17 @@ const setupStatus: SetupStatus = {
   },
 };
 const keepConfig = { configured: false, lists: { pantry: 'Pantry List', grocery: 'Grocery List', mains: 'MealPlannerMains' }, mains: [], last_synced_at: null };
+const bootstrapConfig = { ...runtimeConfig, dev_auth_enabled: false, bootstrap_available: true };
+const googleClientId = 'example-client.apps.googleusercontent.com';
+const bootstrapResponse = { google_client_id: googleClientId, allowed_emails_configured: true, bootstrap_available: false };
+const notSaved = { configured: false, hint: null };
+const credentialStatus: SetupCredentials = {
+  google_client_id: googleClientId, allowed_emails_configured: true, allowed_emails_count: 2,
+  kroger_location_id: '01234567', kroger_client_id: { configured: true, hint: '••••1234' },
+  kroger_client_secret: { configured: true, hint: '••••abcd' },
+  keep_email: { configured: true, hint: '••••.com' }, keep_master_token: notSaved,
+  toggles: { azure_standard: true, kroger: true, themealdb: true, ollama: false, keep: false },
+};
 type Reply = [status: number, data?: unknown];
 type Handler = (body: unknown) => Reply | Promise<Reply>;
 const success = (value: unknown): Handler => () => [200, value];
@@ -176,7 +187,7 @@ describe('sign-in gate', () => {
   it('shows the Google Sign-In setup walkthrough when both sign-in methods are disabled', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('navigator', { clipboard: { writeText } });
-    fakeApi({ signedIn: false, routes: { 'GET /config': success({ ...runtimeConfig, dev_auth_enabled: false }) } });
+    fakeApi({ signedIn: false, routes: { 'GET /config': success({ ...bootstrapConfig, bootstrap_available: false }) } });
     render(<App />);
     const guide = within(await screen.findByRole('region', { name: 'Set up Google Sign-In' }));
     expect(guide.getByText(window.location.origin, { selector: '.setup-origin code' })).toBeInTheDocument();
@@ -199,9 +210,82 @@ describe('sign-in gate', () => {
     expect(within(manual).getByText('./deploy/rollout.sh --force')).toBeInTheDocument();
     expect(guide.getByText('SECURE_COOKIES=true')).toBeInTheDocument();
     expect(guide.getByText('docker compose up -d')).toBeInTheDocument();
+    expect(guide.queryByLabelText('Google OAuth client ID')).not.toBeInTheDocument();
     fireEvent.click(guide.getByRole('button', { name: 'Copy origin' }));
     expect(await guide.findByText('Origin copied.')).toBeInTheDocument();
     expect(writeText).toHaveBeenCalledWith(window.location.origin);
+  });
+
+  it('validates the first-run client ID and switches straight to Google Sign-In after saving', async () => {
+    const initialize = vi.fn();
+    window.google = { accounts: { id: {
+      initialize,
+      renderButton(element) {
+        const button = document.createElement('button');
+        button.textContent = 'Sign in with Google';
+        element.append(button);
+      },
+    } } };
+    const getConfig = vi.fn(success(bootstrapConfig));
+    const api = fakeApi({ signedIn: false, routes: {
+      'GET /config': getConfig,
+      'POST /setup/bootstrap': success(bootstrapResponse),
+    } });
+    render(<App />);
+    const guide = within(await screen.findByRole('region', { name: 'Set up Google Sign-In' }));
+    expect(guide.getByRole('heading', { name: 'First-Run Google Sign-In' })).toBeInTheDocument();
+    expect(guide.queryByText('./setup.sh')).not.toBeInTheDocument();
+    field('Google OAuth client ID', 'invalid.apps.googleusercontent.com.example', guide);
+    click('Save and enable Google Sign-In');
+    expect(await screen.findByRole('alert')).toHaveTextContent('ending in .apps.googleusercontent.com');
+    expect(api.request('/setup/bootstrap', 'POST')).toBeUndefined();
+
+    field('Google OAuth client ID', ' ' + googleClientId + ' ', guide);
+    field('Allowed emails (optional)', ' daniel@example.com, family@example.com ', guide);
+    click('Save and enable Google Sign-In');
+    expect(await screen.findByRole('button', { name: 'Sign in with Google' })).toBeInTheDocument();
+    expect(api.request('/setup/bootstrap', 'POST')?.body).toEqual({
+      google_client_id: googleClientId, allowed_emails: 'daniel@example.com, family@example.com',
+    });
+    expect(initialize).toHaveBeenCalledWith(expect.objectContaining({ client_id: googleClientId }));
+    expect(getConfig).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('region', { name: 'Set up Google Sign-In' })).not.toBeInTheDocument();
+  });
+
+  it('offers a config recheck if first-run setup was completed elsewhere', async () => {
+    const getConfig = vi.fn<Handler>().mockReturnValueOnce([200, bootstrapConfig])
+      .mockReturnValue([200, { ...runtimeConfig, bootstrap_available: false }]);
+    const api = fakeApi({ signedIn: false, routes: {
+      'GET /config': getConfig,
+      'POST /setup/bootstrap': () => [409, { detail: 'Initial setup has already been completed.' }],
+    } });
+    render(<App />);
+    await screen.findByLabelText('Google OAuth client ID');
+    field('Google OAuth client ID', googleClientId);
+    click('Save and enable Google Sign-In');
+    expect(await screen.findByRole('alert')).toHaveTextContent('First-run setup has already been completed.');
+    expect(api.request('/setup/bootstrap', 'POST')?.body).toEqual({ google_client_id: googleClientId });
+    expect(screen.queryByLabelText('Google OAuth client ID')).not.toBeInTheDocument();
+    click('Recheck configuration');
+    expect(await screen.findByRole('button', { name: 'Local Demo Login' })).toBeInTheDocument();
+    expect(getConfig).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [422, 'The server rejected the setup values.'],
+    [503, 'Could not save sign-in settings.'],
+  ])('keeps first-run values available to retry following HTTP %s', async (status, message) => {
+    fakeApi({ signedIn: false, routes: {
+      'GET /config': success(bootstrapConfig),
+      'POST /setup/bootstrap': () => [status, { detail: 'backend diagnostic' }],
+    } });
+    render(<App />);
+    await screen.findByLabelText('Google OAuth client ID');
+    field('Google OAuth client ID', googleClientId);
+    click('Save and enable Google Sign-In');
+    expect(await screen.findByRole('alert')).toHaveTextContent(message);
+    expect(screen.getByLabelText('Google OAuth client ID')).toHaveValue(googleClientId);
+    expect(screen.getByRole('button', { name: 'Save and enable Google Sign-In' })).toBeEnabled();
   });
 
   it('keeps the detected origin available if copying fails', async () => {
@@ -991,6 +1075,146 @@ describe('settings', () => {
     selectPage('Settings');
     return { api, checklist: within(screen.getByRole('region', { name: 'Setup Checklist' })) };
   }
+
+  it('updates Google Sign-In and clears the allowlist without exposing the saved addresses', async () => {
+    const newId = 'new-client.apps.googleusercontent.com';
+    const update = vi.fn<Handler>().mockReturnValueOnce([200, {
+      ...credentialStatus, google_client_id: newId, allowed_emails_count: 1,
+    }]).mockReturnValue([200, {
+      ...credentialStatus, google_client_id: newId, allowed_emails_configured: false, allowed_emails_count: 0,
+    }]);
+    const status = vi.fn(success(setupStatus));
+    await openChecklist({ 'GET /setup/credentials': success(credentialStatus), 'PUT /setup/credentials': update, 'GET /setup/status': status });
+    const google = within(await screen.findByRole('article', { name: 'Google Sign-In' }));
+    await google.findByText(googleClientId);
+    expect(google.getByText('2 allowed emails')).toBeInTheDocument();
+    expect(google.getByLabelText('Allowed emails (comma-separated)')).toHaveValue('');
+    field('Google OAuth client ID', newId, google);
+    field('Allowed emails (comma-separated)', 'family@example.com', google);
+    fireEvent.click(google.getByRole('button', { name: 'Save credentials' }));
+    expect(await google.findByText(newId)).toBeInTheDocument();
+    expect(google.getByLabelText('Allowed emails (comma-separated)')).toHaveValue('');
+    expect(google.getByText('1 allowed email')).toBeInTheDocument();
+    expect(update).toHaveBeenNthCalledWith(1, { google_client_id: newId, allowed_emails: 'family@example.com' });
+    fireEvent.click(google.getByRole('button', { name: 'Clear Allowed emails (comma-separated)' }));
+    await waitFor(() => expect(google.queryByRole('button', { name: 'Clear Allowed emails (comma-separated)' })).not.toBeInTheDocument());
+    expect(update).toHaveBeenNthCalledWith(2, { allowed_emails: '' });
+    expect(status).toHaveBeenCalledTimes(3);
+    fireEvent.click(google.getByRole('button', { name: 'Test connection' }));
+    await waitFor(() => expect(status).toHaveBeenCalledTimes(4));
+  });
+
+  it('shows only masked provider credentials, saves only changed fields, and sends an explicit clear', async () => {
+    const changedSecret = 'new-secret-9876';
+    const update = vi.fn<Handler>().mockReturnValueOnce([200, {
+      ...credentialStatus, kroger_client_secret: { configured: true, hint: '••••9876' },
+    }]).mockReturnValue([200, { ...credentialStatus, kroger_client_secret: notSaved }]);
+    const { api } = await openChecklist({
+      'GET /setup/credentials': success(credentialStatus), 'PUT /setup/credentials': update,
+      'POST /setup/test/kroger': success(integrationCheck('kroger', 'ok', 27)),
+    });
+    const kroger = within(await screen.findByRole('article', { name: 'Kroger' }));
+    expect(await kroger.findByText('••••abcd')).toBeInTheDocument();
+    expect(kroger.getByText('••••1234')).toBeInTheDocument();
+    expect(kroger.getByText('01234567')).toBeInTheDocument();
+    const secret = kroger.getByLabelText('Kroger client secret');
+    expect(secret).toHaveAttribute('type', 'password');
+    expect(secret).toHaveValue('');
+    expect(kroger.getByLabelText('Kroger client ID')).toHaveValue('');
+    fireEvent.click(kroger.getByRole('button', { name: 'Save credentials' }));
+    expect(kroger.getByText('Enter a new value before saving.')).toBeInTheDocument();
+    expect(update).not.toHaveBeenCalled();
+
+    field('Kroger client secret', changedSecret, kroger);
+    fireEvent.click(kroger.getByRole('button', { name: 'Save credentials' }));
+    expect(await kroger.findByText('••••9876')).toBeInTheDocument();
+    expect(update).toHaveBeenNthCalledWith(1, { kroger_client_secret: changedSecret });
+    expect(kroger.queryByText(changedSecret)).not.toBeInTheDocument();
+    expect(secret).toHaveValue('');
+    fireEvent.click(kroger.getByRole('button', { name: 'Test connection' }));
+    expect(await kroger.findByText('Connected')).toBeInTheDocument();
+    expect(api.request('/setup/test/kroger', 'POST')).toBeDefined();
+
+    fireEvent.click(kroger.getByRole('button', { name: 'Clear Kroger client secret' }));
+    expect(await kroger.findByText('No value saved')).toBeInTheDocument();
+    expect(update).toHaveBeenNthCalledWith(2, { kroger_client_secret: '' });
+    expect(kroger.queryByText('Connected')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['Google Keep', 'keep'], ['Azure Standard', 'azure_standard'], ['Kroger', 'kroger'], ['TheMealDB', 'themealdb'], ['Ollama', 'ollama'],
+  ] as const)('toggles %s and refreshes the checklist', async (title, provider) => {
+    const enabled = !credentialStatus.toggles[provider];
+    const status = vi.fn(success(setupStatus));
+    const keep = vi.fn(success(keepConfig));
+    const { api } = await openChecklist({
+      'GET /setup/credentials': success(credentialStatus),
+      'PUT /setup/credentials': success({ ...credentialStatus, toggles: { ...credentialStatus.toggles, [provider]: enabled } }),
+      'GET /setup/status': status, 'GET /sync/keep/config': keep,
+    });
+    const entry = within(await screen.findByRole('article', { name: title }));
+    const toggle = await entry.findByRole('switch', { name: title + ' enabled' });
+    expect(toggle).toHaveAttribute('aria-checked', String(!enabled));
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', String(enabled)));
+    expect(api.request('/setup/credentials', 'PUT')?.body).toEqual({ [provider + '_enabled']: enabled });
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(keep).toHaveBeenCalledTimes(provider === 'keep' ? 2 : 1);
+    expect(entry.getByRole('button', { name: 'Test connection' })).toBeEnabled();
+  });
+
+  it('shows permission guidance without changing saved credentials when a Local Demo account is denied', async () => {
+    const attemptedId = 'another-client.apps.googleusercontent.com';
+    const status = vi.fn(success(setupStatus));
+    const { api } = await openChecklist({
+      'GET /setup/status': status,
+      'GET /setup/credentials': success(credentialStatus),
+      'PUT /setup/credentials': () => [403, { detail: 'Local Demo users cannot edit Google Sign-In settings.' }],
+    });
+    const google = within(await screen.findByRole('article', { name: 'Google Sign-In' }));
+    await google.findByText(googleClientId);
+    field('Google OAuth client ID', attemptedId, google);
+    fireEvent.click(google.getByRole('button', { name: 'Save credentials' }));
+
+    const alert = await google.findByRole('alert');
+    expect(alert).toHaveTextContent('You do not have permission to change these settings.');
+    expect(alert).toHaveTextContent('Sign in with an authorized Google account');
+    expect(api.request('/setup/credentials', 'PUT')?.body).toEqual({ google_client_id: attemptedId });
+    expect(google.getByText(googleClientId)).toBeInTheDocument();
+    expect(google.getByLabelText('Google OAuth client ID')).toHaveValue(attemptedId);
+    expect(status).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps credential error responses private, retries the form, and refreshes Keep sync', async () => {
+    const keep = vi.fn<Handler>().mockReturnValueOnce([200, keepConfig])
+      .mockReturnValue([200, { ...keepConfig, configured: true }]);
+    const update = vi.fn<Handler>()
+      .mockReturnValueOnce([422, { detail: 'sensitive backend diagnostic' }])
+      .mockReturnValue([200, { ...credentialStatus, keep_master_token: { configured: true, hint: '••••1234' } }]);
+    await openChecklist({ 'GET /setup/credentials': success(credentialStatus), 'PUT /setup/credentials': update, 'GET /sync/keep/config': keep });
+    const entry = within(await screen.findByRole('article', { name: 'Google Keep' }));
+    expect(await entry.findByText('••••.com')).toBeInTheDocument();
+    expect(entry.getByRole('button', { name: 'Sync now' })).toBeDisabled();
+    field('Keep master token', 'example-master-token-1234', entry);
+    fireEvent.click(entry.getByRole('button', { name: 'Save credentials' }));
+    expect(await entry.findByRole('alert')).toHaveTextContent('The server rejected these credential values.');
+    expect(entry.queryByText('sensitive backend diagnostic')).not.toBeInTheDocument();
+
+    fireEvent.click(entry.getByRole('button', { name: 'Save credentials' }));
+    expect(await entry.findByText('••••1234')).toBeInTheDocument();
+    expect(update).toHaveBeenNthCalledWith(2, { keep_master_token: 'example-master-token-1234' });
+    expect(entry.getByLabelText('Keep master token')).toHaveValue('');
+    expect(entry.getByRole('button', { name: 'Sync now' })).toBeEnabled();
+    expect(keep).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves guides and test actions available when the credential endpoint is unavailable', async () => {
+    const { checklist } = await openChecklist({ 'GET /setup/credentials': unavailable });
+    expect(await checklist.findByText(/Live credential editing is unavailable/)).toBeInTheDocument();
+    expect(checklist.queryByRole('switch')).not.toBeInTheDocument();
+    expect(row('Kroger').getByText('Setup guide')).toBeInTheDocument();
+    expect(row('Kroger').getByRole('button', { name: 'Test connection' })).toBeEnabled();
+  });
 
   it('provides a collapsible setup guide alongside Test connection for each provider', async () => {
     const { checklist } = await openChecklist({});
