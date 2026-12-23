@@ -30,6 +30,7 @@ services:
       KROGER_LOCATION_ID: ${KROGER_LOCATION_ID:-}
       KROGER_FULFILLMENT: ${KROGER_FULFILLMENT:-}
       THEMEALDB_ENABLED: ${THEMEALDB_ENABLED:-false}
+      THEMEALDB_API_KEY: ${THEMEALDB_API_KEY:-}
       KEEP_EMAIL: ${KEEP_EMAIL:-}
       KEEP_MASTER_TOKEN: ${KEEP_MASTER_TOKEN:-}
       LLM_PROVIDER: ${LLM_PROVIDER:-}
@@ -51,6 +52,8 @@ services:
   ollama:
     image: ollama/ollama
     profiles: ["llm"]
+    environment:
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-30m}
     volumes:
       - ollama_data:/root/.ollama
     healthcheck:
@@ -66,7 +69,10 @@ services:
       OLLAMA_HOST: http://ollama:11434
       OLLAMA_MODEL: ${OLLAMA_MODEL:-${LLM_MODEL:-llama3.2}}
     entrypoint: ["/bin/sh", "-ec"]
-    command: ['ollama show "$$OLLAMA_MODEL" >/dev/null 2>&1 || ollama pull "$$OLLAMA_MODEL"']
+    command:
+      - |
+        ollama show "$$OLLAMA_MODEL" >/dev/null 2>&1 || ollama pull "$$OLLAMA_MODEL"
+        ollama run "$$OLLAMA_MODEL" "" </dev/null
     depends_on:
       ollama:
         condition: service_healthy

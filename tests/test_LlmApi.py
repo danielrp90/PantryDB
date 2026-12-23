@@ -81,7 +81,7 @@ class TestLlmClient(unittest.TestCase):
         post.assert_called_once_with(
             "http://localhost:11434/api/chat", headers={}, timeout=180.0, allow_redirects=False,
             json={"model": "llama3.2", "messages": self.messages, "stream": False,
-                  "options": {"temperature": 0.2}, "format": "json"},
+                  "options": {"temperature": 0.2, "num_predict": 1024}, "format": "json"},
         )
 
     @patch("backend.app.llm_provider.requests.post")

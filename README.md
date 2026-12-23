@@ -98,16 +98,16 @@ the Google Identity Services ID token as `{"credential":"…"}` to
   [provider setup](docs/deployment.md#grocery-catalogs).
 - **Recipes:** Daniel chose [TheMealDB](https://www.themealdb.com/) (free,
   public key `1`) to replace AllRecipes (blocked; paid API only).
-  Setup enables it by default. When
-  [enabled](docs/deployment.md#external-recipe-search),
+  Setup enables it by default. With
+  [`THEMEALDB_ENABLED=true`](docs/deployment.md#external-recipe-search),
   `GET /api/recipes/search?q=...` combines matching saved recipes with
   TheMealDB results for nonblank queries and falls back to saved recipes
   with a warning if TheMealDB is unavailable.
 - **Suggestions:** [PR #5](https://github.com/danielrp90/PantryDB/pull/5) added
   optional local Ollama. Set `LLM_PROVIDER=ollama` and run
   `docker compose --profile llm up -d --build`. The one-shot `ollama-init`
-  downloads `llama3.2` if needed. A blank `LLM_PROVIDER` uses the offline stub
-  even if the profile is running. Authenticated
+  downloads `llama3.2` if needed and preloads it into memory. A blank
+  `LLM_PROVIDER` uses the offline stub even if the profile is running. Authenticated
   `POST /api/suggestions/{meals,searches,items}` calls do not change lists or
   carts. [PR #14](https://github.com/danielrp90/PantryDB/pull/14) increased
   the default request timeout to 180 seconds; set `LLM_TIMEOUT` in seconds

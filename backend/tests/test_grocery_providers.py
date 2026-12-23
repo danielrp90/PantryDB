@@ -34,6 +34,7 @@ def kroger(monkeypatch):
     ("5 lb", "0.100000"),
     ("12 ct", "0.666667"),
     ("1/2 gal", "0.125000"),
+    ("1 1/2 gal", "0.041667"),
     ("2 x 16 oz", "0.250000"),
     ("2 × 16 Oz.", "0.250000"),
     ("12 oz glass", "0.666667"),
@@ -111,6 +112,79 @@ def test_azure_limit_preserves_late_available_and_lower_priced_packages(mock_htt
     assert hits[0].unit_price == Decimal("0.125")
     if early_stock == 0:
         assert hits[1].provider_product_id == "zero"
+
+
+@pytest.mark.parametrize(("weight", "rate", "expected_price", "expected_unit_price"), [
+    ({"net": 4.5, "shipping": 6}, 11.76, "52.92", "0.735000"),
+    ({"net": 12}, 12.511666666666667, "150.14", "0.781979"),
+    ({"shipping": 6}, 11.76, None, "0.735000"),
+    ({"net": "unknown"}, 11.76, None, "0.735000"),
+    ({"net": 0}, 11.76, None, "0.735000"),
+    ({"net": 4.5}, "unknown", None, None),
+])
+def test_azure_per_pound_rates_use_net_weight(mock_http, weight, rate, expected_price, expected_unit_price):
+    mock_http(lambda _request: httpx.Response(200, json=[{
+        "name": "Chicken Breast",
+        "packaging": [{
+            "code": "chicken", "size": "3 x 1 - 2 lb", "stock": 5, "weight": weight,
+            "price": {"retail": {
+                "per-pound": True, "dollars": rate, "dollars-per-unit": rate, "unit": "pound",
+            }},
+        }],
+    }]))
+
+    [match] = providers.AzureStandardProvider().search("chicken")
+    assert match.price == (Decimal(expected_price) if expected_price is not None else None)
+    assert match.unit_price == (Decimal(expected_unit_price) if expected_unit_price is not None else None)
+    assert match.size_unit == "oz"
+
+
+@pytest.mark.parametrize(("retail", "weight", "expected_price", "expected_unit_price"), [
+    ({"dollars": 13.440860215053762, "dollars-per-unit": 12.5, "unit": "pound"},
+     {"net": 0.93}, "12.50", "0.781250"),
+    ({"dollars": 13.440860215053762, "dollars-per-unit": 0.78125, "unit": "oz"},
+     {}, None, "0.781250"),
+    ({"dollars": None, "dollars-per-unit": 12.5, "unit": "pound"},
+     {"net": 0.93}, None, "0.781250"),
+    ({"dollars": 16}, {"net": 0.93}, "14.88", "1.000000"),
+    ({"dollars": 16, "dollars-per-unit": "unknown", "unit": "pound"},
+     {"net": 0.93}, "14.88", "1.000000"),
+])
+def test_azure_per_pound_prefers_published_unit_rate(mock_http, retail, weight, expected_price, expected_unit_price):
+    mock_http(lambda _request: httpx.Response(200, json=[{
+        "name": "Chicken Thighs",
+        "packaging": [{
+            "code": "MT1183", "size": "1 lb", "stock": 5, "weight": weight,
+            "price": {"retail": {"per-pound": True, **retail}},
+        }],
+    }]))
+
+    [match] = providers.AzureStandardProvider().search("chicken thighs")
+    assert match.price == (Decimal(expected_price) if expected_price is not None else None)
+    assert match.unit_price == Decimal(expected_unit_price)
+    assert match.size_unit == "oz"
+
+
+def test_azure_limit_compares_dozen_and_count_prices_per_item(mock_http):
+    mock_http(lambda _request: httpx.Response(200, json=[{
+        "name": "Eggs",
+        "packaging": [
+            {"code": unit, "size": size, "stock": 5, "price": {"retail": {
+                "per-pound": False, "dollars": price, "dollars-per-unit": unit_price, "unit": unit,
+            }}}
+            for unit, size, price, unit_price in [
+                ("COUNT", "6 ct", 4.50, 0.75),
+                ("dozen", "1 dozen", 7.71, 7.71),
+                ("xdozen", "2 dozen", 17.04, 8.52),
+            ]
+        ],
+    }]))
+
+    hits = providers.AzureStandardProvider().search("eggs", limit=2)
+    assert [(hit.provider_product_id, hit.price, hit.unit_price, hit.size_unit) for hit in hits] == [
+        ("dozen", Decimal("7.71"), Decimal("0.642500"), "ct"),
+        ("xdozen", Decimal("17.04"), Decimal("0.710000"), "ct"),
+    ]
 
 
 def test_azure_no_results_skips_categories(mock_http):
@@ -248,6 +322,25 @@ def test_kroger_uses_store_fulfillment_and_cached_token(mock_http, kroger, monke
     assert kroger.search(term, limit=4) == hits
     assert requests == ["/v1/connect/oauth2/token", "/v1/products", "/v1/products",
                         "/v1/connect/oauth2/token", "/v1/products"]
+
+
+def test_kroger_prefers_cheaper_spaced_slash_multipack(mock_http, kroger):
+    def handler(request):
+        if request.url.path.endswith("/token"):
+            return httpx.Response(200, json={"access_token": "mock-access"})
+        return httpx.Response(200, json={"data": [{
+            "productId": "123", "description": "Sparkling water", "items": [
+                {"size": size, "price": {"regular": price}, "inventory": {"stockLevel": "HIGH"}}
+                for size, price in [("12 oz", 3), ("12 / 12 oz", 18)]
+            ],
+        }]})
+
+    mock_http(handler)
+    [match] = kroger.search("sparkling water")
+    assert match.size == "12 / 12 oz"
+    assert match.price == Decimal("18")
+    assert match.unit_price == Decimal("0.125000")
+    assert match.size_unit == "oz"
 
 
 def test_kroger_no_results_and_optional_fulfillment(mock_http, kroger, monkeypatch):
