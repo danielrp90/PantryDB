@@ -178,6 +178,19 @@ available, checks health again, and exits nonzero. After a verified rollback,
 later runs skip the failed revision unless you pass `--force`. This does
 not restore the database or undo migrations; keep a recent backup.
 
+The timer will not roll out a release that changes the running backend's
+Alembic heads. For these releases, take and verify a fresh backup before
+running the rollout manually with the release's SHA tag:
+
+```sh
+sudo systemctl start pantrydb-backup.service
+./deploy/rollout.sh --tag sha-<shortsha> --allow-migrations
+```
+
+If migration starts and image rollback fails, use the pre-rollout backup
+with `./deploy/restore.sh` as described in section 3. Rollout and restore
+will not run at the same time.
+
 After the first successful GHCR rollout, retire the source-build unit if
 you enabled it in section 2. Run `sudo systemctl edit pantrydb.service`
 and add this drop-in so stopping the unit won't stop the containers:

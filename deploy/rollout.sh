@@ -4,9 +4,10 @@ set -euo pipefail
 # shellcheck source=deploy/common.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
 
-usage='Usage: rollout.sh [--tag <tag>] [--with-llm] [--force]'
+usage='Usage: rollout.sh [--tag <tag>] [--with-llm] [--force] [--allow-migrations]'
 tag=latest
 force=false
+allow_migrations=false
 state_dir=${PANTRYDB_ROLLOUT_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/pantrydb}
 failed_revision_file=$state_dir/failed-revision
 while (($#)); do
@@ -18,6 +19,7 @@ while (($#)); do
             ;;
         --with-llm) compose_profile=(--profile llm) ;;
         --force) force=true ;;
+        --allow-migrations) allow_migrations=true ;;
         *) die "$usage" ;;
     esac
     shift
@@ -41,14 +43,17 @@ release_image() {
     docker image inspect --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$1"
 }
 
+image_alembic_heads() {
+    docker run --rm --network none --entrypoint alembic "$1" heads | LC_ALL=C sort
+}
+
 apply_images() {
     PANTRYDB_BACKEND_IMAGE=$1 PANTRYDB_FRONTEND_IMAGE=$2 \
         compose_ghcr up -d --no-build --remove-orphans
 }
 
 require_private_file "$env_file"
-exec 9<"$root"
-flock -n 9 || die 'Another PantryDB rollout is in progress.'
+acquire_deploy_lock
 export PANTRYDB_IMAGE_TAG=$tag
 
 prev_backend=$(running_image backend)
@@ -84,17 +89,32 @@ if [[ $force == false && $backend == "$prev_backend" && $frontend == "$prev_fron
     exit 0
 fi
 
+if [[ -n $prev_backend && $prev_backend != "$backend" ]]; then
+    prev_heads=$(image_alembic_heads "$prev_backend") ||
+        die 'Could not inspect Alembic heads in the running backend image; refusing rollout.'
+    next_heads=$(image_alembic_heads "$backend") ||
+        die 'Could not inspect Alembic heads in the target backend image; refusing rollout.'
+
+    if [[ $prev_heads != "$next_heads" && $allow_migrations == false ]]; then
+        die 'Alembic heads changed. Take a backup with sudo systemctl start pantrydb-backup.service, then re-run with --allow-migrations.'
+    fi
+fi
+
 if apply_images "$backend" "$frontend" && (wait_for_health); then
     rm -f -- "$failed_revision_file"
     exit 0
 fi
 
+recovery_hint=
+if $allow_migrations; then
+    recovery_hint=' Schema migrations may have been applied; restore from your pre-rollout backup using ./deploy/restore.sh.'
+fi
 [[ -n $prev_backend && -n $prev_frontend ]] ||
-    die 'PantryDB rollout failed; no complete previous image pair is available for rollback.'
+    die "PantryDB rollout failed; no complete previous image pair is available for rollback.$recovery_hint"
 printf '%s\n' 'PantryDB rollout failed; restoring the previous images.' >&2
 if apply_images "$prev_backend" "$prev_frontend" && (wait_for_health); then
     mkdir -p -- "$state_dir"
     printf '%s\n' "$backend_revision" > "$failed_revision_file"
     die 'PantryDB rollback succeeded.'
 fi
-die 'PantryDB rollback failed; check Docker Compose logs and the database.'
+die "PantryDB rollback failed; check Docker Compose logs and the database.$recovery_hint"
