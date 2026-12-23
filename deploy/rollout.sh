@@ -4,10 +4,11 @@ set -euo pipefail
 # shellcheck source=deploy/common.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
 
-usage='Usage: rollout.sh [--tag <tag>] [--with-llm] [--force] [--allow-migrations]'
+usage='Usage: rollout.sh [--tag <tag>] [--with-llm] [--force] [--allow-migrations] [--unattended]'
 tag=latest
 force=false
 allow_migrations=false
+unattended=false
 state_dir=${PANTRYDB_ROLLOUT_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/pantrydb}
 failed_revision_file=$state_dir/failed-revision
 while (($#)); do
@@ -20,6 +21,7 @@ while (($#)); do
         --with-llm) compose_profile=(--profile llm) ;;
         --force) force=true ;;
         --allow-migrations) allow_migrations=true ;;
+        --unattended) unattended=true ;;
         *) die "$usage" ;;
     esac
     shift
@@ -29,6 +31,17 @@ compose_ghcr() {
     docker compose --env-file "$env_file" -f "$root/docker-compose.yml" \
         -f "$root/deploy/docker-compose.prod.yml" -f "$root/deploy/docker-compose.ghcr.yml" \
         "${compose_profile[@]}" "$@"
+}
+
+skip_unattended_if_stopped() {
+    $unattended || return 0
+    local running_backend running_frontend
+    running_backend=$(compose_ghcr ps --status running -q backend)
+    running_frontend=$(compose_ghcr ps --status running -q frontend)
+    if [[ -z $running_backend || -z $running_frontend ]]; then
+        printf '%s\n' 'Unattended rollout requires a running backend and frontend pair; run ./deploy/rollout.sh manually for bootstrap or recovery.'
+        exit 0
+    fi
 }
 
 running_image() {
@@ -55,9 +68,14 @@ apply_images() {
 require_private_file "$env_file"
 acquire_deploy_lock
 export PANTRYDB_IMAGE_TAG=$tag
+skip_unattended_if_stopped
 
 prev_backend=$(running_image backend)
 prev_frontend=$(running_image frontend)
+
+if [[ -z $prev_backend && $allow_migrations == false ]]; then
+    die 'No previous backend container is available to verify Alembic heads or roll back to. Take a backup if needed, then run ./deploy/rollout.sh with --allow-migrations.'
+fi
 
 refs=$(compose_ghcr config --format json | python3 -c '
 import json
@@ -100,6 +118,7 @@ if [[ -n $prev_backend && $prev_backend != "$backend" ]]; then
     fi
 fi
 
+skip_unattended_if_stopped
 if apply_images "$backend" "$frontend" && (wait_for_health); then
     rm -f -- "$failed_revision_file"
     exit 0

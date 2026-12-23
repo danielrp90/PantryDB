@@ -231,6 +231,11 @@ sudo systemctl start pantrydb-backup.service
 ./deploy/rollout.sh --tag sha-<shortsha> --allow-migrations
 ```
 
+When no backend container exists, such as on a fresh bootstrap or after
+`docker compose down`, run manually with `--allow-migrations` as well. Back
+up any existing database first: there is no prior image to check or roll
+back to.
+
 If migration starts and image rollback fails, use the pre-rollout backup
 with `./deploy/restore.sh` as described in section 3. Rollout and restore
 will not run at the same time.
@@ -260,6 +265,8 @@ systemctl list-timers pantrydb-rollout.timer
 sudo journalctl -u pantrydb-rollout.service -n 50 --no-pager
 ```
 
+The service runs with `--unattended` and skips updates unless both the
+backend and frontend are running, so it won't restart stopped services.
 Leave the timer disabled if you want to stay on a pinned release. If it's
 already enabled, run `sudo systemctl disable --now pantrydb-rollout.timer`
 and wait for any active rollout to finish before pinning.

@@ -7,4 +7,4 @@ After=docker.service pantrydb.service
 Type=oneshot
 User=ubuntu
 WorkingDirectory=/opt/pantrydb
-ExecStart=/opt/pantrydb/deploy/rollout.sh
+ExecStart=/opt/pantrydb/deploy/rollout.sh --unattended
