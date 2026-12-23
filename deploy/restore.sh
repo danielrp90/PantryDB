@@ -49,6 +49,9 @@ cleanup() {
         if ! compose start backend; then
             printf '%s\n' 'Could not restart the backend; check Compose status.' >&2
             status=1
+        elif ! compose restart frontend; then
+            printf '%s\n' 'Could not restart the frontend; check Compose status.' >&2
+            status=1
         elif ! (wait_for_health); then
             status=1
         fi
