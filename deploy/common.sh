@@ -19,6 +19,22 @@ compose() {
         -f "$root/deploy/docker-compose.prod.yml" "${compose_profile[@]}" "$@"
 }
 
+require_bundled_db() {
+    compose config --format json | python3 -c '
+import json
+import sys
+from urllib.parse import urlsplit
+
+try:
+    url = json.load(sys.stdin)["services"]["backend"]["environment"]["DATABASE_URL"]
+    host = urlsplit(url).hostname
+except (KeyError, ValueError):
+    sys.exit("Could not determine the database host from the Compose configuration.")
+if host != "db":
+    sys.exit("DATABASE_URL must point to db: these scripts only back up or restore the bundled db container.")
+'
+}
+
 load_backup_remote() {
     local config=${BACKUP_ENV_FILE:-/etc/pantrydb/backup.env}
     require_private_file "$config"

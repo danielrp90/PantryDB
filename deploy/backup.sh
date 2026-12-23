@@ -6,6 +6,7 @@ umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
 
 require_private_file "$env_file"
+require_bundled_db
 load_backup_remote
 : "${BACKUP_AGE_RECIPIENT:?Set BACKUP_AGE_RECIPIENT to the age public recipient.}"
 retention=${BACKUP_RETENTION_DAYS:-30}

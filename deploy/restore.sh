@@ -38,6 +38,7 @@ done
 [[ -n $archive || -n $remote ]] || usage
 
 require_private_file "$env_file"
+require_bundled_db
 : "${BACKUP_AGE_IDENTITY:?Set BACKUP_AGE_IDENTITY to the age private key file path.}"
 require_private_file "$BACKUP_AGE_IDENTITY"
 
