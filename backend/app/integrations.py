@@ -13,11 +13,12 @@ from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 
 from pydantic import BaseModel, Field, HttpUrl, JsonValue, StringConstraints, model_validator
 
-from .app_settings import MergedConfig, get_merged_config
-from .db import DB
+from .normalization import normalize
 
 if TYPE_CHECKING:
     from gkeepapi.node import List, ListItem, TopLevelNode
+
+    from .app_settings import MergedConfig
 
 ProviderName = Literal["azure_standard", "kroger"]
 ListName = Literal["pantry", "grocery"]
@@ -41,14 +42,16 @@ class ProductMatch(BaseModel):
     stock_status: str = Field(max_length=32)
 
 
-class KeepLists(BaseModel):
+class KeepListTitles(BaseModel):
     pantry: Name = "Pantry List"
     grocery: Name = "Grocery List"
     mains: Name = "MealPlannerMains"
 
+
+class KeepLists(KeepListTitles):
     @model_validator(mode="after")
     def distinct_titles(self):
-        if len({self.pantry, self.grocery, self.mains}) != 3:
+        if len({self.pantry.casefold(), self.grocery.casefold(), self.mains.casefold()}) != 3:
             raise ValueError("Use a different title for each Google Keep list.")
         return self
 
@@ -194,20 +197,25 @@ class GKeepSyncClient:
         if not self.is_configured(user_email):
             return KeepSyncResult(status="not_configured", message="Google Keep sync is not configured.")
         try:
-            import gkeepapi
+            from .keep_worker import run_keep_sync
 
-            keep = gkeepapi.Keep()
-            keep.authenticate(self.config.keep_email, self.config.keep_master_token)
-            notes = self._match_notes(lists, keep.all(), gkeepapi.node.List)
-            merged, changed = self._merge(notes, snapshot)
-            if changed:
-                keep.sync()
-        except IntegrationUnavailable:
-            raise
+            merged = run_keep_sync(self.config.keep_email, self.config.keep_master_token, lists, snapshot)
         except Exception:
             raise IntegrationUnavailable("Google Keep sync could not be completed.") from None
 
         return KeepSyncResult(status="synced", message="Google Keep sync completed.", snapshot=merged)
+
+    @classmethod
+    def _sync(cls, email: str, master_token: str, lists: KeepLists, snapshot: KeepSyncSnapshot) -> KeepSyncSnapshot:
+        import gkeepapi
+
+        keep = gkeepapi.Keep()
+        keep.authenticate(email, master_token)
+        notes = cls._match_notes(lists, keep.all(), gkeepapi.node.List)
+        merged, changed = cls._merge(notes, snapshot)
+        if changed:
+            keep.sync()
+        return merged
 
     @staticmethod
     def _match_notes(
@@ -218,7 +226,7 @@ class GKeepSyncClient:
             raise IntegrationUnavailable("Google Keep list titles must be distinct.")
         matched = {}
         for note in notes:
-            if not isinstance(note, list_type) or note.trashed or note.deleted:
+            if not isinstance(note, list_type) or note.trashed or note.deleted or note.archived:
                 continue
             role = titles.get(note.title.strip().casefold())
             if role is None:
@@ -230,8 +238,6 @@ class GKeepSyncClient:
 
     @staticmethod
     def _merge(notes: dict[str, List], snapshot: KeepSyncSnapshot) -> tuple[KeepSyncSnapshot, bool]:
-        from .items import normalize
-
         local: dict[ListName, dict[str, KeepItem]] = {role: {} for role in _OTHER_KEEP_LIST}
         merged: dict[ListName, dict[str, KeepItem]] = {role: {} for role in _OTHER_KEEP_LIST}
         duplicates: dict[ListName, dict[str, list[KeepItem]]] = {role: {} for role in _OTHER_KEEP_LIST}
@@ -279,6 +285,7 @@ class GKeepSyncClient:
             other = _OTHER_KEEP_LIST[destination]
             key = normalize(row.name)
             if key in merged[destination]:
+                cursor[role].rows[item.id] = row
                 continue
 
             if prior is not None and row == prior and key not in local[destination]:
@@ -358,11 +365,9 @@ def get_grocery_providers() -> dict[ProviderName, GroceryProvider]:
 
 
 def get_keep_client() -> KeepSyncClient:
+    from .app_settings import get_merged_config
+
     return GKeepSyncClient(get_merged_config())
-
-
-def configured_keep_client(db: DB) -> KeepSyncClient:
-    return GKeepSyncClient(get_merged_config(db, allow_unavailable=True))
 
 
 def get_recipe_provider() -> RecipeProvider:

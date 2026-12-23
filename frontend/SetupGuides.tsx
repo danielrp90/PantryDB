@@ -72,7 +72,7 @@ const providerSteps: Record<SetupProvider, ReactNode> = {
     <li>Accept the Google Keep token helper prompt and follow its instructions, or enter an existing Keep email and master token.
       The wizard saves <code>KEEP_EMAIL</code> and <code>KEEP_MASTER_TOKEN</code> in <code>.env</code>.</li>
     <li><ApplyProviderSettings /> Use <strong>Test connection</strong> to verify Keep authentication only; it does not sync lists.
-      {' '}<strong>Sync now</strong> stays disabled in production until a live Keep sync adapter is enabled.</li>
+      {' '}Sign in with the Google account matching the configured Keep email to use <strong>Sync now</strong>.</li>
   </>,
   azure_standard: <>
     <li>Run <code>./setup.sh</code> and enable Azure Standard, or set <code>AZURE_STANDARD_ENABLED=true</code> in <code>.env</code>.

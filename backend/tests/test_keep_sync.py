@@ -1,17 +1,23 @@
 import json
+import subprocess
 from contextlib import contextmanager
+from io import StringIO
 from unittest.mock import Mock
 
 import gkeepapi
+import gpsoauth
 import pytest
+import requests
 from gkeepapi.node import List, Note
 from sqlalchemy import select
 
-from app import auth
+from app import auth, keep_worker
 from app.db import get_db
-from app.integrations import GKeepSyncClient, IntegrationUnavailable, KeepLists, KeepSyncSnapshot, get_keep_client
+from app.integrations import (
+    GKeepSyncClient, IntegrationUnavailable, KeepLists, KeepSyncResult, KeepSyncSnapshot, get_keep_client,
+)
 from app.main import app
-from app.models import SyncState
+from app.models import GroceryItem, SyncState, User
 
 EMAIL = "keeper@example.test"
 TOKEN = "synthetic-db-token"
@@ -32,6 +38,7 @@ def keep_api(monkeypatch):
     keep.all.return_value = []
     factory = Mock(return_value=keep)
     monkeypatch.setattr(gkeepapi, "Keep", factory)
+    monkeypatch.setattr(keep_worker, "run_keep_sync", GKeepSyncClient._sync)
     return keep, factory
 
 
@@ -67,9 +74,12 @@ def test_default_keep_list_imports_and_transfers_without_losing_pantry(keep_user
     trashed_list = checklist("Grocery List")
     trashed_list.add("Ignored")
     trashed_list.trash()
+    archived_list = checklist("Grocery List")
+    archived_list.add("Archived groceries")
+    archived_list.archived = True
     plain_note = Note()
     plain_note.title = "Grocery List"
-    keep.all.return_value = [plain_note, trashed_list, grocery]
+    keep.all.return_value = [plain_note, trashed_list, archived_list, grocery]
 
     keep_user.post("/api/grocery", json={
         "name": "rice", "category": "Dry goods", "price": "3.29", "quantity": "2",
@@ -152,6 +162,126 @@ def test_same_name_items_keep_distinct_inventory_refs_until_deleted_in_keep(keep
     note.items[0].delete()
     keep_user.post(RUN).raise_for_status()
     assert keep_user.get(path).json() == []
+
+
+def test_deleting_local_item_deletes_all_case_variant_keep_rows(keep_user, keep_api):
+    keep, _ = keep_api
+    note = checklist("Grocery List")
+    rows = [note.add("Rice"), note.add("RICE")]
+    keep.all.return_value = [note]
+    keep_user.post(RUN).raise_for_status()
+    [item] = keep_user.get("/api/grocery").raise_for_status().json()
+    with contextmanager(app.dependency_overrides[get_db])() as db:
+        cursor = db.scalar(select(SyncState)).snapshot
+        assert set(cursor["keep_lists"]["grocery"]["rows"]) == {row.id for row in rows}
+
+    keep_user.delete(f"/api/grocery/{item['id']}").raise_for_status()
+    for _ in range(2):
+        keep_user.post(RUN).raise_for_status()
+        assert note.items == []
+        assert names(keep_user, "grocery") == set()
+    keep.sync.assert_called_once()
+
+
+def test_deleting_one_keep_duplicate_preserves_local_item(keep_user, keep_api):
+    keep, _ = keep_api
+    note = checklist("Grocery List")
+    note.add("Rice")
+    note.add("RICE")
+    keep.all.return_value = [note]
+    keep_user.post(RUN).raise_for_status()
+    [item] = keep_user.get("/api/grocery").raise_for_status().json()
+    note.items[0].delete()
+
+    keep_user.post(RUN).raise_for_status()
+    [remaining] = keep_user.get("/api/grocery").raise_for_status().json()
+    assert remaining["id"] == item["id"]
+    assert remaining["simple_id"] == "rice"
+    keep.sync.assert_not_called()
+
+
+def test_case_colliding_titles_are_rejected_and_legacy_titles_can_be_fixed(keep_user, keep_api):
+    _, factory = keep_api
+    titles = {"grocery": "  SAME ", "pantry": "same", "mains": "Dinner"}
+    assert keep_user.put(CONFIG, json=titles).status_code == 422
+
+    with contextmanager(app.dependency_overrides[get_db])() as db:
+        user_id = db.scalar(select(User.id))
+        db.add(SyncState(user_id=user_id, lists={**titles, "grocery": "SAME"}, snapshot={}, mains=[]))
+        db.commit()
+    assert keep_user.get(CONFIG).raise_for_status().json()["lists"]["grocery"] == "SAME"
+    assert keep_user.post(RUN).status_code == 409
+    keep_user.put(CONFIG, json={**titles, "grocery": "Shopping"}).raise_for_status()
+    factory.assert_not_called()
+
+
+def test_network_sync_runs_without_db_transaction_and_detects_concurrent_edits(keep_user):
+    keep_user.post("/api/grocery", json={"name": "Rice"}).raise_for_status()
+    base_dependency = app.dependency_overrides[get_db]
+    request_session = None
+
+    def session():
+        nonlocal request_session
+        with contextmanager(base_dependency)() as db:
+            request_session = db
+            yield db
+
+    def sync(_email, _lists, snapshot):
+        assert not request_session.in_transaction()
+        assert [item.name for item in snapshot.grocery] == ["Rice"]
+        with contextmanager(base_dependency)() as db:
+            db.add(GroceryItem(user_id=db.scalar(select(User.id)), name="Beans", simple_id="beans"))
+            db.commit()
+        return KeepSyncResult(status="synced", message="Test", snapshot=KeepSyncSnapshot())
+
+    adapter = Mock(is_configured=Mock(return_value=True), sync=Mock(side_effect=sync))
+    app.dependency_overrides[get_db] = session
+    app.dependency_overrides[get_keep_client] = lambda: adapter
+    response = keep_user.post(RUN)
+    assert response.status_code == 409
+    assert names(keep_user, "grocery") == {"Rice", "Beans"}
+
+
+def test_keep_worker_network_deadline_maps_to_502(keep_user, monkeypatch):
+    def timeout(command, **kwargs):
+        assert kwargs["timeout"] == keep_worker.SYNC_TIMEOUT
+        assert ENV_TOKEN not in command and ENV_TOKEN not in kwargs["env"].values()
+        assert json.loads(kwargs["input"])["master_token"] == ENV_TOKEN
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(keep_worker.subprocess, "run", timeout)
+    assert keep_user.post(RUN).status_code == 502
+    assert keep_user.get(CONFIG).json()["last_synced_at"] is None
+
+
+@pytest.mark.parametrize("rate_limited", ["oauth", "keep"])
+def test_keep_worker_limits_oauth_and_keep_http_requests(monkeypatch, rate_limited):
+    calls = []
+
+    def request(_session, _method, url, **kwargs):
+        endpoint = "oauth" if url == gpsoauth.AUTH_URL else "keep"
+        assert 0 < kwargs["timeout"] <= keep_worker.REQUEST_TIMEOUT
+        calls.append(endpoint)
+        response = requests.Response()
+        response.status_code = 200
+        response._content_consumed = True
+        response._content = b"Auth=synthetic-access-token"
+        if endpoint == rate_limited:
+            if endpoint == "oauth":
+                response.status_code = 429
+            else:
+                response._content = b'{"error":{"code":429}}'
+        return response
+
+    monkeypatch.setattr(requests.Session, "request", request)
+    monkeypatch.setattr(keep_worker, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(keep_worker.sys, "stdin", StringIO(json.dumps({
+        "email": EMAIL, "master_token": TOKEN, "lists": {}, "snapshot": {},
+    })))
+    with pytest.raises(TimeoutError, match="retry budget exhausted"):
+        keep_worker.main()
+    retries = [rate_limited] * (keep_worker.RATE_LIMIT_RETRIES + 1)
+    assert calls == (["oauth"] + retries if rate_limited == "keep" else retries)
 
 
 def test_custom_lists_merge_edits_additions_and_checkoffs(keep_user, keep_api):

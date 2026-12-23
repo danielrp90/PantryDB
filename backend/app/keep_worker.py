@@ -1,0 +1,86 @@
+import json
+import os
+import subprocess
+import sys
+from functools import wraps
+from pathlib import Path
+from time import monotonic, sleep
+
+from .integrations import GKeepSyncClient, KeepLists, KeepSyncSnapshot
+
+SYNC_TIMEOUT = 20.0
+REQUEST_TIMEOUT = 5.0
+RATE_LIMIT_RETRIES = 1
+_WORKER_ENV = (
+    "PATH", "HOME", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+)
+
+
+def run_keep_sync(email: str, master_token: str, lists: KeepLists, snapshot: KeepSyncSnapshot) -> KeepSyncSnapshot:
+    result = subprocess.run(
+        [sys.executable, "-m", "app.keep_worker"],
+        cwd=Path(__file__).resolve().parents[1],
+        input=json.dumps({
+            "email": email,
+            "master_token": master_token,
+            "lists": lists.model_dump(mode="json"),
+            "snapshot": snapshot.model_dump(mode="json"),
+        }).encode(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        timeout=SYNC_TIMEOUT,
+        check=True,
+        env={name: os.environ[name] for name in _WORKER_ENV if name in os.environ},
+    )
+    return KeepSyncSnapshot.model_validate_json(result.stdout)
+
+
+def _is_rate_limited(response, oauth_request: bool) -> bool:
+    if response.status_code == 429:
+        return True
+    if oauth_request:
+        return False
+    try:
+        payload = response.json()
+    except ValueError:
+        return False
+    error = payload.get("error") if isinstance(payload, dict) else None
+    return isinstance(error, dict) and error.get("code") == 429
+
+
+def _bounded_request(request, deadline: float, oauth_url: str):
+    @wraps(request)
+    def send(session, method, url, **kwargs):
+        for attempt in range(RATE_LIMIT_RETRIES + 1):
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Keep sync deadline exceeded.")
+            kwargs["timeout"] = min(REQUEST_TIMEOUT, remaining)
+            response = request(session, method, url, **kwargs)
+            if not _is_rate_limited(response, url == oauth_url):
+                return response
+            response.close()
+            if attempt == RATE_LIMIT_RETRIES or deadline - monotonic() <= 0.25:
+                raise TimeoutError("Keep rate limit retry budget exhausted.")
+            sleep(0.25)
+
+    return send
+
+
+def main():
+    import gpsoauth
+    import requests
+
+    payload = json.load(sys.stdin)
+    # Both libraries create their own Sessions. Limit them only in this isolated worker.
+    requests.Session.request = _bounded_request(requests.Session.request, monotonic() + SYNC_TIMEOUT, gpsoauth.AUTH_URL)
+    snapshot = GKeepSyncClient._sync(
+        payload["email"], payload["master_token"],
+        KeepLists.model_validate(payload["lists"]), KeepSyncSnapshot.model_validate(payload["snapshot"]),
+    )
+    sys.stdout.write(snapshot.model_dump_json())
+
+
+if __name__ == "__main__":
+    main()

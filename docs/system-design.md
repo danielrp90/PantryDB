@@ -38,7 +38,7 @@ flowchart LR
     frontend -->|Proxy /api/| backend
     browser -->|Sign in| google
     backend -->|Verify identity| google
-    backend -.->|Pending sync adapter| keep
+    backend <-->|On-demand checklist sync| keep
     backend -->|Live catalogs| stores
     backend -->|Recipe search| recipes
     backend -->|Opt-in suggestions| ollama

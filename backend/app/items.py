@@ -14,6 +14,7 @@ from .integrations import (
     get_grocery_providers,
 )
 from .models import GroceryItem, PantryItem, Product, User
+from .normalization import normalize
 
 router = APIRouter()
 Size = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
@@ -22,10 +23,6 @@ Price = Annotated[Decimal, Field(ge=0, max_digits=12, decimal_places=2)]
 UnitPrice = Annotated[Decimal, Field(ge=0, max_digits=14, decimal_places=6)]
 ITEM_FIELDS = ("name", "category", "quantity", "price", "size", "unit_price")
 GroceryProviders = Annotated[dict[ProviderName, GroceryProvider], Depends(get_grocery_providers)]
-
-
-def normalize(name: str) -> str:
-    return " ".join(name.lower().split())
 
 
 class ItemIn(BaseModel):
