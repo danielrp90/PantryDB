@@ -23,15 +23,19 @@ require_bundled_db() {
     compose config --format json | python3 -c '
 import json
 import sys
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 try:
-    url = json.load(sys.stdin)["services"]["backend"]["environment"]["DATABASE_URL"]
-    host = urlsplit(url).hostname
+    services = json.load(sys.stdin)["services"]
+    url = urlsplit(services["backend"]["environment"]["DATABASE_URL"])
+    database = unquote(url.path.removeprefix("/"), errors="strict")
+    expected_database = services["db"]["environment"]["POSTGRES_DB"]
 except (KeyError, ValueError):
-    sys.exit("Could not determine the database host from the Compose configuration.")
-if host != "db":
+    sys.exit("Could not determine the database target from the Compose configuration.")
+if url.hostname != "db":
     sys.exit("DATABASE_URL must point to db: these scripts only back up or restore the bundled db container.")
+if database != expected_database:
+    sys.exit("DATABASE_URL database name must match POSTGRES_DB: refusing to back up or restore the wrong database.")
 '
 }
 
