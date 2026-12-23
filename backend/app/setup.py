@@ -247,7 +247,10 @@ def update_credentials(payload: CredentialsIn, db: DB, user: CurrentUser):
     else:
         allowed = config.allowed_email_set
         can_write = user.email.strip().lower() in allowed if allowed else user.id == db.scalar(
-            select(func.min(User.id))
+            select(func.min(User.id)).where(
+                User.subject != "local-demo",
+                ~User.subject.like("local-demo:%"),
+            )
         )
         if not can_write:
             raise HTTPException(403, "This account cannot manage installation credentials.")
