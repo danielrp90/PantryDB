@@ -168,14 +168,10 @@ class AzureStandardProvider:
                         status = "OUT_OF_STOCK" if stock <= 0 else "LOW" if stock <= 2 else "IN_STOCK"
                     size = pack.get("size")
                     retail = _mapping(_mapping(pack.get("price")).get("retail"))
+                    price = retail.get("dollars")
                     if retail.get("per-pound") is True:
-                        price, unit_price = _azure_weight_prices(
-                            retail.get("dollars"), _mapping(pack.get("weight")).get("net"),
-                        )
-                        size_unit = "oz"
-                    else:
-                        price = retail.get("dollars")
-                        unit_price, size_unit = _azure_unit_price(retail, price, size)
+                        price = _azure_weight_price(price, _mapping(pack.get("weight")).get("net"))
+                    unit_price, size_unit = _azure_unit_price(retail, price, size)
                     match = _match(
                         self.name, pack.get("code"), product.get("name"), size=size, price=price,
                         unit_price=unit_price, size_unit=size_unit, stock_status=status,
@@ -192,36 +188,33 @@ class AzureStandardProvider:
         return [match for match, _ in matches]
 
 
-def _azure_weight_prices(rate, net_weight):
+def _azure_weight_price(rate, net_weight):
     try:
         rate = Decimal(str(rate))
-        if not rate.is_finite() or rate < 0:
-            return None, None
-        unit_price = (rate / Decimal(16)).quantize(_PRICE_PRECISION)
-    except ArithmeticError:
-        return None, None
-
-    try:
         pounds = Decimal(str(net_weight))
-        if pounds.is_finite() and pounds > 0:
-            return (rate * pounds).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), unit_price
+        if rate.is_finite() and rate >= 0 and pounds.is_finite() and pounds > 0:
+            return (rate * pounds).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     except ArithmeticError:
         pass
-    return None, unit_price
+    return None
 
 
 def _azure_unit_price(retail, price, size):
-    unit = retail.get("unit")
-    published_price = retail.get("dollars-per-unit")
-    if isinstance(unit, str) and published_price is not None:
-        try:
-            normalized = _unit(unit.lower())
-            if normalized:
-                size_unit, factor = normalized
-                return (Decimal(str(published_price)) / Decimal(factor)).quantize(_PRICE_PRECISION), size_unit
-            return Decimal(str(published_price)).quantize(_PRICE_PRECISION), unit
-        except ArithmeticError:
-            pass
+    per_pound = retail.get("per-pound") is True
+    rates = [(retail.get("unit"), retail.get("dollars-per-unit"))]
+    if per_pound:
+        rates.append(("pound", retail.get("dollars")))
+    for unit, rate in rates:
+        if isinstance(unit, str) and unit and rate is not None:
+            try:
+                rate = Decimal(str(rate))
+                if rate.is_finite() and rate >= 0:
+                    size_unit, factor = _unit(unit.lower()) or (unit, "1")
+                    return (rate / Decimal(factor)).quantize(_PRICE_PRECISION), size_unit
+            except ArithmeticError:
+                pass
+    if per_pound:
+        return None, "oz"
     return price_per_size(price, size), _size_unit(size)
 
 

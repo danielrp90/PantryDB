@@ -139,6 +139,32 @@ def test_azure_per_pound_rates_use_net_weight(mock_http, weight, rate, expected_
     assert match.size_unit == "oz"
 
 
+@pytest.mark.parametrize(("retail", "weight", "expected_price", "expected_unit_price"), [
+    ({"dollars": 13.440860215053762, "dollars-per-unit": 12.5, "unit": "pound"},
+     {"net": 0.93}, "12.50", "0.781250"),
+    ({"dollars": 13.440860215053762, "dollars-per-unit": 0.78125, "unit": "oz"},
+     {}, None, "0.781250"),
+    ({"dollars": None, "dollars-per-unit": 12.5, "unit": "pound"},
+     {"net": 0.93}, None, "0.781250"),
+    ({"dollars": 16}, {"net": 0.93}, "14.88", "1.000000"),
+    ({"dollars": 16, "dollars-per-unit": "unknown", "unit": "pound"},
+     {"net": 0.93}, "14.88", "1.000000"),
+])
+def test_azure_per_pound_prefers_published_unit_rate(mock_http, retail, weight, expected_price, expected_unit_price):
+    mock_http(lambda _request: httpx.Response(200, json=[{
+        "name": "Chicken Thighs",
+        "packaging": [{
+            "code": "MT1183", "size": "1 lb", "stock": 5, "weight": weight,
+            "price": {"retail": {"per-pound": True, **retail}},
+        }],
+    }]))
+
+    [match] = providers.AzureStandardProvider().search("chicken thighs")
+    assert match.price == (Decimal(expected_price) if expected_price is not None else None)
+    assert match.unit_price == Decimal(expected_unit_price)
+    assert match.size_unit == "oz"
+
+
 def test_azure_limit_compares_dozen_and_count_prices_per_item(mock_http):
     mock_http(lambda _request: httpx.Response(200, json=[{
         "name": "Eggs",
