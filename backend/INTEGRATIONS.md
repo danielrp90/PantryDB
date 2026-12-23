@@ -82,8 +82,19 @@ The adapter lives in `app/llm_provider.py`. Legacy callers can also import
 helpers to rank already-fetched catalog or scored recipe results. The
 recommender does not fetch from those providers or modify pantry records.
 
+### Grocery provider configuration
+
+Azure Standard is selected by default. To enable live lookups against its
+public catalog, set `AZURE_STANDARD_ENABLED=true` in the local `.env`.
+To enable Kroger, set `KROGER_CLIENT_ID`, `KROGER_CLIENT_SECRET`, and
+`KROGER_LOCATION_ID`. Optionally set `KROGER_FULFILLMENT` to a Kroger
+fulfillment filter. Disabled providers remain offline stubs.
+`DEFAULT_GROCERY_PROVIDER=kroger` changes the initial selection; users can
+still select either provider for their account. Restart the backend after
+changing the Compose environment.
+
 The exploratory live adapters and their tests are preserved on the
 [`devin/integrations-handoff` branch](https://github.com/danielrp90/PantryDB/tree/devin/integrations-handoff):
 `backend/app/providers.py`, `backend/app/keep.py`, `backend/app/recipes.py`,
-and `backend/tests/test_integrations.py`. They are not part of the running
-backend on this branch.
+and `backend/tests/test_integrations.py`. The runtime grocery adapters live
+in `backend/app/grocery_providers.py`.

@@ -1,0 +1,280 @@
+import os
+import re
+from decimal import Decimal
+from threading import Lock
+from time import monotonic
+
+import httpx
+from pydantic import ValidationError
+
+from .integrations import (
+    GroceryProvider, IntegrationUnavailable, ProductMatch, ProviderName, get_grocery_providers,
+)
+
+LIMIT = 20
+
+
+_UNITS = {
+    "oz": ("oz", "1"), "ounce": ("oz", "1"),
+    "lb": ("oz", "16"), "lbs": ("oz", "16"), "pound": ("oz", "16"),
+    "g": ("oz", "0.03527396195"), "gram": ("oz", "0.03527396195"),
+    "kg": ("oz", "35.27396195"), "kilogram": ("oz", "35.27396195"),
+    "fl oz": ("fl oz", "1"), "fluid ounce": ("fl oz", "1"),
+    "gal": ("fl oz", "128"), "gallon": ("fl oz", "128"),
+    "ml": ("fl oz", "0.0338140227"), "milliliter": ("fl oz", "0.0338140227"),
+    "l": ("fl oz", "33.8140227"), "liter": ("fl oz", "33.8140227"),
+    "ct": ("ct", "1"), "count": ("ct", "1"), "each": ("ct", "1"), "ea": ("ct", "1"),
+}
+_SIZE = re.compile(
+    r"(?:(\d+)\s*[x×]\s*)?(\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?|\.\d+)\s*([a-z ]+)"
+)
+_PRICE_PRECISION = Decimal("0.000001")
+_UNAVAILABLE = {
+    "LOW", "LOW_STOCK", "OUT_OF_STOCK", "OUT", "UNAVAILABLE", "NONE",
+    "TEMPORARILY_OUT_OF_STOCK",
+}
+
+
+def _unit(unit):
+    return _UNITS.get(unit) or _UNITS.get(unit.removesuffix("s"))
+
+
+def _size_amount(size):
+    if not isinstance(size, str):
+        return None, None
+    size = " ".join(size.lower().split())
+    if size.rstrip(".") in {"each", "ea"}:
+        return Decimal(1), "ct"
+    match = _SIZE.fullmatch(re.sub(r"(?<=[a-z])\.", "", size))
+    if not match or not (words := match[3].split()):
+        return None, None
+    unit = _unit(" ".join(words[:2])) or _unit(words[0])
+    if not unit:
+        return None, None
+    amount = Decimal(0)
+    for part in match[2].split():
+        numerator, separator, denominator = part.partition("/")
+        amount += Decimal(numerator) / Decimal(denominator) if separator else Decimal(numerator)
+    return Decimal(match[1] or 1) * amount * Decimal(unit[1]), unit[0]
+
+
+def price_per_size(price, size):
+    try:
+        amount, _ = _size_amount(size)
+        if price is not None and amount and amount > 0:
+            return (Decimal(str(price)) / amount).quantize(_PRICE_PRECISION)
+    except ArithmeticError:
+        return None
+    return None
+
+
+def _size_unit(size):
+    try:
+        return _size_amount(size)[1]
+    except ArithmeticError:
+        return None
+
+
+def _variant_order(match):
+    stock = match.stock_status.strip().upper().replace("-", "_").replace(" ", "_")
+    tier = 2 if stock in _UNAVAILABLE else 1 if stock == "UNKNOWN" else 0
+    return tier, not bool(match.unit_price), match.unit_price or Decimal(0)
+
+
+def _mapping(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _records(value):
+    if isinstance(value, list):
+        return [record for record in value if isinstance(record, dict)]
+    return []
+
+
+def _match(provider, product_id, description, **fields):
+    if not isinstance(product_id, (str, int)) or not product_id or not description:
+        return None
+    try:
+        return ProductMatch(
+            provider=provider, provider_product_id=str(product_id), description=description, **fields
+        )
+    except ValidationError:
+        return None
+
+
+def azure_categories(client: httpx.Client, needed: set) -> dict:
+    categories = {}
+    page_size = 250
+    for start in range(0, 4 * page_size, page_size):
+        if needed <= categories.keys():
+            break
+        try:
+            response = client.get("/categories", params={"limit": page_size, "start": start})
+            response.raise_for_status()
+            page = _records(response.json())
+            categories.update({
+                category["id"]: category["name"] for category in page
+                if isinstance(category.get("id"), int)
+                and isinstance(category.get("name"), str)
+                and 0 < len(category["name"]) <= 120
+            })
+        except (httpx.HTTPError, ValueError):
+            break
+        if len(page) < page_size:
+            break
+    return categories
+
+
+class AzureStandardProvider:
+    name = "azure_standard"
+
+    def search(self, term: str, *, limit: int = LIMIT) -> list[ProductMatch]:
+        term = term.strip()
+        if not term or limit <= 0:
+            return []
+        with httpx.Client(base_url="https://api.azurestandard.com", timeout=6) as client:
+            try:
+                response = client.get("/products", params={"search": term, "limit": min(limit, 250)})
+                response.raise_for_status()
+                products = response.json()
+                if not isinstance(products, list):
+                    raise ValueError("Expected an Azure Standard product list")
+            except (httpx.HTTPError, ValueError) as exc:
+                raise IntegrationUnavailable("Azure Standard catalog lookup is unavailable.") from exc
+            matches = []
+            for product in _records(products):
+                for pack in _records(product.get("packaging")):
+                    stock = pack.get("stock")
+                    status = "UNKNOWN"
+                    if isinstance(stock, (int, float)):
+                        status = "OUT_OF_STOCK" if stock <= 0 else "LOW" if stock <= 2 else "IN_STOCK"
+                    size = pack.get("size")
+                    retail = _mapping(_mapping(pack.get("price")).get("retail"))
+                    price = retail.get("dollars")
+                    unit_price, size_unit = _azure_unit_price(retail, price, size)
+                    match = _match(
+                        self.name, pack.get("code"), product.get("name"), size=size, price=price,
+                        unit_price=unit_price, size_unit=size_unit, stock_status=status,
+                    )
+                    if match is not None:
+                        matches.append((match, pack.get("primary-category")))
+            matches = matches[:limit]
+            categories = azure_categories(client, {category for _, category in matches if isinstance(category, int)})
+            for match, category in matches:
+                if isinstance(category, int):
+                    match.category = categories.get(category, match.category)
+        return [match for match, _ in matches]
+
+
+def _azure_unit_price(retail, price, size):
+    unit = retail.get("unit")
+    published_price = retail.get("dollars-per-unit")
+    if isinstance(unit, str) and published_price is not None:
+        try:
+            normalized = _unit(unit.lower())
+            if normalized:
+                size_unit, factor = normalized
+                return (Decimal(str(published_price)) / Decimal(factor)).quantize(_PRICE_PRECISION), size_unit
+            return Decimal(str(published_price)).quantize(_PRICE_PRECISION), unit
+        except ArithmeticError:
+            pass
+    return price_per_size(price, size), _size_unit(size)
+
+
+def _kroger_config():
+    return tuple(
+        os.getenv(name, "").strip()
+        for name in ("KROGER_CLIENT_ID", "KROGER_CLIENT_SECRET", "KROGER_LOCATION_ID", "KROGER_FULFILLMENT")
+    )
+
+
+class KrogerProvider:
+    name = "kroger"
+
+    def __init__(self):
+        self._token_lock = Lock()
+        self._access_token = None
+        self._expires_at = 0.0
+        self._credentials = None
+
+    def _token(self, client, credentials):
+        with self._token_lock:
+            now = monotonic()
+            if self._credentials == credentials and self._access_token and now < self._expires_at:
+                return self._access_token
+            response = client.post(
+                "/v1/connect/oauth2/token", auth=credentials,
+                data={"grant_type": "client_credentials", "scope": "product.compact"},
+            )
+            response.raise_for_status()
+            data = _mapping(response.json())
+            token = data.get("access_token")
+            if not isinstance(token, str) or not token.strip():
+                raise ValueError("Kroger did not return an access token")
+            try:
+                expires_in = max(float(data.get("expires_in", 0)), 0)
+            except (TypeError, ValueError, OverflowError):
+                expires_in = 0
+            self._access_token = token
+            self._credentials = credentials
+            self._expires_at = now + expires_in - min(expires_in / 2, 30)
+            return token
+
+    def search(self, term: str, *, limit: int = LIMIT) -> list[ProductMatch]:
+        term = " ".join(term.split()[:8])
+        if not term or limit <= 0:
+            return []
+        client_id, client_secret, location_id, fulfillment = _kroger_config()
+        if not (client_id and client_secret and location_id):
+            raise IntegrationUnavailable(
+                "Set KROGER_CLIENT_ID, KROGER_CLIENT_SECRET and KROGER_LOCATION_ID to use Kroger."
+            )
+        params = {"filter.term": term, "filter.limit": min(limit, 50), "filter.locationId": location_id}
+        if fulfillment:
+            params["filter.fulfillment"] = fulfillment
+        try:
+            with httpx.Client(base_url="https://api.kroger.com", timeout=6) as client:
+                token = self._token(client, (client_id, client_secret))
+                response = client.get(
+                    "/v1/products", headers={"Authorization": f"Bearer {token}"}, params=params,
+                )
+                response.raise_for_status()
+                data = _mapping(response.json()).get("data")
+            if not isinstance(data, list):
+                raise ValueError("Expected a Kroger product list")
+        except (httpx.HTTPError, ValueError) as exc:
+            raise IntegrationUnavailable("Kroger catalog lookup is unavailable.") from exc
+        matches = []
+        for product in _records(data):
+            categories = product.get("categories")
+            category = "Uncategorized"
+            if isinstance(categories, list):
+                category = next((c for c in categories if isinstance(c, str) and c), category)
+            variants = []
+            for item in _records(product.get("items")):
+                size = item.get("size")
+                price = _mapping(item.get("price")).get("regular")
+                status = _mapping(item.get("inventory")).get("stockLevel") or "UNKNOWN"
+                match = _match(
+                    self.name, product.get("productId"), product.get("description"),
+                    category=category, size=size, price=price,
+                    unit_price=price_per_size(price, size), size_unit=_size_unit(size), stock_status=status,
+                )
+                if match is not None:
+                    variants.append(match)
+            if variants:
+                matches.append(min(variants, key=_variant_order))
+        return matches[:limit]
+
+
+_AZURE = AzureStandardProvider()
+_KROGER = KrogerProvider()
+
+
+def configured_grocery_providers() -> dict[ProviderName, GroceryProvider]:
+    adapters = get_grocery_providers()
+    if os.getenv("AZURE_STANDARD_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}:
+        adapters["azure_standard"] = _AZURE
+    if all(_kroger_config()[:3]):
+        adapters["kroger"] = _KROGER
+    return adapters
