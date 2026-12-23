@@ -1,0 +1,218 @@
+import base64
+import subprocess
+from pathlib import Path
+
+import httpx
+import pytest
+
+from app import provider_health as health
+from app.llm_provider import LlmConfig
+from app.setup import PROVIDERS
+
+CONFIG = {
+    "azure_standard": {"AZURE_STANDARD_ENABLED": "yes"},
+    "kroger": {"KROGER_CLIENT_ID": "private-client", "KROGER_CLIENT_SECRET": "private-secret",
+               "KROGER_LOCATION_ID": "private-store"},
+    "themealdb": {"THEMEALDB_ENABLED": "true", "THEMEALDB_API_KEY": "private-meal/key"},
+    "ollama": {"LLM_PROVIDER": "ollama"},
+    "keep": {"KEEP_EMAIL": "private@example.test", "KEEP_MASTER_TOKEN": "private-master-token"},
+}
+HTTP_PROVIDERS = tuple(provider for provider in PROVIDERS if provider != "keep")
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch, tmp_path):
+    for config in CONFIG.values():
+        for name in config:
+            monkeypatch.delenv(name, raising=False)
+    for name in ("KROGER_FULFILLMENT", "OLLAMA_BASE_URL", "OLLAMA_MODEL", "LLM_BASE_URL",
+                 "LLM_MODEL", "LLM_API_KEY", "LLM_TIMEOUT"):
+        monkeypatch.delenv(name, raising=False)
+    read_ollama_config = LlmConfig.from_env
+    monkeypatch.setattr(LlmConfig, "from_env", lambda: read_ollama_config(tmp_path / "missing.ini"))
+    monkeypatch.setattr(health, "Client", lambda **_: pytest.fail("Unexpected HTTP probe"))
+    monkeypatch.setattr(health.subprocess, "run", lambda *_, **__: pytest.fail("Unexpected Keep probe"))
+
+
+@pytest.fixture
+def mock_http(monkeypatch):
+    def mock(handler):
+        def client(**kwargs):
+            assert kwargs["timeout"] == 5
+            assert not kwargs["follow_redirects"]
+            return httpx.Client(transport=httpx.MockTransport(handler), **kwargs)
+
+        monkeypatch.setattr(health, "Client", client)
+    return mock
+
+
+def configure(monkeypatch, provider):
+    for name, value in CONFIG[provider].items():
+        monkeypatch.setenv(name, value)
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_status_is_local_and_unconfigured_test_does_not_probe(monkeypatch, provider):
+    checker = health.LiveProviderHealthChecker()
+    result = checker.status(provider)
+    assert result.model_dump() == {
+        "provider": provider, "configured": False, "status": "not_configured",
+        "message": "Provider is not configured.", "latency_ms": None,
+    }
+    assert checker.test(provider) == result
+    configure(monkeypatch, provider)
+    result = checker.status(provider)
+    assert result.model_dump() == {
+        "provider": provider, "configured": True, "status": "ok",
+        "message": "Configured; connectivity was not checked.", "latency_ms": None,
+    }
+
+
+@pytest.mark.parametrize(("provider", "host", "path", "params", "payload"), [
+    ("azure_standard", "api.azurestandard.com", "/products", {"search": "rice", "limit": "1"}, []),
+    ("themealdb", "www.themealdb.com", "/api/json/v1/private-meal%2Fkey/search.php",
+     {"s": "chicken"}, {"meals": None}),
+    ("ollama", "localhost", "/api/tags", {}, {"models": [{"name": "llama3.2:latest"}]}),
+])
+def test_public_api_and_ollama_probes(monkeypatch, mock_http, provider, host, path, params, payload):
+    configure(monkeypatch, provider)
+    clock = iter((1, 1.125))
+    monkeypatch.setattr(health, "monotonic", lambda: next(clock))
+
+    def handle(request):
+        assert request.method == "GET"
+        assert request.url.host == host
+        assert request.url.raw_path.split(b"?")[0].decode() == path
+        assert dict(request.url.params) == params
+        assert request.extensions["timeout"]["read"] == 5
+        return httpx.Response(200, json=payload)
+
+    mock_http(handle)
+    result = health.LiveProviderHealthChecker().test(provider)
+    assert result.model_dump() == {
+        "provider": provider, "configured": True, "status": "ok",
+        "message": "Provider check succeeded.", "latency_ms": 125,
+    }
+
+
+@pytest.mark.parametrize("token_result", [200, 401, 403, 503, None])
+def test_kroger_authenticates_then_probes_catalog(monkeypatch, mock_http, token_result):
+    configure(monkeypatch, "kroger")
+    monkeypatch.setenv("KROGER_FULFILLMENT", "ais")
+    paths = []
+
+    def handle(request):
+        assert request.url.host == "api.kroger.com"
+        paths.append(request.url.path)
+        if request.url.path == "/v1/connect/oauth2/token":
+            assert request.method == "POST"
+            encoded = base64.b64encode(b"private-client:private-secret").decode()
+            assert request.headers["Authorization"] == f"Basic {encoded}"
+            assert request.content == b"grant_type=client_credentials&scope=product.compact"
+            data = {"access_token": "private-bearer"} if token_result == 200 else {"error": "private-secret"}
+            return httpx.Response(token_result or 200, json=data)
+        assert request.method == "GET"
+        assert request.headers["Authorization"] == "Bearer private-bearer"
+        assert dict(request.url.params) == {
+            "filter.term": "rice", "filter.limit": "1", "filter.locationId": "private-store",
+            "filter.fulfillment": "ais",
+        }
+        return httpx.Response(200, json={"data": []})
+
+    mock_http(handle)
+    result = health.LiveProviderHealthChecker().test("kroger")
+    assert paths == (["/v1/connect/oauth2/token", "/v1/products"] if token_result == 200
+                     else ["/v1/connect/oauth2/token"])
+    assert result.status == ("ok" if token_result == 200 else "error")
+    assert result.latency_ms >= 0
+    assert "private" not in result.model_dump_json()
+
+
+@pytest.mark.parametrize("provider", HTTP_PROVIDERS)
+@pytest.mark.parametrize("failure", ["timeout", "http", "payload"])
+def test_http_probe_errors_are_sanitized(monkeypatch, mock_http, provider, failure):
+    configure(monkeypatch, provider)
+
+    def handle(request):
+        if provider == "kroger" and request.method == "POST":
+            return httpx.Response(200, json={"access_token": "private-bearer"})
+        if failure == "timeout":
+            raise httpx.ReadTimeout("private timeout details", request=request)
+        if failure == "http":
+            return httpx.Response(503, text="private error details")
+        return httpx.Response(200, json={"private": "unexpected response"})
+
+    mock_http(handle)
+    result = health.LiveProviderHealthChecker().test(provider)
+    assert result.configured and result.status == "error"
+    assert isinstance(result.latency_ms, int) and result.latency_ms >= 0
+    assert "private" not in result.model_dump_json()
+    if failure == "timeout" and provider != "themealdb":
+        assert result.message == "Provider check timed out."
+
+
+@pytest.mark.parametrize(("model", "names", "status"), [
+    ("registry:5000/team/model", [{"model": "registry:5000/team/model:latest"}], "ok"),
+    ("private-model:latest", [{"name": "private-model"}], "ok"),
+    ("private-model:custom", [{"name": "private-model:latest"}], "error"),
+    ("private-model:custom", [], "error"),
+])
+def test_ollama_uses_configured_url_and_matches_model_tags(monkeypatch, mock_http, model, names, status):
+    configure(monkeypatch, "ollama")
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama.example.test:1234/")
+    monkeypatch.setenv("OLLAMA_MODEL", model)
+    monkeypatch.setenv("LLM_API_KEY", "private-ollama-key")
+
+    def handle(request):
+        assert str(request.url) == "http://ollama.example.test:1234/api/tags"
+        assert request.headers["Authorization"] == "Bearer private-ollama-key"
+        return httpx.Response(200, json={"models": names})
+
+    mock_http(handle)
+    result = health.LiveProviderHealthChecker().test("ollama")
+    assert result.status == status
+    if status == "error":
+        assert result.message == "The configured Ollama model is not installed."
+    assert "private" not in result.model_dump_json()
+
+
+@pytest.mark.parametrize(("code", "expected"), [
+    (0, "Provider check succeeded."),
+    (1, "Google Keep authentication failed. Check the configured email and master token."),
+    (2, "Google Keep authentication requires gkeepapi, which is not installed."),
+    (None, "Provider check timed out."),
+])
+def test_keep_probe_bounds_request_and_discards_diagnostics(monkeypatch, code, expected):
+    configure(monkeypatch, "keep")
+
+    def run(args, **kwargs):
+        assert args == [health.sys.executable, "-c", health._KEEP_PROBE]
+        assert "private" not in str(args)
+        assert kwargs == {"timeout": 5, "stdin": subprocess.DEVNULL,
+                          "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+        if code is None:
+            raise subprocess.TimeoutExpired(args, 5, stderr="private diagnostics")
+        return subprocess.CompletedProcess(args, code, stderr="private diagnostics")
+
+    monkeypatch.setattr(health.subprocess, "run", run)
+    result = health.LiveProviderHealthChecker().test("keep")
+    assert result.configured and result.status == ("ok" if code == 0 else "error")
+    assert result.message == expected
+    assert result.latency_ms >= 0
+    assert "private" not in result.model_dump_json()
+
+
+def test_keep_worker_authenticates_without_syncing(monkeypatch, tmp_path):
+    configure(monkeypatch, "keep")
+    module = Path(tmp_path) / "gkeepapi.py"
+    module.write_text(
+        "class Keep:\n"
+        "    def authenticate(self, email, token, *, sync):\n"
+        "        assert email == 'private@example.test'\n"
+        "        assert token == 'private-master-token'\n"
+        "        assert sync is False\n"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    # Run the actual worker with a stand-in for the dependency, not the network.
+    worker = subprocess.Popen([health.sys.executable, "-c", health._KEEP_PROBE], cwd=tmp_path)
+    assert worker.wait(timeout=5) == 0
