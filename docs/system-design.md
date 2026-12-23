@@ -102,12 +102,12 @@ Pick a scored recipe, schedule it in the weekly plan, and add its missing ingred
 ## Authentication and security boundaries
 
 - **PantryDB account:** Google Sign-In uses OAuth 2.0 / OpenID Connect. FastAPI verifies the Google identity, maps it to a local `users` record, and manages an app session or JWT. The backend scopes reads and writes of account-owned records by the authenticated `user_id`.
-- **Google Keep:** PantryDB sign-in grants no Keep access. Authorize sync separately once supported access for personal Keep accounts is verified. The prototype's `gkeepapi` login is not the app's sign-in mechanism.
+- **Google Keep:** PantryDB sign-in grants no Keep access. Authorize sync separately once supported access for personal Keep accounts is verified.
 - **Google Calendar:** PantryDB sign-in grants no Calendar access. Direct export would require separately authorized OAuth or a service account with write access to the target calendar.
 
 ## Data model: PostgreSQL
 
-This is a logical model, not an Alembic migration schema. The legacy mapping describes the workflows that move to PostgreSQL; it does not prescribe a row-for-row migration.
+This is a logical model, not an Alembic migration schema. The legacy mapping shows how SQL Server workflows correspond to PostgreSQL tables. The app does not automatically import legacy data.
 
 ```mermaid
 erDiagram
@@ -129,21 +129,6 @@ erDiagram
 | `sync_state` | Per-user Keep list mappings and last successful sync timestamps. | `ListUpdates` timestamp tracking, extended to per-user list mappings, including `MealPlannerMains`. |
 | `recipes` | Recipe name, source, URL, and normalized ingredients. Calculate scores against the requesting user's current inventory. | Recipe details from the `MealPlannerOptions` workflow; pantry scores are computed rather than shared across users. |
 | `meal_plans` | Per-user recipe selections and scheduled dates. | Builds on the `MealPlannerMains` ingredient list and `MealPlannerOptions` recipe suggestions. Neither is a weekly schedule. |
-
-## Legacy prototype and rebuild
-
-The root-level Python prototype uses SQL Server and is not part of the Compose stack. Its scripts map to these rebuild responsibilities:
-
-| Legacy file(s) | Current role | Target replacement |
-| --- | --- | --- |
-| `PantryUpdater.py` | Keep list sync, product enrichment, and grocery totals. | FastAPI list workflow, Keep sync, and product enrichment services. |
-| `DbApi.py` | SQL Server table operations using `pyodbc` and Windows `Trusted_Connection`. | PostgreSQL data access scoped by account and Alembic migrations. |
-| `GoogleKeepApi.py` | `gkeepapi` login and checklist wrapper. | Separately authorized Keep adapter, subject to supported personal-account access. |
-| `KrogerApi.py` | Kroger catalog lookup and product selection. | Optional Kroger adapter behind `GroceryProvider`, alongside the default Azure Standard adapter. |
-| `RecipeFinder.py`, `AllRecipesApi.py`, `RecipeFinder_MealDBApi.py` | Allrecipes lookup and pantry scoring, plus a separate TheMealDB experiment. | Backend saved-recipe search with pantry scoring and an optional TheMealDB adapter. |
-| `MealPlanner.py`, `MealPickerGUI.py` | Incomplete ingredient/recipe workflow and a Tkinter demo with hard-coded options. | FastAPI weekly planning and React meal picker. |
-| `GoogleCalendarAPI.py` | Standalone service-account Calendar wrapper, not connected to the meal picker. | Calendar export from the saved weekly plan. |
-| `Utility.py` | Configuration, HTTP, and package-size helpers. | Backend settings and utilities used by the integration adapters. |
 
 ## Related documentation
 

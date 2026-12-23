@@ -6,7 +6,7 @@ frontend served via nginx. It requires no paid services.
 
 ## Documentation
 
-- [AGENTS.md](AGENTS.md) — rebuild purpose, constraints, ownership, and legacy codebase map.
+- [AGENTS.md](AGENTS.md) — project purpose, constraints, ownership, and development guidelines.
 - [System Design](docs/system-design.md) — architecture, data flow, and component design.
 - [Deployment & Configuration](docs/deployment.md) — environment variables, secrets, and local deployment guidance.
 
@@ -38,8 +38,8 @@ existing secrets, or pass `--rotate-secrets` to regenerate them.
 Only the frontend proxy publishes a host port, bound to loopback. FastAPI
 and PostgreSQL are available only on the Compose network. The PostgreSQL
 `pgdata` volume persists across `docker compose down`.
-The root-level SQL Server prototype remains in the repository; Compose starts
-with a new PostgreSQL database and does not automatically import legacy data.
+Compose starts with a new PostgreSQL database and does not automatically
+import data from the former SQL Server prototype.
 
 ## Review your cart
 
@@ -153,9 +153,4 @@ python -m pip install -r backend/requirements.txt -r backend/requirements-dev.tx
 (cd frontend && npm ci && npm run typecheck && npm test && npm run build)
 docker compose --env-file .env.example config --quiet
 python -m unittest tests.test_LlmApi
-python -m pip install gkeepapi==0.17.1  # only for the unchanged prototype
-python3 -m unittest tests.test_GoogleKeepApi
 ```
-
-The unchanged prototype suite currently has one known failure on `main`:
-it calls `GoogleKeep.get_grocery_list()`, which no longer exists.
