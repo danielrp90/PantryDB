@@ -180,10 +180,14 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
       try {
         saved = await api<SetupCredentials>('/setup/credentials', 'PUT', changes);
       } catch (failure) {
-        const message = failure instanceof ApiError && failure.status === 422
-          ? scope === 'google' ? 'Check your values. Google OAuth client IDs must end in .apps.googleusercontent.com.'
-            : 'The server rejected these credential values. Check them and try again.'
-          : requestFailure(failure);
+        const status = failure instanceof ApiError ? failure.status : undefined;
+        let message = requestFailure(failure);
+        if (status === 403) {
+          message = 'You do not have permission to change these settings. Sign in with an authorized Google account and try again.';
+        } else if (status === 422) {
+          message = scope === 'google' ? 'Check your values. Google OAuth client IDs must end in .apps.googleusercontent.com.'
+            : 'The server rejected these credential values. Check them and try again.';
+        }
         setCredentialFeedback({ scope, message, error: true });
         return;
       }

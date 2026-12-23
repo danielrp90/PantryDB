@@ -1163,6 +1163,28 @@ describe('settings', () => {
     expect(entry.getByRole('button', { name: 'Test connection' })).toBeEnabled();
   });
 
+  it('shows permission guidance without changing saved credentials when a Local Demo account is denied', async () => {
+    const attemptedId = 'another-client.apps.googleusercontent.com';
+    const status = vi.fn(success(setupStatus));
+    const { api } = await openChecklist({
+      'GET /setup/status': status,
+      'GET /setup/credentials': success(credentialStatus),
+      'PUT /setup/credentials': () => [403, { detail: 'Local Demo users cannot edit Google Sign-In settings.' }],
+    });
+    const google = within(await screen.findByRole('article', { name: 'Google Sign-In' }));
+    await google.findByText(googleClientId);
+    field('Google OAuth client ID', attemptedId, google);
+    fireEvent.click(google.getByRole('button', { name: 'Save credentials' }));
+
+    const alert = await google.findByRole('alert');
+    expect(alert).toHaveTextContent('You do not have permission to change these settings.');
+    expect(alert).toHaveTextContent('Sign in with an authorized Google account');
+    expect(api.request('/setup/credentials', 'PUT')?.body).toEqual({ google_client_id: attemptedId });
+    expect(google.getByText(googleClientId)).toBeInTheDocument();
+    expect(google.getByLabelText('Google OAuth client ID')).toHaveValue(attemptedId);
+    expect(status).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps credential error responses private, retries the form, and refreshes Keep sync', async () => {
     const keep = vi.fn<Handler>().mockReturnValueOnce([200, keepConfig])
       .mockReturnValue([200, { ...keepConfig, configured: true }]);
