@@ -1,2 +1,88 @@
 # PantryDB
- Pantry App To integrate with MSQL and Google Keep
+
+PantryDB is a local pantry, shopping-list, and meal-planning API. The Docker
+Compose stack runs FastAPI, PostgreSQL, and a lightweight nginx placeholder for
+the separately developed React frontend. It requires no paid services.
+
+## Run locally
+
+Install Docker Engine or Docker Desktop with the Docker Compose plugin, then run:
+
+```sh
+cp .env.example .env
+docker compose up -d --build --wait
+```
+
+- Open [http://localhost:3000](http://localhost:3000) for the frontend placeholder
+  and its [same-origin Swagger UI](http://localhost:3000/api/docs).
+- For separate frontend development, use
+  [http://localhost:8000/docs](http://localhost:8000/docs) and
+  [http://localhost:8000/openapi.json](http://localhost:8000/openapi.json).
+- Check the database connection through [API health](http://localhost:3000/api/health).
+  The backend applies Alembic migrations before it starts serving requests.
+
+Both published ports are bound to loopback. PostgreSQL is only available
+inside Compose, and its `pgdata` volume persists across `docker compose down`.
+The root-level SQL Server prototype remains in the repository; Compose starts
+with a new PostgreSQL database and does not automatically import legacy data.
+
+## Consume the API
+
+The sample configuration enables a shared local demo account. In Swagger, run
+`POST /api/auth/dev-login`, then call other endpoints in the same browser.
+For example, from a different allowed local frontend origin:
+
+```js
+await fetch('http://localhost:8000/api/auth/dev-login', {
+  method: 'POST', credentials: 'include',
+});
+const pantry = await fetch('http://localhost:8000/api/pantry', {
+  credentials: 'include',
+}).then(response => response.json());
+```
+
+The API uses an HTTP-only session cookie, not a JavaScript token. Send
+`credentials: 'include'` for cross-origin requests. Use `localhost` consistently
+in both URLs so the browser considers them same-site. `CORS_ORIGINS` is a
+comma-separated list of explicit origins; the defaults allow ports 3000 and
+5173 on localhost. If using the nginx frontend's `/api/` proxy, use relative URLs.
+
+The OpenAPI schema documents pantry and grocery CRUD, bidirectional check-off
+transfers, grocery summaries, recipe search and scoring, meal planning, and
+hooks for the separately developed integrations. Exact decimal values such
+as quantities and prices are returned as strings. To schedule a recipe, save
+it with `POST /api/recipes`, then send its ID and date to `POST /api/meal-plans`.
+`GET /api/meal-plans/export.ics` downloads an iCalendar file for manual import.
+
+## Google Sign-In and integration status
+
+Create a Google OAuth web client and add your frontend's local origin(s)
+to Authorized JavaScript Origins. In the ignored `.env` file, set
+`GOOGLE_CLIENT_ID`, replace the example `JWT_SECRET` with the result of
+`openssl rand -hex 32`, and set `DEV_AUTH_ENABLED=false` if you don't want the
+shared demo account. Restart with `docker compose up -d`.
+The frontend can obtain its client ID from `GET /api/auth/config` and submit
+the Google Identity Services ID token as `{"credential":"…"}` to
+`POST /api/auth/google`. A PantryDB sign-in does not authorize Keep or Calendar.
+
+Azure Standard is the default grocery provider and Kroger is selectable in
+`PUT /api/settings/grocery-provider`. The backend currently ships empty
+catalog, external recipe and LLM adapters, and an unconfigured Keep adapter.
+Manual lists, saved recipes, meal planning, and iCalendar export work without
+them. See [integration contracts](backend/INTEGRATIONS.md) for the handoff.
+
+## Tests
+
+From the repository root, using Python 3.11 or newer:
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+(cd backend && python -m pytest)
+python -m pip install gkeepapi==0.17.1  # only for the unchanged prototype
+python3 -m unittest tests.test_GoogleKeepApi
+```
+
+The unchanged prototype suite currently has one known failure on `main`:
+it calls `GoogleKeep.get_grocery_list()`, which no longer exists.

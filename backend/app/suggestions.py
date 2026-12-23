@@ -1,0 +1,57 @@
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+
+from .auth import CurrentUser
+from .db import DB
+from .integrations import (
+    IntegrationUnavailable, ItemRecommendation, LLMProvider, MealSuggestion, Name, get_llm_provider,
+)
+from .recipes import pantry_ids
+
+router = APIRouter(
+    prefix="/suggestions", tags=["Suggestions"],
+    responses={401: {"description": "No valid session"}, 503: {"description": "Suggestion provider unavailable"}},
+)
+SuggestionProvider = Annotated[LLMProvider, Depends(get_llm_provider)]
+
+
+class Preferences(BaseModel):
+    preferences: str | None = Field(default=None, max_length=1000)
+
+
+class SearchPreferences(Preferences):
+    source: str | None = Field(default=None, max_length=120, examples=["azure_standard", "kroger", "recipes"])
+
+
+class RecommendationRequest(SearchPreferences):
+    candidates: list[Name] = Field(max_length=100)
+
+
+@router.post("/meals", response_model=list[MealSuggestion], summary="Suggest meals that use pantry ingredients")
+def meal_suggestions(payload: Preferences, db: DB, user: CurrentUser, provider: SuggestionProvider):
+    try:
+        return provider.suggest_meals(sorted(pantry_ids(db, user.id)), preferences=payload.preferences)
+    except IntegrationUnavailable as exc:
+        raise HTTPException(503, "Meal suggestions are unavailable.") from exc
+
+
+@router.post("/searches", response_model=list[str], summary="Suggest search terms for a grocery or recipe source")
+def search_suggestions(payload: SearchPreferences, db: DB, user: CurrentUser, provider: SuggestionProvider):
+    try:
+        return provider.suggest_searches(
+            sorted(pantry_ids(db, user.id)), source=payload.source, preferences=payload.preferences,
+        )
+    except IntegrationUnavailable as exc:
+        raise HTTPException(503, "Search suggestions are unavailable.") from exc
+
+
+@router.post("/items", response_model=list[ItemRecommendation], summary="Recommend products or recipes from supplied candidates")
+def recommend_items(payload: RecommendationRequest, db: DB, user: CurrentUser, provider: SuggestionProvider):
+    try:
+        return provider.recommend_items(
+            sorted(pantry_ids(db, user.id)), payload.candidates, source=payload.source, preferences=payload.preferences,
+        )
+    except IntegrationUnavailable as exc:
+        raise HTTPException(503, "Item recommendations are unavailable.") from exc

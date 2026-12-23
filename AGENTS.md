@@ -11,11 +11,19 @@ considered and rejected.
 
 ## Target Architecture (3 Containers)
 
-This is the target design, not the current state of the repository.
+The local Compose stack is implemented. The React frontend is being developed
+separately; this repository currently has an nginx placeholder that also
+proxies API requests and documentation.
+
+The backend implements Google Sign-In and the local workflows. Grocery
+catalogs, external recipe search, Google Keep, and zero-cost LLM suggestions
+are separate adapter work with [typed contracts](backend/INTEGRATIONS.md)
+and offline stubs here. Direct Google Calendar export remains a target;
+the implemented calendar export is an iCalendar download.
 
 | Service | Responsibility |
 | --- | --- |
-| `frontend` | React, TypeScript, and Vite single-page app. Use a free `node` image for development and serve the built static assets from a lightweight image such as `nginx:alpine`. The browser calls the backend API. |
+| `frontend` | The target is a React, TypeScript, and Vite single-page app. Currently `nginx:alpine` serves a placeholder and proxies the backend API. |
 | `backend` | FastAPI REST API on Python 3.11+. Owns authentication, application rules, database access, external integrations, and scheduled or on-demand sync. |
 | `db` | PostgreSQL using the official `postgres:16-alpine` image and a persistent volume. Replaces SQL Server and its legacy `pyodbc` / Windows `Trusted_Connection` setup. Manage schema changes with migrations, such as Alembic. |
 
@@ -61,9 +69,9 @@ Calendar; configure and authorize those integrations separately.
 
 ## Data Model (PostgreSQL)
 
-These are proposed tables, replacing the workflows backed by `PantryList`,
+The Alembic schema defines these tables, replacing the workflows backed by `PantryList`,
 `GroceryList`, `ListUpdates`, `MealPlannerMains`, and `MealPlannerOptions`
-in SQL Server. This is an outline, not a migration schema.
+in SQL Server. Legacy rows are not imported automatically.
 
 | Table | Stores |
 | --- | --- |

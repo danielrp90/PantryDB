@@ -4,3 +4,9 @@ config.ini
 config.ini
 credentials.json
 service_account_file.json
+.env
+node_modules/
+__pycache__/
+.pytest_cache/
+frontend/dist/
+.venv/
