@@ -135,7 +135,9 @@ export function CartApproval({ items, decisions, setDecision, busy, reviewItem, 
         {!queue.length && <p className="empty">You’re all caught up. Send an item here from the Grocery List whenever you’d like to review it.</p>}
         {queue.map((item) => <DecisionCard key={itemKey(item)} item={item} result={matches[itemKey(item)] ?? emptyMatch}
           busy={busy} onFind={() => void findMatches(item)}
-          onApprove={(fields, match) => write('/' + item.id, 'PATCH', fields, () => finish(item, { status: 'approved', match }))}
+          onApprove={(fields, match) => write('/' + item.id, 'PATCH', {
+            ...fields, product_id: match?.product_id ?? null,
+          }, () => finish(item, { status: 'approved', match }))}
           onSkip={() => finish(item, { status: 'skipped' })}
           onRemove={() => void write('/' + item.id, 'DELETE', undefined, () => finish(item))} />)}
       </section>

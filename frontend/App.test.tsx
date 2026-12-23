@@ -10,6 +10,7 @@ const item = (id: number, name: string, fields: Partial<Item> = {}): Item => ({
   product_id: null, price: null, size: null, unit_price: null, ...fields,
 });
 const product = (id: string, description: string, price: string): Product => ({
+  product_id: id === 'short' ? 29 : 42,
   provider: 'azure_standard', provider_product_id: id, description, price, category: 'Grains',
   size: '16 oz', unit_price: '0.125', size_unit: 'oz', stock_status: 'IN_STOCK',
 });
@@ -230,12 +231,15 @@ describe('cart decisions', () => {
   });
 
   it('uses ranked matches, patches the chosen product and moves a purchase to the pantry', async () => {
-    const api = fakeApi({ grocery: [item(1, 'Rice')], routes: {
+    const api = fakeApi({ grocery: [item(1, 'Rice', { product_id: 42, price: '3.00' })], routes: {
       'POST /products/search': success([product('long', 'Long Grain Rice', '3.00'), product('short', 'Short Grain Rice', '2.00')]),
       'POST /suggestions/items': success([{ item: 'Short Grain Rice', source: 'azure_standard', reason: 'Lower package price' }]),
     } });
     render(<App />);
+    await screen.findByRole('heading', { name: 'Cart Decisions' });
+    selectPage('Grocery');
     await screen.findByRole('article', { name: 'Rice' });
+    click('Review for Cart');
     expect(screen.getByRole('button', { name: 'Decisions 1' })).toBeInTheDocument();
     click('Review All');
     expect(await screen.findByText('AI Recommended')).toBeInTheDocument();
@@ -251,7 +255,7 @@ describe('cart decisions', () => {
     const cart = within(screen.getByRole('region', { name: 'Approved Cart' }));
     await waitFor(() => expect(cart.getAllByText('$4.00').length).toBeGreaterThan(0));
     expect(api.request('/grocery/1', 'PATCH')?.body).toEqual({
-      price: '2.00', size: '16 oz', unit_price: '0.125', category: 'Grains',
+      price: '2.00', size: '16 oz', unit_price: '0.125', category: 'Grains', product_id: 29,
     });
     expect(screen.getByRole('button', { name: 'Decisions 0' })).toBeInTheDocument();
     fireEvent.click(cart.getByRole('button', { name: 'Mark Purchased → Move to Pantry' }));
@@ -303,9 +307,12 @@ describe('cart decisions', () => {
 
   it.each([['503', unavailable, /store catalog is unavailable/], ['empty', success([]), /No store matches found/]] as const)(
     'allows manual approval when catalog search is %s', async (_kind, handler, message) => {
-      const api = fakeApi({ grocery: [item(1, 'Rice')], routes: { 'POST /products/search': handler } });
+      const api = fakeApi({ grocery: [item(1, 'Rice', { product_id: 42, price: '3.00' })], routes: { 'POST /products/search': handler } });
       render(<App />);
+      await screen.findByRole('heading', { name: 'Cart Decisions' });
+      selectPage('Grocery');
       await screen.findByRole('article', { name: 'Rice' });
+      click('Review for Cart');
       click('Find Store Matches');
       expect(await screen.findByText(message)).toBeInTheDocument();
       expect(api.request('/suggestions/items', 'POST')).toBeUndefined();
@@ -313,7 +320,7 @@ describe('cart decisions', () => {
       field('Manual price', '4.25');
       field('Package size', '1 lb');
       click('Approve for Cart');
-      await waitFor(() => expect(api.request('/grocery/1', 'PATCH')?.body).toEqual({ price: '4.25', size: '1 lb', unit_price: null }));
+      await waitFor(() => expect(api.request('/grocery/1', 'PATCH')?.body).toEqual({ price: '4.25', size: '1 lb', unit_price: null, product_id: null }));
       expect(await screen.findByRole('button', { name: 'Mark Purchased → Move to Pantry' })).toBeInTheDocument();
     },
   );
@@ -399,6 +406,8 @@ describe('cart decisions', () => {
     click('Save changes');
     await screen.findByRole('article', { name: name.trim() });
     expect(api.request('/grocery/1', 'PATCH')?.body).toMatchObject(expected);
+    if (name === 'Beans') expect(api.request('/grocery/1', 'PATCH')?.body).toHaveProperty('product_id', null);
+    else expect(api.request('/grocery/1', 'PATCH')?.body).not.toHaveProperty('product_id');
     if (name === 'Beans' && !Object.keys(edits).length) {
       selectPage(/^Decisions/);
       click('Enter price / size manually');
@@ -406,6 +415,24 @@ describe('cart decisions', () => {
       expect(screen.getByLabelText('Package size')).toHaveValue('');
       expect(screen.getByLabelText('Manual unit price')).toHaveValue(null);
     }
+  });
+
+  it.each([
+    ['Price', '4.50'],
+    ['Package size', '8 oz'],
+    ['Unit price', ''],
+  ])('unlinks an enriched item when its %s is edited without renaming it', async (label, value) => {
+    const api = fakeApi({ pantry: [item(1, 'Rice', {
+      product_id: 42, price: '3.00', size: '16 oz', unit_price: '0.1875',
+    })] });
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Cart Decisions' });
+    selectPage('Pantry');
+    click('Edit');
+    field(label, value, row('Rice'));
+    click('Save changes');
+    await screen.findByRole('button', { name: 'Edit' });
+    expect(api.request('/pantry/1', 'PATCH')?.body).toHaveProperty('product_id', null);
   });
 
   it('resets price and size drafts and the selected store match on rename', async () => {
