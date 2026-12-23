@@ -27,7 +27,7 @@ class TestLlmConfig(unittest.TestCase):
         self.assertEqual(config.base_url, "http://localhost:11434")
         self.assertEqual(config.model, "llama3.2")
         self.assertIsNone(config.api_key)
-        self.assertEqual(config.timeout, 30.0)
+        self.assertEqual(config.timeout, 180.0)
 
     def test_config_fallback_and_environment_precedence(self):
         self.config_file.write_text(
@@ -79,7 +79,7 @@ class TestLlmClient(unittest.TestCase):
         post.return_value.json.return_value = {"message": {"content": '```json\n{"answer": 1}\n```'}}
         self.assertEqual(LlmClient(LlmConfig()).chat_json(self.messages), {"answer": 1})
         post.assert_called_once_with(
-            "http://localhost:11434/api/chat", headers={}, timeout=30.0, allow_redirects=False,
+            "http://localhost:11434/api/chat", headers={}, timeout=180.0, allow_redirects=False,
             json={"model": "llama3.2", "messages": self.messages, "stream": False,
                   "options": {"temperature": 0.2}, "format": "json"},
         )

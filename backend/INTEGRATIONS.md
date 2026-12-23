@@ -42,6 +42,12 @@ class LLMProvider(Protocol):
   The cursor is stored per account and must not contain credentials.
 - **Recipes:** Return external title, source, optional HTTP(S) URL and
   ingredients. The backend normalizes and scores them with the saved recipes.
+  To opt in to live TheMealDB search, register `app.themealdb.TheMealDBProvider`
+  at application startup with
+  `app.dependency_overrides[get_recipe_provider] = lambda: TheMealDBProvider()`.
+  The adapter reads `THEMEALDB_API_KEY` from the backend process environment
+  and defaults to TheMealDB's public key `1` for personal use. The default
+  recipe provider remains offline unless you register the adapter.
 - **Suggestions:** Only ingredient names, optional preferences, optional
   source, and candidate names are passed to the LLM. Suggested source labels
   include `azure_standard`, `kroger`, and `recipes`.
@@ -67,12 +73,14 @@ the ignored `.env` file to use another local model. Ollama has no published
 port: the backend reaches it via `http://ollama:11434` on the Compose
 network by default. Without the profile, that internal service is not
 started. If `LLM_PROVIDER` is unset or empty, the backend uses the offline stub.
+The LLM request timeout defaults to 180 seconds to accommodate CPU-only
+inference. Set `LLM_TIMEOUT` in seconds to override it, including in Compose.
 
 Outside Compose, set `LLM_PROVIDER=ollama` to enable suggestions. Ollama
 settings fall back from `OLLAMA_BASE_URL` to `LLM_BASE_URL` to
 `http://localhost:11434`, and from `OLLAMA_MODEL` to `LLM_MODEL` to
-`llama3.2`. You can optionally set `LLM_TIMEOUT` (seconds, default 30) and
-`LLM_API_KEY`. To use `LLM_PROVIDER=openai_compatible`, use `LLM_BASE_URL`
+`llama3.2`. You can optionally set `LLM_API_KEY`. To use
+`LLM_PROVIDER=openai_compatible`, use `LLM_BASE_URL`
 (including its API path, usually `/v1`) and `LLM_MODEL`. With no URL this
 mode targets Groq; hosted services receive the context you provide and can
 change their free-tier limits. Never commit API keys.
@@ -82,8 +90,19 @@ The adapter lives in `app/llm_provider.py`. Legacy callers can also import
 helpers to rank already-fetched catalog or scored recipe results. The
 recommender does not fetch from those providers or modify pantry records.
 
+### Grocery provider configuration
+
+Azure Standard is selected by default. To enable live lookups against its
+public catalog, set `AZURE_STANDARD_ENABLED=true` in the local `.env`.
+To enable Kroger, set `KROGER_CLIENT_ID`, `KROGER_CLIENT_SECRET`, and
+`KROGER_LOCATION_ID`. Optionally set `KROGER_FULFILLMENT` to a Kroger
+fulfillment filter. Disabled providers remain offline stubs.
+`DEFAULT_GROCERY_PROVIDER=kroger` changes the initial selection; users can
+still select either provider for their account. Restart the backend after
+changing the Compose environment.
+
 The exploratory live adapters and their tests are preserved on the
 [`devin/integrations-handoff` branch](https://github.com/danielrp90/PantryDB/tree/devin/integrations-handoff):
 `backend/app/providers.py`, `backend/app/keep.py`, `backend/app/recipes.py`,
-and `backend/tests/test_integrations.py`. They are not part of the running
-backend on this branch.
+and `backend/tests/test_integrations.py`. The runtime grocery adapters live
+in `backend/app/grocery_providers.py`.

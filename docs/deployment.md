@@ -44,7 +44,7 @@ review unpriced or unlinked grocery items, compare catalog or LLM results,
 or enter pricing manually. Approvals and skips stay in browser local
 storage per account. **Mark Purchased** moves approved items into Pantry
 without ordering from a store. See the [cart workflow](system-design.md#cart-approval).
-[PR #12](https://github.com/danielrp90/PantryDB/pull/12) is in review: it
+[PR #12](https://github.com/danielrp90/PantryDB/pull/12) is merged: it
 narrows the Vite dev proxy to `/api/`, warns before deleting recipes with
 scheduled meals, and clears stale cart decisions and quotes after a normalized
 name change.
@@ -66,20 +66,24 @@ The `llm` profile starts `ollama` and one-shot `ollama-init`. Wait for
 `ollama_data` volume. Ollama has no host port; the backend uses
 `http://ollama:11434` on the Compose network. Use `OLLAMA_BASE_URL` or
 `OLLAMA_MODEL` to override the defaults; they fall back to `LLM_BASE_URL`
-or `LLM_MODEL` if set. Optional `LLM_TIMEOUT` defaults to 30 seconds and
-`LLM_API_KEY` can be set for a provider that needs it. Authenticated
+or `LLM_MODEL` if set. [PR #14](https://github.com/danielrp90/PantryDB/pull/14)
+raised the default request timeout to 180 seconds in both Compose and the
+backend. Override it with `LLM_TIMEOUT` in seconds. The frontend nginx proxy
+has 200-second read and send timeouts. Set `LLM_API_KEY` only for a provider
+that needs it. Authenticated
 `POST /api/suggestions/{meals,searches,items}` calls only return suggestions;
 they do not modify lists or carts. See the
 [adapter contracts](../backend/INTEGRATIONS.md#enable-suggestions).
 
-### Grocery catalogs (in review)
+### Grocery catalogs
 
 `DEFAULT_GROCERY_PROVIDER=azure_standard` selects the default provider; it
-does not enable live lookup. The current rebuild uses stubs for both grocery
-providers. [PR #4](https://github.com/danielrp90/PantryDB/pull/4) is in review
-and adds these settings for the live adapters:
+does not enable live lookup. [PR #4](https://github.com/danielrp90/PantryDB/pull/4)
+added these settings for the live adapters; disabled providers still use
+offline stubs. Set the variables in `.env` and apply them with
+`docker compose up -d`.
 
-| Provider | Settings in PR #4 |
+| Provider | Settings |
 | --- | --- |
 | Azure Standard | `AZURE_STANDARD_ENABLED=true` opts in (defaults to `false`); the public catalog requires no credentials. |
 | Kroger (optional) | Set `KROGER_CLIENT_ID`, `KROGER_CLIENT_SECRET`, and `KROGER_LOCATION_ID`. `KROGER_FULFILLMENT` is optional. Searches are capped at eight words. |
@@ -89,14 +93,25 @@ nonzero unit price before truncating; the backend filters low-stock and
 out-of-stock matches. The adapter uses direct `GET /category/{id}` lookups
 with a one-hour cache (including 404s) instead of paging `/categories`.
 
-### External recipe search (in progress)
+### External recipe search
 
 Daniel chose [TheMealDB](https://www.themealdb.com/) (free, public key `1`)
-in place of AllRecipes (blocked; paid API only). Ken is moving
-[PR #7](https://github.com/danielrp90/PantryDB/pull/7) to TheMealDB. The
-external recipe adapter is still a stub, so
-`GET /api/recipes/search?q=...` serves matching saved recipes. There is no
-TheMealDB setup step on the current rebuild branch.
+in place of AllRecipes (blocked; paid API only).
+[PR #7](https://github.com/danielrp90/PantryDB/pull/7) added the adapter but
+did not register it in the default app. To opt in, follow the
+[adapter registration instructions](../backend/INTEGRATIONS.md#pantrydb-adapter-contracts).
+No key configuration is needed for personal use. The adapter reads
+`THEMEALDB_API_KEY` from the backend process environment and uses `1` if
+unset or blank. The bundled Compose file does not forward that variable from
+`.env`; supplying a different value in Compose requires a backend environment
+override.
+
+By default, `GET /api/recipes/search?q=...` returns matching saved recipes.
+With the adapter registered, it also searches TheMealDB for nonblank
+queries. The adapter calls
+`/api/json/v1/{key}/search.php?s=...` on `www.themealdb.com` with a six-second
+timeout. When TheMealDB is unavailable, the API returns matching saved recipes
+and a warning.
 
 ## Legacy Python prototype
 

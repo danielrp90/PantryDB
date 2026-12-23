@@ -9,9 +9,16 @@ export function ItemForm({ item, busy, onSave, onCancel }: {
     const form = event.currentTarget;
     const fields = new FormData(form);
     const value = (key: string) => String(fields.get(key) ?? '').trim();
+    const name = value('name');
+    const renamed = item !== undefined && name.toLowerCase().split(/\s+/).join(' ') !== item.simple_id;
+    const price = value('price');
+    const size = value('size');
+    const unitPrice = value('unit_price');
     if (await onSave({
-      name: value('name'), category: value('category') || 'Uncategorized', quantity: value('quantity'),
-      price: value('price') || null, size: value('size') || null, unit_price: value('unit_price') || null,
+      name, category: value('category') || 'Uncategorized', quantity: value('quantity'),
+      price: price && (!renamed || item.price == null || Number(price) !== Number(item.price)) ? price : null,
+      size: size && (!renamed || size !== item.size?.trim()) ? size : null,
+      unit_price: unitPrice && (!renamed || item.unit_price == null || Number(unitPrice) !== Number(item.unit_price)) ? unitPrice : null,
     })) form.reset();
   }
   return <form className="form-grid" onSubmit={submit}>

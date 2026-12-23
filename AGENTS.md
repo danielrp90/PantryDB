@@ -14,9 +14,10 @@ considered and rejected.
 The local Compose stack runs React, FastAPI, and PostgreSQL. The React frontend
 and Cart Decisions screen are implemented ([PR #11](https://github.com/danielrp90/PantryDB/pull/11)).
 
-The backend implements Google Sign-In and the local workflows. Grocery
-catalogs, external recipe search, and Google Keep still use stubs behind
-[typed contracts](backend/INTEGRATIONS.md). Local Ollama suggestions are
+The backend implements Google Sign-In and the local workflows. Grocery and
+recipe adapters use [typed contracts](backend/INTEGRATIONS.md). TheMealDB
+requires explicit registration, and Google Keep is still unconfigured.
+Local Ollama suggestions are
 implemented ([PR #5](https://github.com/danielrp90/PantryDB/pull/5)) but off by
 default. Direct Google Calendar export remains a target;
 the implemented calendar export is an iCalendar download.
@@ -31,7 +32,8 @@ Use `docker-compose.yml` and the ignored `.env` to run the core stack locally.
 To opt in to suggestions, set `LLM_PROVIDER=ollama` and run
 `docker compose --profile llm up -d --build`. The profile adds internal
 `ollama` and one-shot `ollama-init` to load `llama3.2`. A blank provider keeps
-suggestions offline even when the profile is active. See the
+suggestions offline even when the profile is active. The request timeout
+defaults to 180 seconds (`LLM_TIMEOUT`, [PR #14](https://github.com/danielrp90/PantryDB/pull/14)). See the
 [deployment guide](docs/deployment.md#optional-local-ollama-suggestions).
 
 ## Authentication & Accounts
@@ -53,8 +55,10 @@ Calendar; configure and authorize those integrations separately.
   item via **Review for Cart**. Compare matches and optional suggestions or
   enter prices manually. Approvals and skips stay in browser storage per
   account. **Mark Purchased** moves the item to Pantry; it does not order
-  anything. [PR #12](https://github.com/danielrp90/PantryDB/pull/12) is in review
-  and clears stale decisions and quotes after a normalized name change.
+  anything. [PR #12](https://github.com/danielrp90/PantryDB/pull/12) narrowed
+  the Vite proxy to `/api/`, added a warning before deleting recipes with
+  scheduled meals, and made the app clear stale decisions and quotes after
+  a normalized name change.
 - **Google Assistant / Google Keep Sync:** Daniel's grocery list lives in
   Google Assistant / Google Keep. Sync `Grocery List`, `Pantry List`, and
   `MealPlannerMains` bidirectionally, using timestamps to detect changes.
@@ -67,15 +71,16 @@ Calendar; configure and authorize those integrations separately.
   and stock status. Filter out low-stock and out-of-stock matches and prefer
   the lowest nonzero unit price. List items remain usable without a match.
   `DEFAULT_GROCERY_PROVIDER=azure_standard` selects the default, but the
-  live public catalog is part of [PR #4](https://github.com/danielrp90/PantryDB/pull/4)
-  (in review), opt-in via `AZURE_STANDARD_ENABLED=true`. The PR ranks packs
+  live public catalog added in [PR #4](https://github.com/danielrp90/PantryDB/pull/4)
+  is opt-in via `AZURE_STANDARD_ENABLED=true`. The adapter ranks packs
   before trimming results and caches direct category lookups instead of
   paging the category catalog. Kroger remains optional.
 - **Recipe Finder:** [TheMealDB](https://www.themealdb.com/) (free, public key
   `1`) is the chosen source in place of AllRecipes (blocked; paid API only).
-  Ken is moving [PR #7](https://github.com/danielrp90/PantryDB/pull/7) to it.
-  For now, `GET /api/recipes/search?q=...` serves matching saved recipes and
-  the external adapter is a stub. Normalize ingredient names to a
+  [PR #7](https://github.com/danielrp90/PantryDB/pull/7) added the adapter.
+  `GET /api/recipes/search?q=...` searches saved recipes by default and
+  includes TheMealDB matches for nonblank queries if the adapter is
+  [registered](docs/deployment.md#external-recipe-search). Normalize ingredient names to a
   canonical lowercase `simple_id`, and score against current pantry
   inventory as `found / total` (zero for recipes with no ingredients).
   Show found and missing ingredients alongside the score.

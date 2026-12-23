@@ -44,9 +44,9 @@ category via `PATCH /api/grocery/{id}`; approvals and skips are stored locally
 in the browser per account. **Mark Purchased** moves the item to Pantry via
 `POST /api/grocery/{id}/check`. No store orders are placed.
 
-[PR #12](https://github.com/danielrp90/PantryDB/pull/12) is in review. It
-narrows Vite's dev proxy to `/api/`, warns before deleting a recipe with
-scheduled meals, and clears stale cart decisions and quotes when an item's
+[PR #12](https://github.com/danielrp90/PantryDB/pull/12) narrowed Vite's dev
+proxy to `/api/`, added a warning before deleting a recipe with
+scheduled meals, and made the app clear stale cart decisions and quotes when an item's
 normalized name changes.
 
 ## Consume the API
@@ -91,23 +91,28 @@ the Google Identity Services ID token as `{"credential":"…"}` to
 
 - **Grocery catalogs:** `DEFAULT_GROCERY_PROVIDER=azure_standard` selects the
   default; accounts can select Kroger in **Settings** or via
-  `PUT /api/settings/grocery-provider`. Both catalogs are stubs on this branch.
-  [PR #4](https://github.com/danielrp90/PantryDB/pull/4) is in review and adds
-  opt-in live Azure Standard lookups (`AZURE_STANDARD_ENABLED=true`, no
-  credentials) and optional Kroger lookups. See the
-  [provider setup](docs/deployment.md#grocery-catalogs-in-review).
+  `PUT /api/settings/grocery-provider`.
+  [PR #4](https://github.com/danielrp90/PantryDB/pull/4) added opt-in live
+  Azure Standard lookups (`AZURE_STANDARD_ENABLED=true`, no credentials)
+  and optional Kroger lookups. See the
+  [provider setup](docs/deployment.md#grocery-catalogs).
 - **Recipes:** Daniel chose [TheMealDB](https://www.themealdb.com/) (free,
-  public key `1`) to replace AllRecipes (blocked; paid API only). Ken is moving
-  [PR #7](https://github.com/danielrp90/PantryDB/pull/7) to TheMealDB. For now,
-  `GET /api/recipes/search?q=...` returns matching saved recipes because the
-  external recipe adapter is a stub.
+  public key `1`) to replace AllRecipes (blocked; paid API only).
+  [PR #7](https://github.com/danielrp90/PantryDB/pull/7) added the adapter,
+  but the default stack still searches saved recipes only. Once the adapter
+  is [registered](docs/deployment.md#external-recipe-search),
+  `GET /api/recipes/search?q=...` combines matching saved recipes with
+  TheMealDB results for nonblank queries and falls back to saved recipes
+  with a warning if TheMealDB is unavailable.
 - **Suggestions:** [PR #5](https://github.com/danielrp90/PantryDB/pull/5) added
   optional local Ollama. Set `LLM_PROVIDER=ollama` and run
   `docker compose --profile llm up -d --build`. The one-shot `ollama-init`
   downloads `llama3.2` if needed. A blank `LLM_PROVIDER` uses the offline stub
   even if the profile is running. Authenticated
   `POST /api/suggestions/{meals,searches,items}` calls do not change lists or
-  carts. See [Ollama setup](docs/deployment.md#optional-local-ollama-suggestions).
+  carts. [PR #14](https://github.com/danielrp90/PantryDB/pull/14) increased
+  the default request timeout to 180 seconds; set `LLM_TIMEOUT` in seconds
+  to override it. See [Ollama setup](docs/deployment.md#optional-local-ollama-suggestions).
 - **Google Keep:** The adapter remains unconfigured. Manual lists, saved
   recipes, meal planning, and iCalendar export work without external adapters.
 

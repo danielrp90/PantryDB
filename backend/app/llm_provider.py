@@ -18,7 +18,7 @@ class LlmConfig:
     base_url: str | None = None
     model: str | None = None
     api_key: str | None = field(default=None, repr=False)
-    timeout: float = 30.0
+    timeout: float = 180.0
 
     def __post_init__(self):
         options = {
@@ -45,7 +45,7 @@ class LlmConfig:
             return os.environ.get(f"LLM_{key.upper()}", config.get("LLM", key, fallback=default))
 
         try:
-            timeout = float(setting("timeout", "30"))
+            timeout = float(setting("timeout", cls.timeout))
         except ValueError:
             raise ValueError("LLM_TIMEOUT must be a positive, finite number.") from None
         provider = setting("provider", "ollama").strip().lower()
