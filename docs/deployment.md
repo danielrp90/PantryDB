@@ -1,13 +1,13 @@
 # PantryDB deployment and configuration
 
-These instructions apply to the PantryDB rebuild branch. The local Docker
-Compose stack requires no paid services. The legacy SQL Server scripts are
-not part of the running stack.
+These instructions apply to the Docker Compose stack on `main`. The local
+stack requires no paid services. The legacy SQL Server scripts are not part of
+the running stack.
 
 ## Local deployment: Docker Compose
 
 Use free/open-source container images and free tiers only. Run the stack
-locally with Docker Compose until the rebuild is complete; no paid hosting.
+locally with Docker Compose; no paid hosting.
 
 | Service | Runtime and role |
 | --- | --- |
@@ -15,15 +15,24 @@ locally with Docker Compose until the rebuild is complete; no paid hosting.
 | `backend` | FastAPI for the REST API, app authentication, and workflows. Runs Alembic migrations at startup. |
 | `db` | `postgres:16-alpine`; uses the persistent `pgdata` volume and has no published port. |
 
-Install Python 3.10+ and Docker with the Compose plugin, then run `./setup.sh`.
-The wizard writes a private `.env` and offers to start Compose. It guides
-you through Google Sign-In and the optional email allowlist, or local demo
-sign-in when no Google client ID is configured. Compose derives its database
-URL from the PostgreSQL settings unless you explicitly set `DATABASE_URL`.
-For a custom PostgreSQL username or password with URL-reserved characters,
-set `DATABASE_URL` explicitly with those credentials percent-encoded.
-Google Sign-In does not authorize Keep or Calendar. Keep uses an unconfigured
-adapter; Calendar export is an iCalendar download for manual import.
+`./setup.sh` is the single entry point for local setup. Install Python 3.10+
+and Docker with the Compose plugin, then run `./setup.sh`.
+The wizard writes a private `.env` (mode `0600`) and offers to start Compose.
+It guides you through Google Sign-In and the optional email allowlist, an
+optional Tailscale HTTPS origin (enabling `SECURE_COOKIES`), or local demo
+sign-in when no Google client ID or secure cookies are configured. It also
+configures Azure Standard, TheMealDB, optional local Ollama, Kroger, and
+Google Keep. When configuring Google Keep interactively, `./setup.sh` can run
+`scripts/keep_token_helper.py` (requires `gpsoauth`: `python -m pip install gpsoauth`)
+to exchange a short-lived `oauth2_4/...` token from `gpsoauth`'s Alternative
+Flow for `KEEP_MASTER_TOKEN` instead of using a Google password. Compose
+derives its database URL from the PostgreSQL settings unless you explicitly
+set `DATABASE_URL`. For a custom PostgreSQL username or password with
+URL-reserved characters, set `DATABASE_URL` explicitly with those credentials
+percent-encoded. Google Sign-In does not authorize Keep or Calendar. Keep
+credentials can be configured and tested, while bidirectional Keep list sync
+still uses an unconfigured adapter; Calendar export is an iCalendar download
+for manual import.
 
 To replace the generated secrets, run `./setup.sh --rotate-secrets`. This
 invalidates app sessions. If a PostgreSQL volume already exists, change the
@@ -34,7 +43,13 @@ Open [http://localhost:3000/](http://localhost:3000/) for the app or
 [http://localhost:3000/api/docs](http://localhost:3000/api/docs) for Swagger.
 Only the frontend proxy binds to host loopback at `127.0.0.1:3000`;
 FastAPI and PostgreSQL have no published ports. Verify
-[API health](http://localhost:3000/api/health), then follow
+[API health](http://localhost:3000/api/health), then open
+**Settings → Setup Checklist** to inspect local database, sign-in, and provider
+readiness (`GET /api/setup/status`) and run 5-second live **Test connection**
+probes (`POST /api/setup/test/{provider}`) against configured integrations
+(`azure_standard`, `kroger`, `themealdb`, `ollama`, and `keep`; the Keep probe
+runs an isolated `gkeepapi` auth check without downloading notes and requires
+`gkeepapi` in the backend environment). Follow
 [AT-1](acceptance-test-plan.md#at-1-local-stack-boot--postgres-persistence)
 to check that list data survives `docker compose restart`.
 
@@ -113,6 +128,16 @@ queries. The adapter calls
 `/api/json/v1/{key}/search.php?s=...` on `www.themealdb.com` with a six-second
 timeout. When TheMealDB is unavailable, the API returns matching saved recipes
 and a warning.
+
+### Continuous integration
+
+GitHub Actions ([`../.github/workflows/ci.yml`](../.github/workflows/ci.yml))
+validates pushes and pull requests to `main` across three jobs:
+
+- **Backend tests:** Python 3.11, `python -m pytest` in `backend/`.
+- **Frontend checks:** Node 22, `npm ci`, `npm run typecheck`, `npm test`, and
+  `npm run build` in `frontend/`.
+- **Docker Compose config:** `docker compose --env-file .env.example config --quiet`.
 
 ## Legacy Python prototype
 

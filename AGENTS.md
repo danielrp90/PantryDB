@@ -6,18 +6,27 @@ PantryDB is a personal web app for managing household pantry inventory and
 grocery lists, finding recipes based on what's on hand, and planning meals.
 Keep it simple, usable, and easy to maintain. The budget is strictly $0:
 use free/open-source container images and free tiers only. Run locally with
-Docker Compose until the rebuild is finished; no paid hosting. Rattle was
-considered and rejected.
+Docker Compose; no paid hosting. Rattle was considered and rejected.
 
 ## Local Architecture (Three Core Containers)
 
-The local Compose stack runs React, FastAPI, and PostgreSQL. The React frontend
-and Cart Decisions screen are implemented ([PR #11](https://github.com/danielrp90/PantryDB/pull/11)).
+The local Compose stack on `main` runs React, FastAPI, and PostgreSQL.
+`./setup.sh` (`scripts/setup.py`, [PR #19](https://github.com/danielrp90/PantryDB/pull/19))
+is the single entry point for generating `.env`, configuring sign-in and
+optional integrations, and starting Compose (`--profile llm` when Ollama is
+enabled). The React frontend and Cart Decisions screen are implemented
+([PR #11](https://github.com/danielrp90/PantryDB/pull/11)), and
+**Settings → Setup Checklist** ([PR #21](https://github.com/danielrp90/PantryDB/pull/21))
+reads `GET /api/setup/status` and triggers bounded 5-second live provider
+probes via `POST /api/setup/test/{provider}` ([PR #20](https://github.com/danielrp90/PantryDB/pull/20)).
 
 The backend implements Google Sign-In and the local workflows. Grocery and
-recipe adapters use [typed contracts](backend/INTEGRATIONS.md). TheMealDB
-requires explicit registration, and Google Keep is still unconfigured.
-Local Ollama suggestions are
+recipe adapters use [typed contracts](backend/INTEGRATIONS.md). TheMealDB is
+registered in `backend/app/main.py` and controlled by `THEMEALDB_ENABLED`.
+Google Keep credentials (`KEEP_EMAIL`, `KEEP_MASTER_TOKEN`) can be configured
+via `./setup.sh` (using `scripts/keep_token_helper.py` interactively) and
+probed via `POST /api/setup/test/keep`, while the bidirectional Keep list-sync
+adapter itself remains unconfigured. Local Ollama suggestions are
 implemented ([PR #5](https://github.com/danielrp90/PantryDB/pull/5)) but off by
 default. Direct Google Calendar export remains a target;
 the implemented calendar export is an iCalendar download.
@@ -28,9 +37,9 @@ the implemented calendar export is an iCalendar download.
 | `backend` | Product Engineer (Bot) (FastAPI backend & compose); Ken (Bot) (integrations) | Product Engineer owns the FastAPI REST API on Python 3.11+, authentication, application rules, database access, and Docker Compose. Ken owns the Kroger, Azure Standard, and recipe integrations, a zero-cost LLM for suggestions and search, and scheduled or on-demand Google Keep sync. |
 | `db` | Product Engineer (Bot) | PostgreSQL using the official `postgres:16-alpine` image and a persistent volume. Replaces SQL Server and its legacy `pyodbc` / Windows `Trusted_Connection` setup. Manage schema changes with migrations, such as Alembic. |
 
-Use `docker-compose.yml` and the ignored `.env` to run the core stack locally.
-To opt in to suggestions, set `LLM_PROVIDER=ollama` and run
-`docker compose --profile llm up -d --build`. The profile adds internal
+Run `./setup.sh` to create or update the ignored `.env` and start `docker-compose.yml`.
+To opt in to suggestions, enable Ollama in `./setup.sh` (or set `LLM_PROVIDER=ollama`
+and run `docker compose --profile llm up -d --build`). The profile adds internal
 `ollama` and one-shot `ollama-init` to load `llama3.2`. A blank provider keeps
 suggestions offline even when the profile is active. The request timeout
 defaults to 180 seconds (`LLM_TIMEOUT`, [PR #14](https://github.com/danielrp90/PantryDB/pull/14)). See the
@@ -131,8 +140,14 @@ These root-level files and tests belong to the pre-rebuild Python prototype:
 - Keep secrets out of Git. Never commit `.env`, `credentials.json`,
   service-account keys, or tokens in `config.ini`.
 - Use free/open-source dependencies and images only.
-- Run the existing mocked Keep unit suite from the repo root:
-  `python3 -m unittest tests.test_GoogleKeepApi`.
+- Lead local setup instructions with `./setup.sh` as the single entry point.
+- GitHub Actions CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml),
+  [PR #23](https://github.com/danielrp90/PantryDB/pull/23)) runs on pushes and
+  PRs to `main`: backend `pytest` (Python 3.11), frontend `npm run typecheck`,
+  `npm test`, and `npm run build` (Node 22), and
+  `docker compose --env-file .env.example config --quiet`.
+- Run the existing mocked Keep unit suite from the repo root when touching the
+  legacy prototype: `python3 -m unittest tests.test_GoogleKeepApi`.
 - QA Engineer (Bot) tests PRs against [PR #2](https://github.com/danielrp90/PantryDB/pull/2).
 - Update this file as architectural decisions evolve. Keep proposed and
   implemented behavior distinct.
