@@ -190,6 +190,8 @@ describe('sign-in gate', () => {
     expect(guide.getByText('./setup.sh')).toBeInTheDocument();
     expect(guide.getAllByText('GOOGLE_CLIENT_ID')).toHaveLength(2);
     expect(guide.getByText('/opt/pantrydb/.env')).toBeInTheDocument();
+    expect(guide.getByText('CORS_ORIGINS')).toBeInTheDocument();
+    expect(guide.getByText('SECURE_COOKIES=true')).toBeInTheDocument();
     expect(guide.getByText('docker compose up -d')).toBeInTheDocument();
     fireEvent.click(guide.getByRole('button', { name: 'Copy origin' }));
     expect(await guide.findByText('Origin copied.')).toBeInTheDocument();

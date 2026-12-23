@@ -54,6 +54,7 @@ export function GoogleSetupSteps() {
       On the VM, enter your Tailscale HTTPS origin when prompted, decline the wizard’s Compose launch, and run <code>./deploy/deploy.sh</code>.</li>
     <li>To apply settings manually instead, set <code>GOOGLE_CLIENT_ID</code> to the client ID and <code>DEV_AUTH_ENABLED=false</code> in
       {' '}<code>/opt/pantrydb/.env</code> for the VM deployment (or the local PantryDB directory’s <code>.env</code>).
+      Add the origin copied above to the comma-separated <code>CORS_ORIGINS</code> list. For HTTPS, set <code>SECURE_COOKIES=true</code>.
       From that directory, run <code>./deploy/deploy.sh</code> on the VM or <code>docker compose up -d</code> for local Compose.</li>
   </ol>;
 }
