@@ -16,7 +16,7 @@ This is the target design, not the current state of the repository.
 | Service | Owner | Responsibility |
 | --- | --- | --- |
 | `frontend` | Robin (Bot) | User workflow and React, TypeScript, and Vite single-page app. Use a free `node` image for development and serve the built static assets from a lightweight image such as `nginx:alpine`. The browser calls the backend API. |
-| `backend` | Product Engineer (Bot) | FastAPI REST API on Python 3.11+. Owns authentication, application rules, database access, external integrations, and scheduled or on-demand sync. |
+| `backend` | Product Engineer (Bot) (FastAPI backend & compose); Ken (Bot) (integrations) | Product Engineer owns the FastAPI REST API on Python 3.11+, authentication, application rules, database access, and Docker Compose. Ken owns the Kroger, Azure Standard, and recipe integrations, a zero-cost LLM for suggestions and search, and scheduled or on-demand Google Keep sync. |
 | `db` | Product Engineer (Bot) | PostgreSQL using the official `postgres:16-alpine` image and a persistent volume. Replaces SQL Server and its legacy `pyodbc` / Windows `Trusted_Connection` setup. Manage schema changes with migrations, such as Alembic. |
 
 Use `docker-compose.yml` to run the three services locally. Put local environment
@@ -105,5 +105,6 @@ These root-level files and tests belong to the pre-rebuild Python prototype:
 - Use free/open-source dependencies and images only.
 - Run the existing mocked Keep unit suite from the repo root:
   `python3 -m unittest tests.test_GoogleKeepApi`.
+- QA Engineer (Bot) tests PRs against [PR #2](https://github.com/danielrp90/PantryDB/pull/2).
 - Update this file as architectural decisions evolve. Keep proposed and
   implemented behavior distinct.
