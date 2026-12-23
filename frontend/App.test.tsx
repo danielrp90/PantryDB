@@ -209,6 +209,19 @@ describe('kitchen navigation', () => {
     expect(await screen.findByRole('button', { name: 'Decisions 0', current: 'page' })).toBeInTheDocument();
   });
 
+  it('focuses the workspace after the new page is visible, without stealing focus on initial load', async () => {
+    fakeApi();
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Cart Decisions' });
+    const workspace = screen.getByRole('main');
+    expect(workspace).not.toHaveFocus();
+    const headingOnFocus = vi.fn(() => within(workspace).getByRole('heading', { level: 1 }).textContent);
+    workspace.addEventListener('focus', headingOnFocus);
+    selectPage('Grocery');
+    expect(headingOnFocus).toHaveReturnedWith('Grocery List');
+    expect(headingOnFocus).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps navigation available when the list count cannot load', async () => {
     fakeApi({ routes: { 'GET /grocery': unavailable } });
     render(<App />);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, errorMessage, type GrocerySummary, type Item, type ListName, type User } from './api';
 import { SignIn, useSession } from './Auth';
 import { CartApproval, needsDecision, useCartDecisions } from './CartApproval';
@@ -47,7 +47,8 @@ export function App() {
 }
 
 function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
-  const [page, setPage] = useState<Page>('Decisions');
+  const [destination, setDestination] = useState<{ page: Page }>();
+  const page = destination?.page ?? 'Decisions';
   const header = useRef<HTMLElement>(null);
   const workspace = useRef<HTMLElement>(null);
   const [recipesVisited, setRecipesVisited] = useState(false);
@@ -58,6 +59,12 @@ function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const pending = lists.data?.grocery.filter((item) => needsDecision(item, cart.decisions)).length;
+
+  useLayoutEffect(() => {
+    if (!destination || reviewItem !== undefined) return;
+    workspace.current?.focus({ preventScroll: true });
+    header.current?.scrollIntoView?.({ block: 'start' });
+  }, [destination, reviewItem]);
 
   async function write(path: string, method: string, body?: unknown, afterSave?: () => void) {
     if (busy) return false;
@@ -81,9 +88,7 @@ function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
     setError('');
     setScheduleRecipe(undefined);
     setReviewItem(undefined);
-    setPage(next);
-    workspace.current?.focus({ preventScroll: true });
-    header.current?.scrollIntoView?.({ block: 'start' });
+    setDestination({ page: next });
   }
 
   function inventory(name: ListName) {
