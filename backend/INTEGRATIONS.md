@@ -67,12 +67,14 @@ the ignored `.env` file to use another local model. Ollama has no published
 port: the backend reaches it via `http://ollama:11434` on the Compose
 network by default. Without the profile, that internal service is not
 started. If `LLM_PROVIDER` is unset or empty, the backend uses the offline stub.
+The LLM request timeout defaults to 180 seconds to accommodate CPU-only
+inference. Set `LLM_TIMEOUT` in seconds to override it, including in Compose.
 
 Outside Compose, set `LLM_PROVIDER=ollama` to enable suggestions. Ollama
 settings fall back from `OLLAMA_BASE_URL` to `LLM_BASE_URL` to
 `http://localhost:11434`, and from `OLLAMA_MODEL` to `LLM_MODEL` to
-`llama3.2`. You can optionally set `LLM_TIMEOUT` (seconds, default 30) and
-`LLM_API_KEY`. To use `LLM_PROVIDER=openai_compatible`, use `LLM_BASE_URL`
+`llama3.2`. You can optionally set `LLM_API_KEY`. To use
+`LLM_PROVIDER=openai_compatible`, use `LLM_BASE_URL`
 (including its API path, usually `/v1`) and `LLM_MODEL`. With no URL this
 mode targets Groq; hosted services receive the context you provide and can
 change their free-tier limits. Never commit API keys.

@@ -28,7 +28,7 @@ services:
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_MODEL: ${LLM_MODEL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
-      LLM_TIMEOUT: ${LLM_TIMEOUT:-30}
+      LLM_TIMEOUT: ${LLM_TIMEOUT:-180}
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
