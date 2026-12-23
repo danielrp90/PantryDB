@@ -1,7 +1,7 @@
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from threading import Lock
 from time import monotonic
 
@@ -27,9 +27,10 @@ _UNITS = {
     "ml": ("fl oz", "0.0338140227"), "milliliter": ("fl oz", "0.0338140227"),
     "l": ("fl oz", "33.8140227"), "liter": ("fl oz", "33.8140227"),
     "ct": ("ct", "1"), "count": ("ct", "1"), "each": ("ct", "1"), "ea": ("ct", "1"),
+    "dozen": ("ct", "12"), "xdozen": ("ct", "12"),
 }
 _SIZE = re.compile(
-    r"(?:(\d+)\s*[x×]\s*)?(\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?|\.\d+)\s*([a-z ]+)"
+    r"(?:(\d+)(?:\s*[x×]\s*|\s+/\s+))?(\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?|\.\d+)\s*([a-z ]+)"
 )
 _PRICE_PRECISION = Decimal("0.000001")
 _UNAVAILABLE = {
@@ -168,6 +169,8 @@ class AzureStandardProvider:
                     size = pack.get("size")
                     retail = _mapping(_mapping(pack.get("price")).get("retail"))
                     price = retail.get("dollars")
+                    if retail.get("per-pound") is True:
+                        price = _azure_weight_price(price, _mapping(pack.get("weight")).get("net"))
                     unit_price, size_unit = _azure_unit_price(retail, price, size)
                     match = _match(
                         self.name, pack.get("code"), product.get("name"), size=size, price=price,
@@ -185,18 +188,33 @@ class AzureStandardProvider:
         return [match for match, _ in matches]
 
 
+def _azure_weight_price(rate, net_weight):
+    try:
+        rate = Decimal(str(rate))
+        pounds = Decimal(str(net_weight))
+        if rate.is_finite() and rate >= 0 and pounds.is_finite() and pounds > 0:
+            return (rate * pounds).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    except ArithmeticError:
+        pass
+    return None
+
+
 def _azure_unit_price(retail, price, size):
-    unit = retail.get("unit")
-    published_price = retail.get("dollars-per-unit")
-    if isinstance(unit, str) and published_price is not None:
-        try:
-            normalized = _unit(unit.lower())
-            if normalized:
-                size_unit, factor = normalized
-                return (Decimal(str(published_price)) / Decimal(factor)).quantize(_PRICE_PRECISION), size_unit
-            return Decimal(str(published_price)).quantize(_PRICE_PRECISION), unit
-        except ArithmeticError:
-            pass
+    per_pound = retail.get("per-pound") is True
+    rates = [(retail.get("unit"), retail.get("dollars-per-unit"))]
+    if per_pound:
+        rates.append(("pound", retail.get("dollars")))
+    for unit, rate in rates:
+        if isinstance(unit, str) and unit and rate is not None:
+            try:
+                rate = Decimal(str(rate))
+                if rate.is_finite() and rate >= 0:
+                    size_unit, factor = _unit(unit.lower()) or (unit, "1")
+                    return (rate / Decimal(factor)).quantize(_PRICE_PRECISION), size_unit
+            except ArithmeticError:
+                pass
+    if per_pound:
+        return None, "oz"
     return price_per_size(price, size), _size_unit(size)
 
 
