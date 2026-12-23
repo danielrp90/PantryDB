@@ -1,0 +1,67 @@
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.openapi.docs import get_swagger_ui_html
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+
+from . import auth, items, keep, planner, recipes, suggestions
+from .db import DB, settings
+from .grocery_providers import configured_grocery_providers
+from .integrations import get_grocery_providers, get_recipe_provider
+from .themealdb import configured_recipe_provider
+
+app = FastAPI(
+    title="PantryDB API", version="1.0.0",
+    description=(
+        "Local API for pantry inventory, shopping, and meal planning. "
+        "Sign in with a Google ID token (or the local demo endpoint) to receive the "
+        "HTTP-only session cookie. Send credentials with subsequent requests."
+    ),
+)
+app.dependency_overrides[get_grocery_providers] = configured_grocery_providers
+app.dependency_overrides[get_recipe_provider] = configured_recipe_provider
+for router in (auth.router, items.router, keep.router, recipes.router, planner.router, suggestions.router):
+    app.include_router(router, prefix="/api")
+
+
+@app.middleware("http")
+async def reject_cross_origin_writes(request: Request, call_next):
+    origin = request.headers.get("origin")
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"} and origin:
+        if origin not in settings.allowed_origins:
+            return JSONResponse({"detail": "Cross-origin writes are not allowed."}, status_code=403)
+    return await call_next(request)
+
+
+app.add_middleware(
+    CORSMiddleware, allow_origins=settings.allowed_origins, allow_credentials=True,
+    allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
+    allow_headers=["Content-Type"],
+)
+
+
+@app.get("/api/docs", include_in_schema=False)
+def proxied_docs():
+    return get_swagger_ui_html(openapi_url="/api/openapi.json", title="PantryDB API – Swagger UI")
+
+
+@app.get("/api/openapi.json", include_in_schema=False)
+def proxied_schema():
+    return app.openapi()
+
+
+class HealthOut(BaseModel):
+    status: Literal["ok"]
+
+
+@app.get("/api/health", tags=["Health"], response_model=HealthOut, summary="Check database connectivity")
+def health(db: DB):
+    try:
+        db.execute(text("SELECT 1"))
+    except SQLAlchemyError as exc:
+        raise HTTPException(503, "Database unavailable.") from exc
+    return {"status": "ok"}

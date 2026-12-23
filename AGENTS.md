@@ -9,18 +9,32 @@ use free/open-source container images and free tiers only. Run locally with
 Docker Compose until the rebuild is finished; no paid hosting. Rattle was
 considered and rejected.
 
-## Target Architecture (3 Containers)
+## Local Architecture (Three Core Containers)
 
-This is the target design, not the current state of the repository.
+The local Compose stack runs React, FastAPI, and PostgreSQL. The React frontend
+and Cart Decisions screen are implemented ([PR #11](https://github.com/danielrp90/PantryDB/pull/11)).
+
+The backend implements Google Sign-In and the local workflows. Grocery and
+recipe adapters use [typed contracts](backend/INTEGRATIONS.md). TheMealDB
+requires explicit registration, and Google Keep is still unconfigured.
+Local Ollama suggestions are
+implemented ([PR #5](https://github.com/danielrp90/PantryDB/pull/5)) but off by
+default. Direct Google Calendar export remains a target;
+the implemented calendar export is an iCalendar download.
 
 | Service | Owner | Responsibility |
 | --- | --- | --- |
-| `frontend` | Robin (Bot) | User workflow and React, TypeScript, and Vite single-page app. Use a free `node` image for development and serve the built static assets from a lightweight image such as `nginx:alpine`. The browser calls the backend API. |
+| `frontend` | Robin (Bot) | React, TypeScript, and Vite single-page app built with `node:22-alpine` and served by `nginx:alpine`, which proxies `/api/`. |
 | `backend` | Product Engineer (Bot) (FastAPI backend & compose); Ken (Bot) (integrations) | Product Engineer owns the FastAPI REST API on Python 3.11+, authentication, application rules, database access, and Docker Compose. Ken owns the Kroger, Azure Standard, and recipe integrations, a zero-cost LLM for suggestions and search, and scheduled or on-demand Google Keep sync. |
 | `db` | Product Engineer (Bot) | PostgreSQL using the official `postgres:16-alpine` image and a persistent volume. Replaces SQL Server and its legacy `pyodbc` / Windows `Trusted_Connection` setup. Manage schema changes with migrations, such as Alembic. |
 
-Use `docker-compose.yml` to run the three services locally. Put local environment
-variables in `.env` and add that file to Git's ignore rules when setting up Compose.
+Use `docker-compose.yml` and the ignored `.env` to run the core stack locally.
+To opt in to suggestions, set `LLM_PROVIDER=ollama` and run
+`docker compose --profile llm up -d --build`. The profile adds internal
+`ollama` and one-shot `ollama-init` to load `llama3.2`. A blank provider keeps
+suggestions offline even when the profile is active. The request timeout
+defaults to 180 seconds (`LLM_TIMEOUT`, [PR #14](https://github.com/danielrp90/PantryDB/pull/14)). See the
+[deployment guide](docs/deployment.md#optional-local-ollama-suggestions).
 
 ## Authentication & Accounts
 
@@ -37,6 +51,14 @@ Calendar; configure and authorize those integrations separately.
   purchased via Azure Standard, Kroger, or manually. Manage quantities,
   categories, prices, package sizes, and unit prices (price per size), and
   estimate the grocery total from item prices and quantities.
+- **Cart Decisions:** Review unpriced or unlinked grocery items, or send an
+  item via **Review for Cart**. Compare matches and optional suggestions or
+  enter prices manually. Approvals and skips stay in browser storage per
+  account. **Mark Purchased** moves the item to Pantry; it does not order
+  anything. [PR #12](https://github.com/danielrp90/PantryDB/pull/12) narrowed
+  the Vite proxy to `/api/`, added a warning before deleting recipes with
+  scheduled meals, and made the app clear stale decisions and quotes after
+  a normalized name change.
 - **Google Assistant / Google Keep Sync:** Daniel's grocery list lives in
   Google Assistant / Google Keep. Sync `Grocery List`, `Pantry List`, and
   `MealPlannerMains` bidirectionally, using timestamps to detect changes.
@@ -48,26 +70,32 @@ Calendar; configure and authorize those integrations separately.
   look up product ID, category, description, price, package size, unit price,
   and stock status. Filter out low-stock and out-of-stock matches and prefer
   the lowest nonzero unit price. List items remain usable without a match.
-  [Azure Standard](https://www.azurestandard.com/) is the default provider;
-  its public API host is `api.azurestandard.com`. Verify endpoint paths,
-  access requirements, and available fields before implementing the adapter.
-  Keep Kroger as an optional secondary adapter.
-- **Recipe Finder:** Search recipes, normalize ingredient names to a
-  canonical lowercase `simple_id`, and score against current pantry
+  `DEFAULT_GROCERY_PROVIDER=azure_standard` selects the default, but the
+  live public catalog added in [PR #4](https://github.com/danielrp90/PantryDB/pull/4)
+  is opt-in via `AZURE_STANDARD_ENABLED=true`. The adapter ranks packs
+  before trimming results and caches direct category lookups instead of
+  paging the category catalog. Kroger remains optional.
+- **Recipe Finder:** [TheMealDB](https://www.themealdb.com/) (free, public key
+  `1`) is the chosen source in place of AllRecipes (blocked; paid API only).
+  [PR #7](https://github.com/danielrp90/PantryDB/pull/7) added the adapter.
+  `GET /api/recipes/search?q=...` searches saved recipes by default and
+  includes TheMealDB matches for nonblank queries with
+  [`THEMEALDB_ENABLED=true`](docs/deployment.md#external-recipe-search).
+  Normalize ingredient names to a canonical lowercase `simple_id`, and score against current pantry
   inventory as `found / total` (zero for recipes with no ingredients).
   Show found and missing ingredients alongside the score.
 - **Meal Picker & Planner:** Suggest meals from current pantry inventory,
   pick from scored recipe options, schedule meals for the week, and add
   missing ingredients to the grocery list.
-- **Google Calendar Export:** Export scheduled meals as events to the user's
-  calendar through Google Calendar API v3. Use separately authorized OAuth
-  or a service account with write access to the target calendar.
+- **Calendar Export:** Download scheduled meals as an iCalendar file for
+  manual import. Direct Google Calendar API v3 export is a target and would
+  require separate authorization with write access to the target calendar.
 
 ## Data Model (PostgreSQL)
 
-These are proposed tables, replacing the workflows backed by `PantryList`,
+The Alembic schema defines these tables, replacing the workflows backed by `PantryList`,
 `GroceryList`, `ListUpdates`, `MealPlannerMains`, and `MealPlannerOptions`
-in SQL Server. This is an outline, not a migration schema.
+in SQL Server. Legacy rows are not imported automatically.
 
 | Table | Stores |
 | --- | --- |

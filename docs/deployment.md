@@ -1,44 +1,121 @@
 # PantryDB deployment and configuration
 
-This repository currently contains standalone Python prototype scripts, not a
-deployable web app. The target is a $0-budget local Docker Compose stack. The
-checkout does not yet include `docker-compose.yml`, Dockerfiles, database
-migrations, or package manifests.
+These instructions apply to the PantryDB rebuild branch. The local Docker
+Compose stack requires no paid services. The legacy SQL Server scripts are
+not part of the running stack.
 
-## Planned local deployment: Docker Compose
+## Local deployment: Docker Compose
 
 Use free/open-source container images and free tiers only. Run the stack
 locally with Docker Compose until the rebuild is complete; no paid hosting.
 
-| Service | Planned runtime and role |
+| Service | Runtime and role |
 | --- | --- |
-| `frontend` | React, TypeScript, and Vite. Use a free `node` image for development and serve the built static assets with `nginx:alpine`. |
-| `backend` | FastAPI on Python 3.11+ for the REST API, app authentication, external integrations, and scheduled or on-demand Google Keep sync. |
-| `db` | PostgreSQL using `postgres:16-alpine`, with a persistent volume and schema migrations managed by a tool such as Alembic. |
+| `frontend` | React, TypeScript, and Vite built with `node:22-alpine`; `nginx:alpine` serves the app and proxies `/api/`. |
+| `backend` | FastAPI for the REST API, app authentication, and workflows. Runs Alembic migrations at startup. |
+| `db` | `postgres:16-alpine`; uses the persistent `pgdata` volume and has no published port. |
 
-The stack will use a local `.env` file. It is not currently listed in
-`.gitignore`; add the ignore rule when Compose is introduced. The legacy
-scripts do not use this file.
+Install Docker with the Compose plugin. Copy `.env.example` to the ignored
+`.env`, replace the `CHANGE_ME` values, and keep the database password in
+`DATABASE_URL` consistent with `POSTGRES_PASSWORD`. Generate `JWT_SECRET`
+with `openssl rand -hex 32`. Set `GOOGLE_CLIENT_ID` for Google Sign-In and
+authorize the frontend origin in the Google OAuth web client, or set
+`DEV_AUTH_ENABLED=true` for local demo login only (defaults to `false`).
+Google Sign-In does not authorize Keep or Calendar. Keep uses an unconfigured
+adapter; Calendar export is an iCalendar download for manual import.
 
-- **PantryDB accounts:** Google Sign-In (OAuth 2.0 / OpenID Connect) will
-  authenticate PantryDB users. Signing in will not authorize Google Keep sync
-  or Google Calendar API v3; configure and authorize each separately.
-- **Grocery data:** A pluggable `GroceryProvider` will default to Azure
-  Standard (`api.azurestandard.com`), with Kroger as an optional secondary
-  provider.
-- **Suggestions and search:** The target includes a zero-cost LLM.
+```sh
+docker compose up -d --build --wait
+```
 
-Once the Compose files exist, follow [AT-1 in the acceptance test
-plan](acceptance-test-plan.md#at-1-local-stack-boot--postgres-persistence).
-From a fresh checkout, start the stack with `docker compose up --build`,
-verify the frontend can reach the backend, and check that a pantry or grocery
-item remains after `docker compose restart`. These are target checks, not
-commands that work in the current checkout.
+Open [http://localhost:3000/](http://localhost:3000/) for the app or
+[http://localhost:3000/api/docs](http://localhost:3000/api/docs) for Swagger.
+The frontend and backend ports (3000 and 8000) bind to loopback. Verify
+[API health](http://localhost:3000/api/health), then follow
+[AT-1](acceptance-test-plan.md#at-1-local-stack-boot--postgres-persistence)
+to check that list data survives `docker compose restart`.
 
-## Current setup: legacy Python prototype
+### React frontend and Cart Decisions
 
-No `requirements.txt` or `pyproject.toml` is shipped. Use a local Python
-environment and install the packages needed by the scripts you intend to run:
+[PR #11](https://github.com/danielrp90/PantryDB/pull/11) is merged. The
+**Decisions** tab opens by default alongside **Grocery**, **Pantry**,
+**Recipes**, **Meal Planner**, and **Settings**. **Cart Decisions** lets you
+review unpriced or unlinked grocery items, compare catalog or LLM results,
+or enter pricing manually. Approvals and skips stay in browser local
+storage per account. **Mark Purchased** moves approved items into Pantry
+without ordering from a store. See the [cart workflow](system-design.md#cart-approval).
+[PR #12](https://github.com/danielrp90/PantryDB/pull/12) is merged: it
+narrows the Vite dev proxy to `/api/`, warns before deleting recipes with
+scheduled meals, and clears stale cart decisions and quotes after a normalized
+name change.
+
+### Optional local Ollama suggestions
+
+[PR #5](https://github.com/danielrp90/PantryDB/pull/5) is merged. Suggestions
+are offline by default: a blank `LLM_PROVIDER` uses the offline stub even
+if you start the profile. To enable them, set `LLM_PROVIDER=ollama` in
+`.env` and run:
+
+```sh
+docker compose --profile llm up -d --build
+docker compose --profile llm logs -f ollama-init
+```
+
+The `llm` profile starts `ollama` and one-shot `ollama-init`. Wait for
+`ollama-init` to finish; it downloads `llama3.2` if absent into the
+`ollama_data` volume and preloads the model before the first suggestion.
+The Compose server retains the model in memory for 30 minutes by default
+(`OLLAMA_KEEP_ALIVE`), and the backend caps Ollama responses at 1024 generated
+tokens. Ollama has no host port; the backend uses
+`http://ollama:11434` on the Compose network. Use `OLLAMA_BASE_URL` or
+`OLLAMA_MODEL` to override the defaults; they fall back to `LLM_BASE_URL`
+or `LLM_MODEL` if set. [PR #14](https://github.com/danielrp90/PantryDB/pull/14)
+raised the default request timeout to 180 seconds in both Compose and the
+backend. Override it with `LLM_TIMEOUT` in seconds. The frontend nginx proxy
+has 200-second read and send timeouts. Set `LLM_API_KEY` only for a provider
+that needs it. Authenticated
+`POST /api/suggestions/{meals,searches,items}` calls only return suggestions;
+they do not modify lists or carts. See the
+[adapter contracts](../backend/INTEGRATIONS.md#enable-suggestions).
+
+### Grocery catalogs
+
+`DEFAULT_GROCERY_PROVIDER=azure_standard` selects the default provider; it
+does not enable live lookup. [PR #4](https://github.com/danielrp90/PantryDB/pull/4)
+added these settings for the live adapters; disabled providers still use
+offline stubs. Set the variables in `.env` and apply them with
+`docker compose up -d`.
+
+| Provider | Settings |
+| --- | --- |
+| Azure Standard | `AZURE_STANDARD_ENABLED=true` opts in (defaults to `false`); the public catalog requires no credentials. |
+| Kroger (optional) | Set `KROGER_CLIENT_ID`, `KROGER_CLIENT_SECRET`, and `KROGER_LOCATION_ID`. `KROGER_FULFILLMENT` is optional. Searches are capped at eight words. |
+
+Azure Standard expands packages and ranks available packs by lowest
+nonzero unit price before truncating; the backend filters low-stock and
+out-of-stock matches. The adapter uses direct `GET /category/{id}` lookups
+with a one-hour cache (including 404s) instead of paging `/categories`.
+
+### External recipe search
+
+Daniel chose [TheMealDB](https://www.themealdb.com/) (free, public key `1`)
+in place of AllRecipes (blocked; paid API only).
+[PR #7](https://github.com/danielrp90/PantryDB/pull/7) added the adapter.
+Set `THEMEALDB_ENABLED=true` in `.env` and apply it with
+`docker compose up -d` to include live matches. Without the opt-in, search
+only returns saved recipes. No key configuration is needed for personal
+use: set `THEMEALDB_API_KEY` in `.env` only to override the public key `1`.
+
+`GET /api/recipes/search?q=...` returns matching saved recipes. With TheMealDB
+enabled, it also searches TheMealDB for nonblank
+queries. The adapter calls
+`/api/json/v1/{key}/search.php?s=...` on `www.themealdb.com` with a six-second
+timeout. When TheMealDB is unavailable, the API returns matching saved recipes
+and a warning.
+
+## Legacy Python prototype
+
+To run the legacy scripts separately, install the packages they need:
 `requests`, `pyodbc` (also requires a system SQL Server ODBC driver),
 `gkeepapi`, `python-allrecipes` (imported as `allrecipes`), `google-auth`,
 and `google-api-python-client`.
@@ -49,8 +126,8 @@ system Tk support.
 
 `Utility.py` loads `config.ini` next to the module by default.
 `Utilities(config_file=...)` accepts a custom path when called from Python,
-but the script entry points do not expose that option. No current Python
-file reads environment variables for configuration.
+but the legacy script entry points do not expose that option. The rebuild
+stack uses environment variables rather than these INI sections.
 
 **`config.ini` is tracked in Git despite its `.gitignore` rule.** The
 checked-in file is incomplete. Use the sections needed by your script, and
@@ -76,7 +153,7 @@ reads `uid`. It does not read a database password. The prototype expects
 ### Integrations
 
 - **Google Keep:** `GoogleKeepApi.py` uses `gkeepapi.Keep.login` with the
-  legacy credentials. This is not PantryDB's planned Google Sign-In.
+  legacy credentials. This is not PantryDB's Google Sign-In.
 - **Kroger:** `KrogerApi.py` obtains a token with the client-credentials
   flow. `PantryUpdater.py` catches Kroger client initialization errors but
   later accesses the client during enrichment, so omitting Kroger

@@ -1,0 +1,85 @@
+from datetime import date, datetime
+from decimal import Decimal
+
+from sqlalchemy import JSON, DateTime, ForeignKey, Numeric, String, UniqueConstraint, func
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    subject: Mapped[str] = mapped_column(String(255), unique=True)
+    email: Mapped[str] = mapped_column(String(320))
+    name: Mapped[str] = mapped_column(String(255))
+    grocery_provider: Mapped[str | None] = mapped_column(String(32))
+
+
+class Product(Base):
+    __tablename__ = "products"
+    __table_args__ = (UniqueConstraint("provider", "provider_product_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    provider: Mapped[str] = mapped_column(String(32))
+    provider_product_id: Mapped[str] = mapped_column(String(80))
+    category: Mapped[str] = mapped_column(String(120))
+    description: Mapped[str] = mapped_column(String(400))
+    size: Mapped[str | None] = mapped_column(String(80))
+    stock_status: Mapped[str] = mapped_column(String(32))
+    price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    unit_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 6))
+
+
+class ListItem:
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id"))
+    name: Mapped[str] = mapped_column(String(200))
+    simple_id: Mapped[str] = mapped_column(String(200))
+    category: Mapped[str] = mapped_column(String(120), default="Uncategorized")
+    quantity: Mapped[Decimal] = mapped_column(Numeric(12, 3), default=1)
+    price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    size: Mapped[str | None] = mapped_column(String(80))
+    unit_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 6))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class PantryItem(ListItem, Base):
+    __tablename__ = "pantry_items"
+
+
+class GroceryItem(ListItem, Base):
+    __tablename__ = "grocery_items"
+
+
+class SyncState(Base):
+    __tablename__ = "sync_state"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    lists: Mapped[dict] = mapped_column(JSON)
+    snapshot: Mapped[dict] = mapped_column(JSON)
+    mains: Mapped[list] = mapped_column(JSON)
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Recipe(Base):
+    __tablename__ = "recipes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    source: Mapped[str] = mapped_column(String(120))
+    url: Mapped[str | None] = mapped_column(String(2048))
+    ingredients: Mapped[list[str]] = mapped_column(JSON)
+
+
+class MealPlan(Base):
+    __tablename__ = "meal_plans"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    recipe_id: Mapped[int] = mapped_column(ForeignKey("recipes.id", ondelete="CASCADE"))
+    scheduled_date: Mapped[date]
+    event_id: Mapped[str] = mapped_column(String(32), unique=True)
+    calendar_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

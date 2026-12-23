@@ -6,41 +6,45 @@ PantryDB helps a household track what it has, shop for what it is running low on
 
 The budget is **$0**: use free/open-source images and dependencies and free service tiers only. Run the rebuild locally with Docker Compose; no paid hosting. Rattle was considered and rejected.
 
-## Target architecture: three containers
+## Local architecture: three core containers
 
-This is the design for the rebuild, not a description of what runs on `main` today. The browser and external services are outside the three-container stack.
+The rebuild runs three core services by default. Grocery adapters and local
+suggestions and TheMealDB search are opt-in,
+and the live Google Keep adapter is still pending.
 
 ```mermaid
 flowchart LR
     browser[Household browser]
     google[Google Sign-In]
     keep[Google Keep]
-    stores[Azure Standard and optional Kroger]
-    recipes[Recipe sources and zero-cost LLM]
-    calendar[Google Calendar API v3]
+    stores[Azure Standard and Kroger]
+    recipes[TheMealDB]
 
     subgraph compose[Local Docker Compose]
         frontend[frontend: React, TypeScript, Vite]
         backend[backend: FastAPI]
         db[(db: PostgreSQL)]
+        ollama[Ollama: optional llm profile]
         backend -->|Read and write| db
     end
 
     browser -->|Load single-page app| frontend
-    browser -->|REST API| backend
+    frontend -->|Proxy /api/| backend
     browser -->|Sign in| google
     backend -->|Verify identity| google
-    backend <-->|Sync lists| keep
-    backend -->|Look up products| stores
-    backend -->|Search and suggest meals| recipes
-    backend -->|Export events| calendar
+    backend -.->|Pending sync adapter| keep
+    backend -->|Opt-in live catalogs| stores
+    backend -->|Search by name if registered| recipes
+    backend -->|Opt-in suggestions| ollama
+    backend -->|Download iCalendar file| browser
 ```
 
 | Service | Responsibility | Bot ownership |
 | --- | --- | --- |
-| `frontend` | React, TypeScript, and Vite single-page app. Develop with a free `node` image; serve the built assets with a lightweight image such as `nginx:alpine`. The browser calls the backend API. | Robin: frontend and user workflow. |
+| `frontend` | React, TypeScript, and Vite single-page app at `http://localhost:3000/`, built with `node:22-alpine` and served by `nginx:alpine`, which proxies `/api/`. | Robin: frontend and user workflow. |
 | `backend` | FastAPI REST API on Python 3.11+: app authentication, workflow rules, database access, and integration adapters. | Product Engineer: API, authentication, business rules, database access, and Compose. Ken: Azure Standard, Kroger, recipe sources, a zero-cost LLM for suggestions and search, and scheduled or on-demand Keep sync. |
 | `db` | `postgres:16-alpine` with a persistent volume. Manage schema changes with Alembic migrations. | Product Engineer: PostgreSQL and migrations. |
+| `ollama`, `ollama-init` (optional) | Internal model server and one-shot model setup behind the `llm` profile. | Ken: suggestions adapter. |
 
 QA Engineer tests PRs against the acceptance plan. Technical Writer maintains documentation for users and contributors, including the README, deployment and configuration guidance, and this design page.
 
@@ -52,39 +56,50 @@ flowchart LR
     lists <--> grocery[Grocery list: low or out]
     lists <--> pantry[Pantry inventory: on hand]
     grocery -->|Check off as bought| pantry
-    purchase[Azure Standard, Kroger, or manual purchase] --> pantry
+    grocery -->|Review for cart| decisions[Cart Decisions]
+    decisions -->|Mark purchased| pantry
     pantry -->|Check off as used up| grocery
     pantry -->|Match normalized ingredients| finder[Recipe finder]
     finder -->|Select a scored recipe| plan[Weekly meal plan]
     plan -->|Add missing ingredients| grocery
-    plan -->|Export scheduled meals| calendar[Google Calendar]
+    plan -->|Export scheduled meals| calendar[iCalendar download]
 ```
 
 ### Grocery, pantry, and Keep sync
 
 Checking off a grocery item moves it out of the active grocery list and into the pantry. Checking off a pantry item as used up moves it back to the grocery list. Group list entries by category, keep quantities and pricing details where available, and estimate the grocery total from item prices multiplied by quantities.
 
-Sync `Grocery List`, `Pantry List`, and `MealPlannerMains` in both directions. Compare changes using timestamps and track each user's list mappings and last successful sync in `sync_state`, so repeated syncs with no edits do not duplicate items or overwrite newer changes. Apply the same grocery and pantry transitions to check-offs from Keep. Verify a supported way to access personal Keep accounts before implementing the adapter. Alexa lists are out of scope.
+The live Keep adapter is still pending. The target is to sync `Grocery List`, `Pantry List`, and `MealPlannerMains` in both directions, using timestamps and per-user list mappings in `sync_state`. Verify supported personal-account access before implementing the adapter. Alexa lists are out of scope.
+
+### Cart approval
+
+[PR #11](https://github.com/danielrp90/PantryDB/pull/11) added the **Decisions** (default), **Grocery**, **Pantry**, **Recipes**, **Meal Planner**, and **Settings** tabs. **Cart Decisions** queues grocery items without pricing or a product link, plus items sent via **Review for Cart**. It compares results from `POST /api/products/search` and optional recommendations from `POST /api/suggestions/items`, with manual price and size entry when needed. Approval writes pricing and category via `PATCH /api/grocery/{id}`. Approvals and skips are browser-local per account, not shared across devices. **Mark Purchased** calls `POST /api/grocery/{id}/check` to move the item to Pantry; it does not place a store order.
+
+[PR #12](https://github.com/danielrp90/PantryDB/pull/12) narrowed Vite's dev proxy to `/api/`, added a warning when deleting a recipe with scheduled meals, and made the app invalidate stale decisions and quotes when an item's normalized name changes.
 
 ### Product enrichment
 
-The backend uses a pluggable `GroceryProvider` interface. Azure Standard is the default provider (`api.azurestandard.com`); Kroger is optional. Verify Azure Standard's endpoint paths, access requirements, and available fields before implementing its adapter.
+The backend uses a pluggable `GroceryProvider` interface. `DEFAULT_GROCERY_PROVIDER=azure_standard` selects Azure Standard; accounts can select Kroger in **Settings**. [PR #4](https://github.com/danielrp90/PantryDB/pull/4) added opt-in live Azure Standard and optional Kroger. See [provider configuration](deployment.md#grocery-catalogs).
 
-Look up the provider's product ID, category, description, price, package size, unit price, and stock status. Filter out low-stock and out-of-stock matches and prefer the lowest nonzero unit price. Grocery and pantry items remain usable without a catalog match, including items entered manually.
+PR #4 expands Azure Standard product results into packs and ranks available packs by lowest nonzero unit price before truncating. The backend filters low-stock and out-of-stock matches. Category resolution uses direct `GET /category/{id}` lookups with a one-hour cache including 404s, replacing earlier category paging. Grocery and pantry items remain usable without a catalog match.
 
 ### Recipe finder and meal planner
 
-Search recipe sources and use a zero-cost LLM for suggestions and search. Normalize ingredient names to a canonical lowercase `simple_id`, then compare recipes with the user's current pantry inventory. For each recipe, show the found and missing ingredients and the score: `found / total`, or `0` for a recipe with no ingredients.
+Daniel chose [TheMealDB](https://www.themealdb.com/) (free, public key `1`) in place of AllRecipes (blocked; paid API only). [PR #7](https://github.com/danielrp90/PantryDB/pull/7) added the adapter. By default, `GET /api/recipes/search?q=...` searches saved recipes only. With [`THEMEALDB_ENABLED=true`](deployment.md#external-recipe-search), nonblank searches combine matching saved and remote recipes, de-duplicate remote results by URL, and fall back to matching saved recipes with a warning if TheMealDB is unavailable. Ingredient names normalize to lowercase `simple_id`; results show found and missing ingredients and a pantry score of `found / total` (zero if there are no ingredients).
 
-Pick a scored recipe and schedule it for a day in the weekly plan. Add only its missing ingredients to the user's grocery list. Export scheduled meals as events through Google Calendar API v3 using separately authorized access to the target calendar.
+Pick a scored recipe, schedule it in the weekly plan, and add its missing ingredients to the grocery list. Export scheduled meals as an iCalendar file for manual import. Direct Google Calendar API v3 export remains a target.
+
+### Optional suggestions
+
+[PR #5](https://github.com/danielrp90/PantryDB/pull/5) added local Ollama integration. The optional Compose `llm` profile starts `ollama` and one-shot `ollama-init`, which downloads `llama3.2` into `ollama_data` if needed and preloads it into memory. Ollama publishes no host port. The backend uses the offline stub unless `LLM_PROVIDER` is set, even when the profile is running. [PR #14](https://github.com/danielrp90/PantryDB/pull/14) raised the default `LLM_TIMEOUT` to 180 seconds for CPU-only inference. Authenticated `POST /api/suggestions/{meals,searches,items}` endpoints return suggestions only and never mutate lists or carts. See [Ollama setup](deployment.md#optional-local-ollama-suggestions).
 
 ## Authentication and security boundaries
 
 - **PantryDB account:** Google Sign-In uses OAuth 2.0 / OpenID Connect. FastAPI verifies the Google identity, maps it to a local `users` record, and manages an app session or JWT. The backend scopes reads and writes of account-owned records by the authenticated `user_id`.
 - **Google Keep:** PantryDB sign-in grants no Keep access. Authorize sync separately once supported access for personal Keep accounts is verified. The prototype's `gkeepapi` login is not the app's sign-in mechanism.
-- **Google Calendar:** PantryDB sign-in grants no Calendar access. Export uses separately authorized OAuth or a service account with write access to the target calendar.
+- **Google Calendar:** PantryDB sign-in grants no Calendar access. Direct export would require separately authorized OAuth or a service account with write access to the target calendar.
 
-## Target data model: PostgreSQL
+## Data model: PostgreSQL
 
 This is a logical model, not an Alembic migration schema. The legacy mapping describes the workflows that move to PostgreSQL; it does not prescribe a row-for-row migration.
 
@@ -109,9 +124,9 @@ erDiagram
 | `recipes` | Recipe name, source, URL, and normalized ingredients. Calculate scores against the requesting user's current inventory. | Recipe details from the `MealPlannerOptions` workflow; pantry scores are computed rather than shared across users. |
 | `meal_plans` | Per-user recipe selections and scheduled dates. | Builds on the `MealPlannerMains` ingredient list and `MealPlannerOptions` recipe suggestions. Neither is a weekly schedule. |
 
-## Current state vs. target state
+## Legacy prototype and rebuild
 
-The current code is a root-level Python prototype backed by SQL Server, not the Compose stack. Its scripts map to these target responsibilities:
+The root-level Python prototype uses SQL Server and is not part of the Compose stack. Its scripts map to these rebuild responsibilities:
 
 | Legacy file(s) | Current role | Target replacement |
 | --- | --- | --- |
@@ -119,7 +134,7 @@ The current code is a root-level Python prototype backed by SQL Server, not the 
 | `DbApi.py` | SQL Server table operations using `pyodbc` and Windows `Trusted_Connection`. | PostgreSQL data access scoped by account and Alembic migrations. |
 | `GoogleKeepApi.py` | `gkeepapi` login and checklist wrapper. | Separately authorized Keep adapter, subject to supported personal-account access. |
 | `KrogerApi.py` | Kroger catalog lookup and product selection. | Optional Kroger adapter behind `GroceryProvider`, alongside the default Azure Standard adapter. |
-| `RecipeFinder.py`, `AllRecipesApi.py`, `RecipeFinder_MealDBApi.py` | Allrecipes lookup and pantry scoring, plus a separate TheMealDB experiment. | Backend recipe search, normalization, and pantry scoring. |
+| `RecipeFinder.py`, `AllRecipesApi.py`, `RecipeFinder_MealDBApi.py` | Allrecipes lookup and pantry scoring, plus a separate TheMealDB experiment. | Backend saved-recipe search with pantry scoring and an optional TheMealDB adapter. |
 | `MealPlanner.py`, `MealPickerGUI.py` | Incomplete ingredient/recipe workflow and a Tkinter demo with hard-coded options. | FastAPI weekly planning and React meal picker. |
 | `GoogleCalendarAPI.py` | Standalone service-account Calendar wrapper, not connected to the meal picker. | Calendar export from the saved weekly plan. |
 | `Utility.py` | Configuration, HTTP, and package-size helpers. | Backend settings and utilities used by the integration adapters. |
@@ -128,3 +143,4 @@ The current code is a root-level Python prototype backed by SQL Server, not the 
 
 - [Repository purpose, ownership, and development guidelines](../AGENTS.md)
 - [Rebuild acceptance test plan](acceptance-test-plan.md)
+- [Deployment and configuration](deployment.md)

@@ -1,0 +1,109 @@
+# PantryDB adapter contracts
+
+The backend imports the protocols, DTOs, and default stubs from
+[`app/integrations.py`](app/integrations.py). To plug in a real adapter, supply
+it from the matching FastAPI dependency: `get_grocery_providers`,
+`get_keep_client`, `get_recipe_provider`, or `get_llm_provider`. Tests can use
+`app.dependency_overrides`. Unavailable services should raise
+`IntegrationUnavailable` instead of exposing upstream errors or secrets.
+
+```python
+class GroceryProvider(Protocol):
+    name: str
+    def search(self, term: str, *, limit: int = 20) -> list[ProductMatch]: ...
+
+class KeepSyncClient(Protocol):
+    def is_configured(self, user_email: str) -> bool: ...
+    def sync(self, user_email: str, lists: KeepLists,
+             snapshot: KeepSyncSnapshot) -> KeepSyncResult: ...
+
+class RecipeProvider(Protocol):
+    def search(self, query: str) -> list[ExternalRecipe]: ...
+
+class LLMProvider(Protocol):
+    def suggest_meals(self, pantry_items: list[str], *,
+                      preferences: str | None = None) -> list[MealSuggestion]: ...
+    def suggest_searches(self, pantry_items: list[str], *, source: str | None = None,
+                         preferences: str | None = None) -> list[str]: ...
+    def recommend_items(self, pantry_items: list[str], candidates: list[str], *,
+                        source: str | None = None,
+                        preferences: str | None = None) -> list[ItemRecommendation]: ...
+```
+
+- **Catalog:** Register `azure_standard` and `kroger` independently. Return a
+  product/pack ID stable within the provider and populate the stock status
+  and numeric prices where available. PantryDB handles ranking and caching.
+- **Keep:** A snapshot includes pantry and grocery entries, mains, the last
+  sync time, and an opaque JSON cursor. Preserve a row's `ref` when editing it
+  or moving it to the other list: this retains local quantity and price
+  metadata. New rows have no `ref`; associate their remote IDs with the
+  assigned local IDs on the next run. Omit deleted entries and never repeat a
+  `ref`. Return `status="synced"` and the fully merged snapshot on success.
+  The cursor is stored per account and must not contain credentials.
+- **Recipes:** Return external title, source, optional HTTP(S) URL and
+  ingredients. The backend normalizes and scores them with the saved recipes.
+  To opt in to live TheMealDB search, set `THEMEALDB_ENABLED=true` in the
+  local Compose `.env` or the backend process environment. The adapter
+  uses TheMealDB's public key `1` for personal use unless you set
+  `THEMEALDB_API_KEY`. Without the opt-in, recipe search stays offline.
+- **Suggestions:** Only ingredient names, optional preferences, optional
+  source, and candidate names are passed to the LLM. Suggested source labels
+  include `azure_standard`, `kroger`, and `recipes`.
+  `ItemRecommendation` contains `item`, optional `source`, and `reason`.
+  The endpoints under `/api/suggestions` are `POST /meals`, `POST /searches`,
+  and `POST /items`. Meals and item recommendations are returned best first
+  with a reason for each pick. `POST /items` takes candidate names and returns
+  recommendations only; it never adds items to a list or cart.
+
+### Enable suggestions
+
+To enable local suggestions without API charges, set `LLM_PROVIDER=ollama`
+in the ignored `.env` file and run:
+
+```sh
+docker compose --profile llm up -d --build
+docker compose --profile llm logs -f ollama-init
+```
+
+The first run downloads `llama3.2` to the `ollama_data` volume.
+`ollama-init` preloads the model even if it is already downloaded; wait for
+it to finish before requesting suggestions. Ollama keeps the model in memory
+for 30 minutes by default in Compose (`OLLAMA_KEEP_ALIVE`), and the backend
+caps Ollama responses at 1024 generated tokens. Set `OLLAMA_MODEL` in
+the ignored `.env` file to use another local model. Ollama has no published
+port: the backend reaches it via `http://ollama:11434` on the Compose
+network by default. Without the profile, that internal service is not
+started. If `LLM_PROVIDER` is unset or empty, the backend uses the offline stub.
+The LLM request timeout defaults to 180 seconds to accommodate CPU-only
+inference. Set `LLM_TIMEOUT` in seconds to override it, including in Compose.
+
+Outside Compose, set `LLM_PROVIDER=ollama` to enable suggestions. Ollama
+settings fall back from `OLLAMA_BASE_URL` to `LLM_BASE_URL` to
+`http://localhost:11434`, and from `OLLAMA_MODEL` to `LLM_MODEL` to
+`llama3.2`. You can optionally set `LLM_API_KEY`. To use
+`LLM_PROVIDER=openai_compatible`, use `LLM_BASE_URL`
+(including its API path, usually `/v1`) and `LLM_MODEL`. With no URL this
+mode targets Groq; hosted services receive the context you provide and can
+change their free-tier limits. Never commit API keys.
+
+The adapter lives in `app/llm_provider.py`. Legacy callers can also import
+`LlmRecommender` from `LlmApi.py`; those callers can use provider-specific
+helpers to rank already-fetched catalog or scored recipe results. The
+recommender does not fetch from those providers or modify pantry records.
+
+### Grocery provider configuration
+
+Azure Standard is selected by default. To enable live lookups against its
+public catalog, set `AZURE_STANDARD_ENABLED=true` in the local `.env`.
+To enable Kroger, set `KROGER_CLIENT_ID`, `KROGER_CLIENT_SECRET`, and
+`KROGER_LOCATION_ID`. Optionally set `KROGER_FULFILLMENT` to a Kroger
+fulfillment filter. Disabled providers remain offline stubs.
+`DEFAULT_GROCERY_PROVIDER=kroger` changes the initial selection; users can
+still select either provider for their account. Restart the backend after
+changing the Compose environment.
+
+The exploratory live adapters and their tests are preserved on the
+[`devin/integrations-handoff` branch](https://github.com/danielrp90/PantryDB/tree/devin/integrations-handoff):
+`backend/app/providers.py`, `backend/app/keep.py`, `backend/app/recipes.py`,
+and `backend/tests/test_integrations.py`. The runtime grocery adapters live
+in `backend/app/grocery_providers.py`.
