@@ -12,19 +12,24 @@ frontend served via nginx. It requires no paid services.
 
 ## Run locally
 
-Install Python 3.10+ and Docker Engine or Docker Desktop with the Docker
-Compose plugin, then run:
+`./setup.sh` is the single entry point for local setup. Install Python 3.10+
+and Docker Engine or Docker Desktop with the Docker Compose plugin, then run:
 
 ```sh
 ./setup.sh
 ```
 
-Setup generates local secrets, walks you through sign-in and optional
-integrations, and offers to start the stack. Run it again to update your
-choices without changing your existing secrets.
+The wizard generates local secrets, writes a private `.env`, walks through
+sign-in and optional integrations (including `scripts/keep_token_helper.py` for
+Google Keep master tokens), and offers to start Docker Compose (`--profile llm`
+when Ollama is enabled). Run it again to update choices without changing
+existing secrets, or pass `--rotate-secrets` to regenerate them.
 
 - Open [http://localhost:3000/](http://localhost:3000/) for the React app
   and its [same-origin Swagger UI](http://localhost:3000/api/docs).
+- After signing in, open **Settings → Setup Checklist** to verify database and
+  sign-in readiness (`GET /api/setup/status`) and run live **Test connection**
+  probes (`POST /api/setup/test/{provider}`) for configured integrations.
 - To run Vite alongside Compose, use `npm run dev -- --port 5173` from
   `frontend/`. Vite proxies `/api/` through the Compose frontend on port 3000.
 - Check the database connection through [API health](http://localhost:3000/api/health).
@@ -83,11 +88,18 @@ it with `POST /api/recipes`, then send its ID and date to `POST /api/meal-plans`
 
 ## Google Sign-In and integration status
 
-Run `./setup.sh` to configure Google Sign-In and optionally restrict access to
-specific email addresses. The frontend can obtain its client ID from
-`GET /api/config` (or the existing `GET /api/auth/config`) and submit
-the Google Identity Services ID token as `{"credential":"…"}` to
+Run `./setup.sh` to configure Google Sign-In, optional email allowlists, and
+integrations. The frontend reads runtime settings from `GET /api/config` (the
+backend also retains `GET /api/auth/config` as a two-field sign-in endpoint)
+and submits the Google Identity Services ID token as `{"credential":"…"}` to
 `POST /api/auth/google`. A PantryDB sign-in does not authorize Keep or Calendar.
+
+In **Settings → Setup Checklist**, `GET /api/setup/status` reports database,
+sign-in, and provider configuration locally. Google Sign-In's **Test connection**
+button refreshes `GET /api/setup/status` without contacting Google, while the
+five provider **Test connection** buttons call `POST /api/setup/test/{provider}`
+to run bounded 5-second live probes against configured providers
+(`azure_standard`, `kroger`, `themealdb`, `ollama`, and `keep`).
 
 - **Grocery catalogs:** `DEFAULT_GROCERY_PROVIDER=azure_standard` selects the
   default; accounts can select Kroger in **Settings** or via
@@ -112,18 +124,34 @@ the Google Identity Services ID token as `{"credential":"…"}` to
   carts. [PR #14](https://github.com/danielrp90/PantryDB/pull/14) increased
   the default request timeout to 180 seconds; set `LLM_TIMEOUT` in seconds
   to override it. See [Ollama setup](docs/deployment.md#optional-local-ollama-suggestions).
-- **Google Keep:** The adapter remains unconfigured. Manual lists, saved
-  recipes, meal planning, and iCalendar export work without external adapters.
+- **Google Keep:** `./setup.sh` can invoke `scripts/keep_token_helper.py`
+  interactively (requires `gpsoauth`) to exchange a short-lived `oauth2_4/...`
+  OAuth token for `KEEP_MASTER_TOKEN`, and **Settings → Setup Checklist** can
+  test Keep authentication via `POST /api/setup/test/keep` when `gkeepapi` is
+  installed in the backend environment (the default backend image omits
+  `gkeepapi`). The bidirectional Keep list-sync adapter itself remains
+  unconfigured. Manual lists, saved recipes, meal planning, and iCalendar
+  export work without external adapters.
 
-## Tests
+## Tests and CI
 
-From the repository root, using Python 3.11 or newer:
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs on
+pushes and pull requests to `main`:
+
+- **Backend tests:** Python 3.11, `python -m pytest` in `backend/`.
+- **Frontend checks:** Node 22, `npm ci`, `npm run typecheck`, `npm test`, and
+  `npm run build` in `frontend/`.
+- **Docker Compose config:** `docker compose --env-file .env.example config --quiet`.
+
+To run the checks locally from the repository root (Python 3.11+ and Node 22):
 
 ```sh
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r backend/requirements.txt -r backend/requirements-dev.txt
 (cd backend && python -m pytest)
+(cd frontend && npm ci && npm run typecheck && npm test && npm run build)
+docker compose --env-file .env.example config --quiet
 python -m unittest tests.test_LlmApi
 python -m pip install gkeepapi==0.17.1  # only for the unchanged prototype
 python3 -m unittest tests.test_GoogleKeepApi

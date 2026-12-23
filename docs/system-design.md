@@ -8,9 +8,15 @@ The budget is **$0**: use free/open-source images and dependencies and free serv
 
 ## Local architecture: three core containers
 
-The rebuild runs three core services by default. Grocery adapters and local
-suggestions and TheMealDB search are opt-in,
-and the live Google Keep adapter is still pending.
+The stack on `main` runs three core services by default, configured and started
+through `./setup.sh`. On a first run, `./setup.sh` defaults Azure Standard and
+TheMealDB prompts to **Yes** while keeping Kroger, local Ollama suggestions,
+and Google Keep opt-in (bare `docker-compose.yml` leaves all external
+integrations disabled by default). **Settings → Setup Checklist** reads
+`GET /api/setup/status` (which Google Sign-In's **Test connection** button also
+refreshes locally) and runs 5-second live connectivity probes for the five
+providers via `POST /api/setup/test/{provider}`, while the live Google Keep
+list-sync adapter is still pending.
 
 ```mermaid
 flowchart LR
@@ -33,8 +39,8 @@ flowchart LR
     browser -->|Sign in| google
     backend -->|Verify identity| google
     backend -.->|Pending sync adapter| keep
-    backend -->|Opt-in live catalogs| stores
-    backend -->|Search by name if registered| recipes
+    backend -->|Live catalogs| stores
+    backend -->|Recipe search| recipes
     backend -->|Opt-in suggestions| ollama
     backend -->|Download iCalendar file| browser
 ```
@@ -69,7 +75,7 @@ flowchart LR
 
 Checking off a grocery item moves it out of the active grocery list and into the pantry. Checking off a pantry item as used up moves it back to the grocery list. Group list entries by category, keep quantities and pricing details where available, and estimate the grocery total from item prices multiplied by quantities.
 
-The live Keep adapter is still pending. The target is to sync `Grocery List`, `Pantry List`, and `MealPlannerMains` in both directions, using timestamps and per-user list mappings in `sync_state`. Verify supported personal-account access before implementing the adapter. Alexa lists are out of scope.
+The live Keep list-sync adapter is still pending. `./setup.sh` (with `scripts/keep_token_helper.py` interactively) can configure `KEEP_EMAIL` and `KEEP_MASTER_TOKEN`, and `POST /api/setup/test/keep` can verify Keep authentication without downloading notes. The target sync flow is to sync `Grocery List`, `Pantry List`, and `MealPlannerMains` in both directions, using timestamps and per-user list mappings in `sync_state`. Alexa lists are out of scope.
 
 ### Cart approval
 
