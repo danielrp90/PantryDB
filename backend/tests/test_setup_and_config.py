@@ -6,10 +6,12 @@ import subprocess
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
+import httpx
 import pytest
 from google.oauth2 import id_token
 from sqlalchemy.exc import SQLAlchemyError
 
+from app import provider_health
 from app.db import get_db, settings
 from app.integrations import get_recipe_provider
 from app.main import app
@@ -122,9 +124,19 @@ def test_provider_check_auth_defaults_and_override(client, monkeypatch, clean_pr
     assert client.post("/api/setup/test/nonexistent").status_code == 422
     assert client.post(endpoint).json()["status"] == "not_configured"
     monkeypatch.setenv("THEMEALDB_ENABLED", "true")
-    assert client.post(endpoint).json() == {
+
+    def probe(request):
+        assert request.url.host == "www.themealdb.com"
+        return httpx.Response(200, json={"meals": None})
+
+    monkeypatch.setattr(provider_health, "Client", lambda **kwargs: httpx.Client(
+        transport=httpx.MockTransport(probe), **kwargs,
+    ))
+    checked = client.post(endpoint).json()
+    assert isinstance(checked.pop("latency_ms"), int)
+    assert checked == {
         "provider": "themealdb", "configured": True, "status": "ok",
-        "message": "Configured; connectivity was not checked.", "latency_ms": None,
+        "message": "Provider check succeeded.",
     }
 
     class Checker(DefaultProviderHealthChecker):

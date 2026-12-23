@@ -57,16 +57,25 @@ class LLMProvider(Protocol):
 
 ### Setup health checks
 
-Override `app.setup.get_provider_health_checker` with a FastAPI dependency
-that returns a `ProviderHealthChecker`. Both methods accept a
+The app wires a live checker into `app.setup.get_provider_health_checker`.
+It can be overridden with a FastAPI dependency that returns a
+`ProviderHealthChecker`. Both methods accept a
 `SetupProviderName` (`azure_standard`, `kroger`, `themealdb`, `ollama`,
 or `keep`) and return `ProviderCheckResult`.
 
 - `status(provider)` is used by public endpoints. Check local configuration
   only; do not contact providers or include credentials in messages.
-- `test(provider)` is used by the signed-in check endpoint. A real checker
-  may probe the upstream service and should return a sanitized message.
-  The built-in checker only verifies configuration.
+- `test(provider)` is used by the signed-in check endpoint. Configured
+  providers are probed with short timeouts; responses include elapsed time
+  and a sanitized message. Ollama must list the configured model, and Google
+  Keep requires `gkeepapi` in the backend environment (it isn't installed in
+  the default image). The Keep check authenticates without syncing notes.
+
+For Keep setup, install `gpsoauth` in the Python environment that runs
+`./setup.sh` and follow its token helper's prompts. The helper uses a
+short-lived Google OAuth token, not your Google password. Run it through
+`./setup.sh` so the wizard captures the resulting master token instead of
+displaying it in your terminal.
 
 ```text
 GET /api/config
