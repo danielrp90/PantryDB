@@ -167,6 +167,15 @@ class TestLlmRecommender(unittest.TestCase):
             "pantry_items": ["rice"], "candidates": ["Black beans"], "source": "azure_standard", "preferences": "quick",
         })
 
+    def test_protocol_recommendations_preserve_candidate_whitespace(self):
+        candidate = "Organic  Rolled Oats"
+        for model_name in (candidate, "organic rolled oats"):
+            with self.subTest(model_name=model_name):
+                self.client.chat_json.return_value = {"recommendations": [{"item": model_name}]}
+                result = self.recommender.recommend_items(["rice"], [candidate])
+                self.assertEqual(result, [ItemRecommendation(item=candidate)])
+                self.assertEqual(self.prompt_data()["candidates"], [candidate])
+
     def test_protocol_empty_and_invalid_runtime_config(self):
         self.assertEqual(self.recommender.suggest_searches([]), [])
         self.assertEqual(self.recommender.recommend_items(["rice"], []), [])

@@ -250,7 +250,11 @@ class LlmRecommender:
         self, pantry_items: list[str], candidates: list[str], *, source: str | None = None,
         preferences: str | None = None,
     ) -> list[ItemRecommendation]:
-        names = {name.casefold(): name for name in _strings(candidates) if len(name) <= 200}
+        names = {}
+        for candidate in candidates:
+            name = _text(candidate)
+            if name and len(name) <= 200:
+                names.setdefault(" ".join(name.split()).casefold(), name)
         if not names:
             return []
         response = self._ask(
@@ -262,7 +266,8 @@ class LlmRecommender:
         source_label = _text(source)[:120] or None
         recommendations = []
         for row in _field_list(response, "recommendations"):
-            key = _text(row.get("item")).casefold() if isinstance(row, dict) else ""
+            item = _text(row.get("item")) if isinstance(row, dict) else ""
+            key = " ".join(item.split()).casefold()
             if key in names:
                 recommendations.append(ItemRecommendation(
                     item=names.pop(key), source=source_label, reason=_text(row.get("reason"))[:1000],
