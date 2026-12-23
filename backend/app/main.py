@@ -5,13 +5,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
 
-from . import auth, items, keep, planner, recipes, suggestions
-from .db import DB, settings
+from . import auth, items, keep, planner, recipes, setup, suggestions
+from .db import DB, database_available, settings
 from .grocery_providers import configured_grocery_providers
-from .integrations import get_grocery_providers
+from .integrations import get_grocery_providers, get_recipe_provider
+from .themealdb import configured_recipe_provider
 
 app = FastAPI(
     title="PantryDB API", version="1.0.0",
@@ -22,7 +21,8 @@ app = FastAPI(
     ),
 )
 app.dependency_overrides[get_grocery_providers] = configured_grocery_providers
-for router in (auth.router, items.router, keep.router, recipes.router, planner.router, suggestions.router):
+app.dependency_overrides[get_recipe_provider] = configured_recipe_provider
+for router in (auth.router, items.router, keep.router, recipes.router, planner.router, setup.router, suggestions.router):
     app.include_router(router, prefix="/api")
 
 
@@ -58,8 +58,6 @@ class HealthOut(BaseModel):
 
 @app.get("/api/health", tags=["Health"], response_model=HealthOut, summary="Check database connectivity")
 def health(db: DB):
-    try:
-        db.execute(text("SELECT 1"))
-    except SQLAlchemyError as exc:
-        raise HTTPException(503, "Database unavailable.") from exc
+    if not database_available(db):
+        raise HTTPException(503, "Database unavailable.")
     return {"status": "ok"}

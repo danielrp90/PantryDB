@@ -15,18 +15,20 @@ locally with Docker Compose until the rebuild is complete; no paid hosting.
 | `backend` | FastAPI for the REST API, app authentication, and workflows. Runs Alembic migrations at startup. |
 | `db` | `postgres:16-alpine`; uses the persistent `pgdata` volume and has no published port. |
 
-Install Docker with the Compose plugin. Copy `.env.example` to the ignored
-`.env`, replace the `CHANGE_ME` values, and keep the database password in
-`DATABASE_URL` consistent with `POSTGRES_PASSWORD`. Generate `JWT_SECRET`
-with `openssl rand -hex 32`. Set `GOOGLE_CLIENT_ID` for Google Sign-In and
-authorize the frontend origin in the Google OAuth web client, or set
-`DEV_AUTH_ENABLED=true` for local demo login only (defaults to `false`).
+Install Python 3.10+ and Docker with the Compose plugin, then run `./setup.sh`.
+The wizard writes a private `.env` and offers to start Compose. It guides
+you through Google Sign-In and the optional email allowlist, or local demo
+sign-in when no Google client ID is configured. Compose derives its database
+URL from the PostgreSQL settings unless you explicitly set `DATABASE_URL`.
+For a custom PostgreSQL username or password with URL-reserved characters,
+set `DATABASE_URL` explicitly with those credentials percent-encoded.
 Google Sign-In does not authorize Keep or Calendar. Keep uses an unconfigured
 adapter; Calendar export is an iCalendar download for manual import.
 
-```sh
-docker compose up -d --build --wait
-```
+To replace the generated secrets, run `./setup.sh --rotate-secrets`. This
+invalidates app sessions. If a PostgreSQL volume already exists, change the
+database role's password to match the new `.env` before restarting; Compose
+only applies `POSTGRES_PASSWORD` when initializing a new volume.
 
 Open [http://localhost:3000/](http://localhost:3000/) for the app or
 [http://localhost:3000/api/docs](http://localhost:3000/api/docs) for Swagger.
@@ -97,17 +99,16 @@ with a one-hour cache (including 404s) instead of paging `/categories`.
 
 Daniel chose [TheMealDB](https://www.themealdb.com/) (free, public key `1`)
 in place of AllRecipes (blocked; paid API only).
-[PR #7](https://github.com/danielrp90/PantryDB/pull/7) added the adapter but
-did not register it in the default app. To opt in, follow the
-[adapter registration instructions](../backend/INTEGRATIONS.md#pantrydb-adapter-contracts).
+The setup wizard enables it by default; configure `THEMEALDB_ENABLED` to
+change that choice.
 No key configuration is needed for personal use. The adapter reads
 `THEMEALDB_API_KEY` from the backend process environment and uses `1` if
 unset or blank. The bundled Compose file does not forward that variable from
 `.env`; supplying a different value in Compose requires a backend environment
 override.
 
-By default, `GET /api/recipes/search?q=...` returns matching saved recipes.
-With the adapter registered, it also searches TheMealDB for nonblank
+`GET /api/recipes/search?q=...` returns matching saved recipes.
+With the adapter enabled, it also searches TheMealDB for nonblank
 queries. The adapter calls
 `/api/json/v1/{key}/search.php?s=...` on `www.themealdb.com` with a six-second
 timeout. When TheMealDB is unavailable, the API returns matching saved recipes

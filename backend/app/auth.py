@@ -88,14 +88,23 @@ def current_user(db: DB, token: Annotated[str | None, Depends(session_cookie)]) 
                 options={"require": ["sub", "iat", "exp"]},
             )
             user = db.get(User, int(claims["sub"]))
-            if user and (not user.subject.startswith("local-demo") or settings.dev_auth_enabled):
-                return user
+            if user:
+                if user.subject == "local-demo" or user.subject.startswith("local-demo:"):
+                    if settings.dev_auth_enabled:
+                        return user
+                elif email_allowed(user.email):
+                    return user
         except (jwt.InvalidTokenError, ValueError):
             pass
     raise HTTPException(401, "Sign in to continue.")
 
 
 CurrentUser = Annotated[User, Depends(current_user)]
+
+
+def email_allowed(email: str) -> bool:
+    allowed = settings.allowed_email_set
+    return not allowed or email.strip().lower() in allowed
 
 
 @router.get("/config", response_model=AuthConfig, summary="Get available sign-in methods")
@@ -108,6 +117,7 @@ def config():
 
 @router.post("/google", response_model=UserOut, summary="Sign in with a Google ID token",
              responses={401: {"description": "Invalid or unverified Google identity"},
+                        403: {"description": "Google account is not permitted"},
                         503: {"description": "Google Sign-In is not configured"}})
 def google_login(payload: GoogleLogin, response: Response, db: DB):
     if not settings.google_client_id:
@@ -122,6 +132,8 @@ def google_login(payload: GoogleLogin, response: Response, db: DB):
         raise HTTPException(401, "Invalid Google credential.") from exc
     if claims.get("email_verified") is not True or not claims.get("sub") or not claims.get("email"):
         raise HTTPException(401, "Google account email could not be verified.")
+    if not email_allowed(claims["email"]):
+        raise HTTPException(403, "This Google account is not allowed to sign in.")
     name = claims.get("name") or claims["email"]
     user = put_user(db, f"google:{claims['sub']}", claims["email"], name[:255])
     return set_session(response, user)

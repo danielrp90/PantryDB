@@ -12,14 +12,16 @@ frontend served via nginx. It requires no paid services.
 
 ## Run locally
 
-Install Docker Engine or Docker Desktop with the Docker Compose plugin, then run:
+Install Python 3.10+ and Docker Engine or Docker Desktop with the Docker
+Compose plugin, then run:
 
 ```sh
-cp .env.example .env
-# Replace CHANGE_ME placeholders in .env (e.g. JWT_SECRET=$(openssl rand -hex 32)).
-# For local development without Google OAuth, also set DEV_AUTH_ENABLED=true.
-docker compose up -d --build --wait
+./setup.sh
 ```
+
+Setup generates local secrets, walks you through sign-in and optional
+integrations, and offers to start the stack. Run it again to update your
+choices without changing your existing secrets.
 
 - Open [http://localhost:3000/](http://localhost:3000/) for the React app
   and its [same-origin Swagger UI](http://localhost:3000/api/docs).
@@ -85,12 +87,9 @@ it with `POST /api/recipes`, then send its ID and date to `POST /api/meal-plans`
 
 ## Google Sign-In and integration status
 
-Create a Google OAuth web client and add your frontend's local origin(s)
-to Authorized JavaScript Origins. In the ignored `.env` file, set
-`GOOGLE_CLIENT_ID`, replace the example `JWT_SECRET` with the result of
-`openssl rand -hex 32`, and set `DEV_AUTH_ENABLED=false` if you don't want the
-shared demo account. Restart with `docker compose up -d`.
-The frontend can obtain its client ID from `GET /api/auth/config` and submit
+Run `./setup.sh` to configure Google Sign-In and optionally restrict access to
+specific email addresses. The frontend can obtain its client ID from
+`GET /api/config` (or the existing `GET /api/auth/config`) and submit
 the Google Identity Services ID token as `{"credential":"…"}` to
 `POST /api/auth/google`. A PantryDB sign-in does not authorize Keep or Calendar.
 
@@ -103,9 +102,8 @@ the Google Identity Services ID token as `{"credential":"…"}` to
   [provider setup](docs/deployment.md#grocery-catalogs).
 - **Recipes:** Daniel chose [TheMealDB](https://www.themealdb.com/) (free,
   public key `1`) to replace AllRecipes (blocked; paid API only).
-  [PR #7](https://github.com/danielrp90/PantryDB/pull/7) added the adapter,
-  but the default stack still searches saved recipes only. Once the adapter
-  is [registered](docs/deployment.md#external-recipe-search),
+  Setup enables it by default. When
+  [enabled](docs/deployment.md#external-recipe-search),
   `GET /api/recipes/search?q=...` combines matching saved recipes with
   TheMealDB results for nonblank queries and falls back to saved recipes
   with a warning if TheMealDB is unavailable.

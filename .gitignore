@@ -5,6 +5,8 @@ config.ini
 credentials.json
 service_account_file.json
 .env
+.env.*
+!.env.example
 node_modules/
 __pycache__/
 .pytest_cache/
