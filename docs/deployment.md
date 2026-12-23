@@ -4,6 +4,9 @@ These instructions apply to the PantryDB rebuild branch. The local Docker
 Compose stack requires no paid services. The legacy SQL Server scripts are
 not part of the running stack.
 
+For a private Oracle Cloud deployment with Tailscale HTTPS and encrypted
+Google Drive backups, see the [Oracle and Tailscale runbook](oracle-tailscale-runbook.md).
+
 ## Local deployment: Docker Compose
 
 Use free/open-source container images and free tiers only. Run the stack
