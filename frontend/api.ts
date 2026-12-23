@@ -7,12 +7,35 @@ export type User = { id: number; name: string; email: string };
 export type SetupProvider = Provider | 'themealdb' | 'ollama' | 'keep';
 export type RuntimeConfig = {
   google_client_id: string;
+  bootstrap_available?: boolean;
   dev_auth_enabled: boolean;
   secure_cookies: boolean;
   allowed_emails_configured: boolean;
   default_grocery_provider: Provider;
   features: Record<SetupProvider, boolean>;
 };
+export type BootstrapResponse = Pick<RuntimeConfig, 'google_client_id' | 'allowed_emails_configured'> & {
+  bootstrap_available: false;
+};
+export type SecretFieldState = { configured: boolean; hint: string | null };
+export type SetupCredentials = Pick<RuntimeConfig, 'google_client_id' | 'allowed_emails_configured'> & {
+  allowed_emails_count: number;
+  kroger_location_id: string;
+  kroger_client_id: SecretFieldState;
+  kroger_client_secret: SecretFieldState;
+  keep_email: SecretFieldState;
+  keep_master_token: SecretFieldState;
+  toggles: Record<SetupProvider, boolean>;
+};
+export type SetupCredentialsUpdate = Partial<{
+  google_client_id: string;
+  allowed_emails: string;
+  kroger_client_id: string;
+  kroger_client_secret: string;
+  kroger_location_id: string;
+  keep_email: string;
+  keep_master_token: string;
+} & Record<`${SetupProvider}_enabled`, boolean>>;
 export type ProviderCheck = {
   provider: SetupProvider;
   configured: boolean;
