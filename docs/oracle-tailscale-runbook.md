@@ -120,8 +120,9 @@ sudo systemctl enable --now pantrydb.service
    data is not backed up by the VM.
 
 3. Run `./deploy/verify-backup.sh` after setup and regularly from a trusted
-   machine with access to the same remote. It exits nonzero unless both
-   backup types have a non-empty recent file (36 hours by default). Set
+   machine with access to the same remote. It exits nonzero unless the
+   newest non-empty dump/config pair with a shared, valid, non-future UTC
+   timestamp is recent (36 hours by default). Set
    `BACKUP_MAX_AGE_HOURS` in the private backup config or override it with
    `--max-age-hours N`. An off-VM check can detect missed backups even if
    OCI has reclaimed the VM. This checks remote metadata, not whether the
@@ -154,18 +155,19 @@ BACKUP_AGE_IDENTITY=/path/to/pantrydb-backup.key \
   ./deploy/rebuild.sh --from-remote latest --restore-backup-env /etc/pantrydb/backup.env
 ```
 
-The rebuild prefers the newest pair with a shared timestamp. If no pair
-exists, it displays the newest dump and config independently before
-prompting. Pass `--from-remote YYYYMMDDTHHMMSSZ` to require an exact pair
+The rebuild selects the same newest non-empty pair as the freshness
+check. It stops if no complete pair with a valid, non-future timestamp
+exists. Pass `--from-remote YYYYMMDDTHHMMSSZ` to require an exact pair
 or `--dump PATH --config PATH` for already-downloaded encrypted files.
 Add `--with-llm` to enable the Ollama profile for this run, and use `--yes`
 only after verifying the desired files. Restore only from a Drive folder
 or local files you trust: a public age recipient protects confidentiality
 but does not authenticate who made the backup.
 
-The command validates both archives, restores `.env` (and optionally
-`backup.env`) with mode 600, restores the database, builds and starts the
-app, and checks its local health. Verify expected pantry entries and
+The command validates decryption and checks the dump's PostgreSQL archive
+header before installing `.env` (and optionally `backup.env`) with mode 600.
+If the database restore fails, it rolls back the config changes. On success,
+it builds and starts the app and checks its local health. Verify expected pantry entries and
 planned meals before cutover. If the Tailscale HTTPS origin changed,
 update the Google OAuth client's allowed origin and the restored
 `.env` accordingly, then redeploy. Follow section 2 to re-enable

@@ -43,6 +43,6 @@ PY
 
 "${rclone_cmd[@]}" copy "$tmp" "$BACKUP_RCLONE_REMOTE"
 "${rclone_cmd[@]}" delete "$BACKUP_RCLONE_REMOTE" --min-age "${retention}d" \
-    --include '/pantrydb-????????T??????Z.dump.age' \
-    --include '/pantrydb-????????T??????Z.config.tar.gz.age'
+    --include '/pantrydb-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z.dump.age' \
+    --include '/pantrydb-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z.config.tar.gz.age'
 printf 'Uploaded %s and %s; applied %s-day retention.\n' "${dump##*/}" "${config##*/}" "$retention"

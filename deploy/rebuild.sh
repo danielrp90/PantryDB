@@ -51,10 +51,29 @@ require_private_file "$BACKUP_AGE_IDENTITY"
 tmp=$(mktemp -d)
 env_stage=
 backup_env_stage=
+restore_pending=false
+cleanup_config_stage() {
+    local stage=$1 target=$2
+    [[ -n $stage ]] || return 0
+    if $restore_pending; then
+        if [[ -e $stage/previous || -L $stage/previous ]]; then
+            if ! mv -fT -- "$stage/previous" "$target"; then
+                printf 'Could not roll back %s; its previous copy is at %s.\n' "$target" "$stage/previous" >&2
+                return 1
+            fi
+        else
+            rm -f -- "$target" || return 1
+        fi
+    fi
+    rm -rf -- "$stage"
+}
+
 cleanup() {
-    [[ -z $env_stage ]] || rm -f -- "$env_stage"
-    [[ -z $backup_env_stage ]] || rm -f -- "$backup_env_stage"
-    rm -rf -- "$tmp"
+    local status=$?
+    cleanup_config_stage "$env_stage" "$env_file" || status=1
+    cleanup_config_stage "$backup_env_stage" "$backup_env_target" || status=1
+    rm -rf -- "$tmp" || status=1
+    exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -64,20 +83,10 @@ if [[ -n $remote ]]; then
     load_backup_remote
     load_backup_inventory
     if [[ $remote == latest ]]; then
-        for name in "${!backup_sizes[@]}"; do
-            is_dump_backup_name "$name" || continue
-            match=${name%.dump.age}.config.tar.gz.age
-            if [[ -n ${backup_sizes[$match]:-} && $name > $dump ]]; then
-                dump=$name
-                config=$match
-            fi
-        done
-        if [[ -z $dump ]]; then
-            dump=$(latest_backup_name dump)
-            config=$(latest_backup_name config)
-            [[ -n $dump && -n $config ]] || die 'No non-empty dump and config backups found on the remote.'
-            printf '%s\n' 'No matching timestamp pair found; using the latest dump and config independently.' >&2
-        fi
+        prefix=$(latest_backup_pair "$(date -u +%s)") ||
+            die 'No complete non-empty backup pair with a valid, non-future timestamp on the remote.'
+        dump=$prefix.dump.age
+        config=$prefix.config.tar.gz.age
     else
         dump=pantrydb-${remote}.dump.age
         config=pantrydb-${remote}.config.tar.gz.age
@@ -102,7 +111,18 @@ if ! $assume_yes; then
     fi
 fi
 
-age -d -i "$BACKUP_AGE_IDENTITY" -- "$dump" >/dev/null || die 'Could not decrypt the dump backup.'
+if ! age -d -i "$BACKUP_AGE_IDENTITY" -- "$dump" | python3 -c '
+import sys
+
+stream = sys.stdin.buffer
+magic = stream.read(5)
+while stream.read(65536):
+    pass
+if magic != b"PGDMP":
+    sys.exit("Dump backup is not a PostgreSQL custom-format archive (missing PGDMP header).")
+'; then
+    die 'Could not decrypt the dump backup or validate its PostgreSQL format.'
+fi
 if ! age -d -i "$BACKUP_AGE_IDENTITY" -- "$config" | python3 -c '
 import pathlib
 import shutil
@@ -134,6 +154,15 @@ env_file=$tmp/.env
 require_private_file "$env_file"
 require_bundled_db
 env_file=$env_target
+
+prepare_config_stage() {
+    local source=$1 target=$2 stage=$3
+    install -m 600 -T -- "$source" "$stage/restored"
+    if [[ -e $target || -L $target ]]; then
+        cp -a -- "$target" "$stage/previous"
+    fi
+}
+
 if [[ -n $backup_env_target ]]; then
     [[ $(realpath -m -- "$backup_env_target") != "$(realpath -m -- "$env_target")" &&
        ! $backup_env_target -ef $BACKUP_AGE_IDENTITY &&
@@ -141,15 +170,16 @@ if [[ -n $backup_env_target ]]; then
         die 'Backup config destination must not replace .env, the age identity, or the rclone config.'
     [[ ! -e $backup_env_target || -f $backup_env_target ]] ||
         die 'Backup config destination must be a file.'
-    backup_env_stage=$(mktemp -- "$(dirname -- "$backup_env_target")/.env.rebuild.XXXXXXXX")
-    install -m 600 -T -- "$tmp/backup.env" "$backup_env_stage"
+    backup_env_stage=$(mktemp -d -- "$(dirname -- "$backup_env_target")/.env.rebuild.XXXXXXXX")
+    prepare_config_stage "$tmp/backup.env" "$backup_env_target" "$backup_env_stage"
 fi
 [[ ! -e $env_file || -f $env_file ]] || die '.env destination must be a file.'
-env_stage=$(mktemp -- "$root/.env.rebuild.XXXXXXXX")
-install -m 600 -T -- "$tmp/.env" "$env_stage"
-mv -fT -- "$env_stage" "$env_file"
+env_stage=$(mktemp -d -- "$root/.env.rebuild.XXXXXXXX")
+prepare_config_stage "$tmp/.env" "$env_file" "$env_stage"
+restore_pending=true
+mv -fT -- "$env_stage/restored" "$env_file"
 if [[ -n $backup_env_stage ]]; then
-    mv -fT -- "$backup_env_stage" "$backup_env_target"
+    mv -fT -- "$backup_env_stage/restored" "$backup_env_target"
 fi
 require_private_file "$env_file"
 
@@ -165,7 +195,8 @@ done
 # shellcheck disable=SC2016
 age -d -i "$BACKUP_AGE_IDENTITY" -- "$dump" | compose exec -T db sh -ec '
     exec pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --no-owner --no-acl --single-transaction
-'
+' || die 'Database restore failed; rolling back configuration changes.'
+restore_pending=false
 compose up -d --build --remove-orphans
 wait_for_health
 printf '%s\n' 'Remove the age identity from this VM and return it to offline storage.' \

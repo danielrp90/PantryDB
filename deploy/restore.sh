@@ -66,7 +66,7 @@ if [[ -n $remote ]]; then
     load_backup_remote
     if [[ $remote == latest ]]; then
         load_backup_inventory
-        remote=$(latest_backup_name dump)
+        remote=$(latest_dump_backup_name)
         [[ -n $remote ]] || die 'No non-empty PantryDB dump backups found on the remote.'
     fi
     is_dump_backup_name "$remote" || die 'Invalid remote backup filename.'

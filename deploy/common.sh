@@ -81,16 +81,26 @@ load_backup_inventory() {
     done <<< "$files"
 }
 
-latest_backup_name() {
-    local kind=$1 not_after=${2:-} name epoch latest=
+latest_dump_backup_name() {
+    local name latest=
     for name in "${!backup_sizes[@]}"; do
-        "is_${kind}_backup_name" "$name" || continue
-        if [[ -n $not_after ]]; then
-            epoch=$(backup_epoch "$name" 2>/dev/null) || continue
-            (( epoch <= not_after )) || continue
-        fi
+        is_dump_backup_name "$name" || continue
         [[ $name > $latest ]] && latest=$name
     done
+    printf '%s' "$latest"
+}
+
+latest_backup_pair() {
+    local now=$1 name prefix epoch latest=
+    for name in "${!backup_sizes[@]}"; do
+        is_dump_backup_name "$name" || continue
+        prefix=${name%.dump.age}
+        [[ $prefix > $latest && -n ${backup_sizes[$prefix.config.tar.gz.age]:-} ]] || continue
+        epoch=$(backup_epoch "$prefix" 2>/dev/null) || continue
+        (( epoch <= now )) || continue
+        latest=$prefix
+    done
+    [[ -n $latest ]] || return 1
     printf '%s' "$latest"
 }
 
