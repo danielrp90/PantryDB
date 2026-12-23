@@ -12,6 +12,8 @@ from .integrations import (
 )
 
 LIMIT = 20
+_AZURE_CATEGORY_PAGE_SIZE = 250
+_AZURE_CATEGORY_TTL = 3600
 
 
 _UNITS = {
@@ -102,31 +104,43 @@ def _match(provider, product_id, description, **fields):
         return None
 
 
-def azure_categories(client: httpx.Client, needed: set) -> dict:
-    categories = {}
-    page_size = 250
-    for start in range(0, 4 * page_size, page_size):
-        if needed <= categories.keys():
-            break
-        try:
-            response = client.get("/categories", params={"limit": page_size, "start": start})
-            response.raise_for_status()
-            page = _records(response.json())
-            categories.update({
-                category["id"]: category["name"] for category in page
-                if isinstance(category.get("id"), int)
-                and isinstance(category.get("name"), str)
-                and 0 < len(category["name"]) <= 120
-            })
-        except (httpx.HTTPError, ValueError):
-            break
-        if len(page) < page_size:
-            break
-    return categories
-
-
 class AzureStandardProvider:
     name = "azure_standard"
+
+    def __init__(self):
+        self._category_lock = Lock()
+        self._categories: dict[int, str] = {}
+        self._category_start: int | None = 0
+        self._category_expires_at = 0.0
+
+    def _category_names(self, client: httpx.Client, needed: set[int]) -> dict[int, str]:
+        if not needed:
+            return {}
+        with self._category_lock:
+            now = monotonic()
+            if now >= self._category_expires_at:
+                self._categories.clear()
+                self._category_start = 0
+                self._category_expires_at = now + _AZURE_CATEGORY_TTL
+
+            page_size = _AZURE_CATEGORY_PAGE_SIZE
+            while self._category_start is not None and not needed <= self._categories.keys():
+                try:
+                    response = client.get("/categories", params={"limit": page_size, "start": self._category_start})
+                    response.raise_for_status()
+                    page = response.json()
+                except (httpx.HTTPError, ValueError):
+                    break
+                if not isinstance(page, list):
+                    break
+                self._categories.update({
+                    category["id"]: category["name"] for category in _records(page)
+                    if isinstance(category.get("id"), int)
+                    and isinstance(category.get("name"), str)
+                    and 0 < len(category["name"]) <= 120
+                })
+                self._category_start = self._category_start + page_size if len(page) == page_size else None
+            return {category: self._categories[category] for category in needed & self._categories.keys()}
 
     def search(self, term: str, *, limit: int = LIMIT) -> list[ProductMatch]:
         term = term.strip()
@@ -161,7 +175,7 @@ class AzureStandardProvider:
             if len(matches) > limit:
                 matches.sort(key=lambda entry: _match_order(entry[0]))
                 matches = matches[:limit]
-            categories = azure_categories(client, {category for _, category in matches if isinstance(category, int)})
+            categories = self._category_names(client, {category for _, category in matches if isinstance(category, int)})
             for match, category in matches:
                 if isinstance(category, int):
                     match.category = categories.get(category, match.category)

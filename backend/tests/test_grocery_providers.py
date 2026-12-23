@@ -121,17 +121,65 @@ def test_azure_no_results_skips_categories(mock_http):
     assert providers.AzureStandardProvider().search("unmatched") == []
 
 
-def test_azure_category_failure_preserves_match(mock_http):
+def test_azure_category_pagination_cache_and_expiry(mock_http, monkeypatch):
+    requested_pages = []
+    now = 100.0
+    monkeypatch.setattr(providers, "monotonic", lambda: now)
+
+    category_ids = {"apples": 23035, "oats": 26272, "other": 99999}
+
+    def handler(request):
+        if request.url.path == "/products":
+            term = request.url.params["search"]
+            return httpx.Response(200, json=[{
+                "name": term, "packaging": [{"code": term, "stock": 5, "primary-category": category_ids[term]}],
+            }])
+        assert request.url.path == "/categories"
+        assert request.url.params["limit"] == "250"
+        start = int(request.url.params["start"])
+        requested_pages.append(start)
+        if start == 1500:
+            return httpx.Response(200, json=[{"id": 26272, "name": "Oat Groats"}])
+        page = [{"id": start + i, "name": "Other category"} for i in range(250)]
+        if start == 1250:
+            page[0] = {"id": 23035, "name": "Fuji Apples" if now == 100.0 else "Fresh Fuji Apples"}
+        return httpx.Response(200, json=page)
+
+    mock_http(handler)
+    provider = providers.AzureStandardProvider()
+    apple_pages = list(range(0, 1500, 250))
+    assert provider.search("apples")[0].category == "Fuji Apples"
+    assert requested_pages == apple_pages
+    assert provider.search("apples")[0].category == "Fuji Apples"
+    assert requested_pages == apple_pages
+    assert provider.search("oats")[0].category == "Oat Groats"
+    assert provider.search("other")[0].category == "Uncategorized"
+    assert provider.search("other")[0].category == "Uncategorized"
+    assert requested_pages == apple_pages + [1500]
+    now += 3600
+    assert provider.search("apples")[0].category == "Fresh Fuji Apples"
+    assert requested_pages == apple_pages + [1500] + apple_pages
+
+
+def test_azure_category_failure_preserves_match_and_retries(mock_http):
+    requested_pages = []
+
     def handler(request):
         if request.url.path == "/categories":
-            return httpx.Response(500)
+            requested_pages.append(request.url.params["start"])
+            if len(requested_pages) == 1:
+                return httpx.Response(500)
+            return httpx.Response(200, json=[{"id": 24554, "name": "Rolled Oats"}])
         return httpx.Response(200, json=[{
             "name": "Oats", "packaging": [{"code": "CE655", "stock": 5, "primary-category": 24554}],
         }])
 
     mock_http(handler)
-    [match] = providers.AzureStandardProvider().search("oats")
+    provider = providers.AzureStandardProvider()
+    [match] = provider.search("oats")
     assert match.category == "Uncategorized"
+    assert provider.search("oats")[0].category == "Rolled Oats"
+    assert requested_pages == ["0", "0"]
 
 
 def test_kroger_uses_store_fulfillment_and_cached_token(mock_http, kroger, monkeypatch):
