@@ -306,7 +306,34 @@ describe('cart decisions', () => {
     render(<App />);
     await screen.findByRole('article', { name: 'Rice' });
     expect(screen.getByRole('button', { name: 'Decisions 1' })).toBeInTheDocument();
-    expect(localStorage.getItem('pantrydb.cart-decisions.9')).toBe('{}');
+    await waitFor(() => expect(localStorage.getItem('pantrydb.cart-decisions.9')).toBe('{}'));
+  });
+
+  it.each([
+    { name: 'Beans', edits: {}, expected: { price: null, size: null, unit_price: null } },
+    { name: 'Beans', edits: { Price: '4.50' }, expected: { price: '4.50', size: null, unit_price: null } },
+    { name: 'Beans', edits: { 'Package size': '8 oz' }, expected: { price: null, size: '8 oz', unit_price: null } },
+    { name: ' RICE ', edits: {}, expected: { price: '3.00', size: '16 oz', unit_price: '0.1875' } },
+  ])('saves the right quote when editing the name to "$name" with edits $edits', async ({ name, edits, expected }) => {
+    const api = fakeApi({ grocery: [item(1, 'Rice', {
+      product_id: 7, price: '3.00', size: '16 oz', unit_price: '0.1875',
+    })] });
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Cart Decisions' });
+    selectPage('Grocery');
+    fireEvent.click(row('Rice').getByRole('button', { name: 'Edit' }));
+    field('Item name', name, row('Rice'));
+    for (const [label, value] of Object.entries(edits)) field(label, value, row('Rice'));
+    click('Save changes');
+    await screen.findByRole('article', { name: name.trim() });
+    expect(api.request('/grocery/1', 'PATCH')?.body).toMatchObject(expected);
+    if (name === 'Beans' && !Object.keys(edits).length) {
+      selectPage(/^Decisions/);
+      click('Enter price / size manually');
+      expect(screen.getByLabelText('Manual price')).toHaveValue(null);
+      expect(screen.getByLabelText('Package size')).toHaveValue('');
+      expect(screen.getByLabelText('Manual unit price')).toHaveValue(null);
+    }
   });
 
   it('resets price and size drafts and the selected store match on rename', async () => {
