@@ -1,0 +1,107 @@
+import { useState, type ReactNode } from 'react';
+import type { SetupProvider } from './api';
+
+function OriginCopy() {
+  const origin = window.location.origin;
+  const [feedback, setFeedback] = useState('');
+
+  async function copy() {
+    setFeedback('');
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(origin);
+      } else {
+        const field = document.createElement('textarea');
+        const focused = document.activeElement;
+        field.value = origin;
+        field.readOnly = true;
+        field.className = 'visually-hidden';
+        document.body.append(field);
+        try {
+          field.select();
+          if (!document.execCommand('copy')) throw new Error();
+        } finally {
+          field.remove();
+          if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
+        }
+      }
+      setFeedback('Origin copied.');
+    } catch {
+      setFeedback('Could not copy automatically. Select and copy the origin above.');
+    }
+  }
+
+  return <>
+    <div className="setup-origin"><code>{origin}</code>
+      <button className="secondary" type="button" onClick={() => void copy()}>Copy origin</button>
+    </div>
+    <p className="setup-copy-status muted" role="status">{feedback}</p>
+  </>;
+}
+
+export function GoogleSetupSteps() {
+  return <ol className="setup-steps">
+    <li><a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer">Open Google Cloud Console Credentials</a> and select or create
+      a project. In Google Auth Platform, configure the OAuth consent screen with an <strong>External</strong> audience,
+      leave publishing status in <strong>Testing</strong> mode, and add your Gmail address under <strong>Test users</strong>.</li>
+    <li>Create an <strong>OAuth client ID</strong> of type <strong>Web application</strong>. Add this site’s origin under <strong>Authorized JavaScript origins</strong>.
+      You do not need a redirect URI or client secret for PantryDB.
+      <OriginCopy />
+    </li>
+    <li>On the PantryDB host, run <code>./setup.sh</code> from the PantryDB directory. Paste the client ID at the
+      {' '}<strong>Google OAuth client ID</strong> prompt to set <code>GOOGLE_CLIENT_ID</code>. To restrict PantryDB sign-in to your household,
+      set <code>ALLOWED_EMAILS</code>; Google’s Testing mode is not a PantryDB allowlist. Let the wizard start Compose for a local install.
+      On the VM, enter your Tailscale HTTPS origin when prompted, decline the wizard’s Compose launch, and run <code>./deploy/deploy.sh</code>.</li>
+    <li>To apply settings manually instead, set <code>GOOGLE_CLIENT_ID</code> to the client ID and <code>DEV_AUTH_ENABLED=false</code> in
+      {' '}<code>/opt/pantrydb/.env</code> for the VM deployment (or the local PantryDB directory’s <code>.env</code>).
+      From that directory, run <code>./deploy/deploy.sh</code> on the VM or <code>docker compose up -d</code> for local Compose.</li>
+  </ol>;
+}
+
+const providerSteps: Record<SetupProvider, ReactNode> = {
+  keep: <>
+    <li>Run <code>./setup.sh</code> on the PantryDB host and answer Yes to <strong>Configure Google Keep?</strong>
+      {' '}Google Sign-In does not authorize Keep.</li>
+    <li>Accept the Google Keep token helper prompt and follow its instructions, or enter an existing Keep email and master token.
+      The wizard saves <code>KEEP_EMAIL</code> and <code>KEEP_MASTER_TOKEN</code> in <code>.env</code>.</li>
+    <li><ApplyProviderSettings /> Test the connection, then set your Keep list titles below.</li>
+  </>,
+  azure_standard: <>
+    <li>Run <code>./setup.sh</code> and enable Azure Standard, or set <code>AZURE_STANDARD_ENABLED=true</code> in <code>.env</code>.
+      The public catalog requires no credentials.</li>
+    <li><ApplyProviderSettings /> Test the connection. To use Azure Standard for grocery lookup by default, select it under Default grocery store below.</li>
+  </>,
+  kroger: <>
+    <li>Register an application in the <a href="https://developer.kroger.com/" target="_blank" rel="noopener noreferrer">Kroger Developer Portal</a>.
+      Get the app’s client ID and client secret and find the Kroger location ID for your store.</li>
+    <li>Run <code>./setup.sh</code> and choose <strong>Configure Kroger?</strong> to enter those values, or set
+      {' '}<code>KROGER_CLIENT_ID</code>, <code>KROGER_CLIENT_SECRET</code>, and <code>KROGER_LOCATION_ID</code> in <code>.env</code>.
+      {' '}<code>KROGER_FULFILLMENT</code> is optional.</li>
+    <li><ApplyProviderSettings /> Test the connection.</li>
+  </>,
+  themealdb: <>
+    <li>Run <code>./setup.sh</code> and enable TheMealDB, or set <code>THEMEALDB_ENABLED=true</code> in <code>.env</code>.</li>
+    <li>PantryDB uses TheMealDB’s development and educational test key <code>1</code> by default.
+      If you already have an appropriate key, set <code>THEMEALDB_API_KEY</code> in <code>.env</code>; otherwise leave the integration off if your use requires a different key.</li>
+    <li><ApplyProviderSettings /> Test the connection.</li>
+  </>,
+  ollama: <>
+    <li>Run <code>./setup.sh</code> and enable local Ollama, or set <code>LLM_PROVIDER=ollama</code> in <code>.env</code>.
+      No API key is needed. <code>OLLAMA_MODEL</code> defaults to <code>llama3.2</code>.</li>
+    <li>For a local install, let the wizard start Compose. To apply manually or on the VM, set <code>COMPOSE_PROFILES=llm</code> in
+      {' '}<code>.env</code>, then run <code>docker compose up -d</code> locally or <code>./deploy/deploy.sh</code> on the VM.</li>
+    <li>Wait for the model download to finish, then test the connection.</li>
+  </>,
+};
+
+function ApplyProviderSettings() {
+  return <>Let the wizard start Compose for a local install, or run <code>docker compose up -d</code> locally to apply manual edits.
+    On the VM, use <code>./deploy/deploy.sh</code> instead of launching Compose from the wizard.</>;
+}
+
+export function SetupGuide({ provider }: { provider: SetupProvider | 'google' }) {
+  return <details className="setup-guide">
+    <summary>Setup guide</summary>
+    {provider === 'google' ? <GoogleSetupSteps /> : <ol className="setup-steps">{providerSteps[provider]}</ol>}
+  </details>;
+}

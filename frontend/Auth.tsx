@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError, errorMessage, type RuntimeConfig, type User } from './api';
+import { GoogleSetupSteps } from './SetupGuides';
 
 type GoogleIdentity = {
   initialize(config: { client_id: string; callback: (response: { credential: string }) => void }): void;
@@ -71,13 +72,23 @@ export function SignIn({ onLogin }: { onLogin: (user: User) => void }) {
   const [config, setConfig] = useState<RuntimeConfig>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [configAttempt, setConfigAttempt] = useState(0);
+  const [checking, setChecking] = useState(false);
   useEffect(() => {
     let active = true;
     api<RuntimeConfig>('/config').then((value) => {
       if (active) setConfig(value);
-    }).catch(() => { if (active) setError('Could not load sign-in settings. Check that the PantryDB server is running, then reload the page.'); });
+    }).catch(() => {
+      if (active) setError('Could not load sign-in settings. Check that the PantryDB server is running, then try again.');
+    }).finally(() => { if (active) setChecking(false); });
     return () => { active = false; };
-  }, []);
+  }, [configAttempt]);
+
+  function recheck() {
+    setError('');
+    setChecking(true);
+    setConfigAttempt((value) => value + 1);
+  }
 
   async function signIn(path: string, body?: { credential: string }) {
     if (busy) return;
@@ -95,9 +106,19 @@ export function SignIn({ onLogin }: { onLogin: (user: User) => void }) {
       <p>Keep tabs on what’s in the pantry, decide what goes in the cart, and make a plan for dinner.</p>
       {config?.google_client_id && <GoogleButton clientId={config.google_client_id} onCredential={(credential) => void signIn('/auth/google', { credential })} />}
       {config?.dev_auth_enabled && <button disabled={busy} onClick={() => void signIn('/auth/dev-login')}>Local Demo Login</button>}
-      {config && !config.dev_auth_enabled && !config.google_client_id && <p>No sign-in method is configured.</p>}
+      {config && !config.dev_auth_enabled && !config.google_client_id && <section className="stack signin-setup" aria-labelledby="signin-setup-heading">
+        <h2 id="signin-setup-heading">Set up Google Sign-In</h2>
+        <GoogleSetupSteps />
+        <div className="actions">
+          <button type="button" disabled={checking} onClick={recheck}>
+            {checking ? 'Checking configuration…' : 'Recheck configuration'}
+          </button>
+        </div>
+        {configAttempt > 0 && !checking && !error && <p className="muted" role="status">Google Sign-In is still not configured.</p>}
+      </section>}
       {!config && !error && <p role="status">Loading sign-in options…</p>}
       {error && <p className="notice error" role="alert">{error}</p>}
+      {!config && error && <button type="button" onClick={recheck}>Recheck configuration</button>}
     </div>
   </main>;
 }

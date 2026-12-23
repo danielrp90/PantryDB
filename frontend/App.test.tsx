@@ -173,10 +173,75 @@ describe('sign-in gate', () => {
     expect(screen.queryByRole('button', { name: 'Local Demo Login' })).not.toBeInTheDocument();
   });
 
-  it('shows no sign-in methods when runtime config leaves both disabled', async () => {
+  it('shows the Google Sign-In setup walkthrough when both sign-in methods are disabled', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
     fakeApi({ signedIn: false, routes: { 'GET /config': success({ ...runtimeConfig, dev_auth_enabled: false }) } });
     render(<App />);
-    expect(await screen.findByText('No sign-in method is configured.')).toBeInTheDocument();
+    const guide = within(await screen.findByRole('region', { name: 'Set up Google Sign-In' }));
+    expect(guide.getByText(window.location.origin)).toBeInTheDocument();
+    const credentials = guide.getByRole('link', { name: /Google Cloud Console Credentials/ });
+    expect(credentials).toHaveAttribute('href', 'https://console.cloud.google.com/apis/credentials');
+    expect(credentials).toHaveAttribute('target', '_blank');
+    expect(credentials).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(guide.getByText('Testing')).toBeInTheDocument();
+    expect(guide.getByText(/add your Gmail address/)).toBeInTheDocument();
+    expect(guide.getByText('Test users')).toBeInTheDocument();
+    expect(guide.getByText('./setup.sh')).toBeInTheDocument();
+    expect(guide.getAllByText('GOOGLE_CLIENT_ID')).toHaveLength(2);
+    expect(guide.getByText('/opt/pantrydb/.env')).toBeInTheDocument();
+    expect(guide.getByText('docker compose up -d')).toBeInTheDocument();
+    fireEvent.click(guide.getByRole('button', { name: 'Copy origin' }));
+    expect(await guide.findByText('Origin copied.')).toBeInTheDocument();
+    expect(writeText).toHaveBeenCalledWith(window.location.origin);
+  });
+
+  it('keeps the detected origin available if copying fails', async () => {
+    vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn().mockRejectedValue(new Error()) } });
+    fakeApi({ signedIn: false, routes: { 'GET /config': success({ ...runtimeConfig, dev_auth_enabled: false }) } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Copy origin' }));
+    expect(await screen.findByText(/Select and copy the origin/)).toBeInTheDocument();
+    expect(screen.getByText(window.location.origin)).toBeInTheDocument();
+  });
+
+  it.each([
+    { config: runtimeConfig, button: 'Local Demo Login' },
+    { config: { ...runtimeConfig, google_client_id: 'example-client', dev_auth_enabled: false }, button: 'Sign in with Google' },
+  ])('re-fetches configuration and shows $button when enabled', async ({ config, button }) => {
+    window.google = { accounts: { id: {
+      initialize: vi.fn(),
+      renderButton(element) {
+        const signIn = document.createElement('button');
+        signIn.textContent = 'Sign in with Google';
+        element.append(signIn);
+      },
+    } } };
+    const getConfig = vi.fn<Handler>()
+      .mockReturnValueOnce([200, { ...runtimeConfig, dev_auth_enabled: false }])
+      .mockReturnValue([200, config]);
+    fakeApi({ signedIn: false, routes: { 'GET /config': getConfig } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Recheck configuration' }));
+    expect(await screen.findByRole('button', { name: button })).toBeInTheDocument();
+    expect(getConfig).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('region', { name: 'Set up Google Sign-In' })).not.toBeInTheDocument();
+  });
+
+  it('keeps the walkthrough available if rechecking fails or sign-in is still not configured', async () => {
+    const disabled = { ...runtimeConfig, dev_auth_enabled: false };
+    const getConfig = vi.fn<Handler>()
+      .mockReturnValueOnce([200, disabled])
+      .mockImplementationOnce(unavailable)
+      .mockReturnValue([200, disabled]);
+    fakeApi({ signedIn: false, routes: { 'GET /config': getConfig } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Recheck configuration' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load sign-in settings.');
+    expect(screen.getByRole('region', { name: 'Set up Google Sign-In' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Recheck configuration' }));
+    expect(await screen.findByText('Google Sign-In is still not configured.')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('explains when runtime sign-in settings cannot be loaded', async () => {
@@ -893,6 +958,32 @@ describe('settings', () => {
     return { api, checklist: within(screen.getByRole('region', { name: 'Setup Checklist' })) };
   }
 
+  it('provides a collapsible setup guide alongside Test connection for each provider', async () => {
+    const { checklist } = await openChecklist({});
+    await checklist.findByText('Local demo only');
+    const providers = [
+      ['Google Sign-In', 'GOOGLE_CLIENT_ID'],
+      ['Google Keep', 'KEEP_MASTER_TOKEN'],
+      ['Azure Standard', 'AZURE_STANDARD_ENABLED=true'],
+      ['Kroger', 'KROGER_LOCATION_ID'],
+      ['TheMealDB', 'THEMEALDB_API_KEY'],
+      ['Ollama', 'LLM_PROVIDER=ollama'],
+    ];
+    expect(checklist.getAllByText('Setup guide')).toHaveLength(providers.length);
+    for (const [provider, setting] of providers) {
+      const entry = row(provider);
+      const summary = entry.getByText('Setup guide');
+      const details = summary.closest('details');
+      expect(entry.getByRole('button', { name: 'Test connection' })).toBeEnabled();
+      expect(details).not.toHaveAttribute('open');
+      fireEvent.click(summary);
+      expect(details).toHaveAttribute('open');
+      expect(within(details!).getByRole('list', { hidden: true })).toHaveTextContent(setting);
+      fireEvent.click(summary);
+      expect(details).not.toHaveAttribute('open');
+    }
+  });
+
   it('shows all six integration statuses and refreshes the Google Sign-In configuration', async () => {
     const status = vi.fn<Handler>().mockReturnValueOnce([200, setupStatus]).mockReturnValue([200, {
       ...setupStatus, auth: {
@@ -946,7 +1037,7 @@ describe('settings', () => {
     const themealdb = row('TheMealDB');
     fireEvent.click(themealdb.getByRole('button', { name: 'Test connection' }));
     expect(await themealdb.findByText('Needs attention')).toBeInTheDocument();
-    expect(themealdb.getByText(/THEMEALDB_ENABLED/)).toBeInTheDocument();
+    expect(themealdb.getByText(/Check that THEMEALDB_ENABLED/)).toBeInTheDocument();
     expect(themealdb.queryByText('adapter timed out')).not.toBeInTheDocument();
   });
 
