@@ -91,12 +91,14 @@ Check = {provider: SetupProviderName, configured: bool,
 configured; optional integrations do not block readiness.
 
 The setup wizard runs `python3 scripts/keep_token_helper.py` from the repo
-root without arguments when the helper is present and selected. The helper
+root without arguments when stdin is a terminal and the helper is present
+and selected. The helper
 inherits stdin, should send prompts to stderr, and should write only one JSON
 object (`{"email": "...", "master_token": "..."}`) to stdout on success.
 `KEEP_EMAIL=...` and `KEEP_MASTER_TOKEN=...` lines also work. The wizard
 captures stdout without printing the token and falls back to manual entry if
-the helper fails.
+the helper fails or stdin is piped. Manual entry requires a master token,
+not a temporary `oauth2_4/...` OAuth token.
 
 ### Enable suggestions
 

@@ -305,16 +305,28 @@ def test_setup_can_return_from_tailscale_to_local_demo(wizard, old_origins, expe
     "KEEP_EMAIL=private@example.test\nKEEP_MASTER_TOKEN=private-token",
     "{}",
 ])
-def test_setup_tailscale_ollama_and_keep_helper(wizard, helper_output):
+def test_setup_keep_helper(wizard_module, wizard, helper_output, monkeypatch, capsys):
     (wizard / "scripts" / "keep_token_helper.py").write_text(f"print({helper_output!r})\n")
-    answers = ["public-id", "One@example.test, two@example.test", "https://pantry.example.ts.net",
-               "", "", "y", "", "", "y", ""]
+    monkeypatch.setattr(wizard_module.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _: "")
     if helper_output == "{}":
-        answers.extend(["private@example.test", "private-token"])
-    result = run_wizard(wizard, [*answers, ""])
+        answers = iter(["private@example.test", "private-token"])
+        monkeypatch.setattr(wizard_module, "ask", lambda *args, **kwargs: next(answers))
+    assert wizard_module.keep_credentials(wizard, {}) == ("private@example.test", "private-token")
+    output = capsys.readouterr()
+    assert "private-token" not in output.out + output.err
+
+
+def test_setup_tailscale_ollama_and_piped_keep(wizard):
+    (wizard / "scripts" / "keep_token_helper.py").write_text("print('Unexpected helper invocation')\n")
+    answers = ["public-id", "One@example.test, two@example.test", "https://pantry.example.ts.net",
+               "", "", "y", "", "", "y", "private@example.test", "private-token", ""]
+    result = run_wizard(wizard, answers)
     assert result.returncode == 0, result.stderr
     assert "docker compose --profile llm up -d --build" in result.stdout
     assert "private-token" not in result.stdout + result.stderr
+    assert "Skipping the Google Keep token helper because stdin is not a terminal" in result.stdout
+    assert "Run the Google Keep token helper?" not in result.stdout
     values = env_lines(wizard)
     assert values["GOOGLE_CLIENT_ID"] == "public-id"
     assert values["ALLOWED_EMAILS"] == "One@example.test,two@example.test"
@@ -325,3 +337,13 @@ def test_setup_tailscale_ollama_and_keep_helper(wizard, helper_output):
     assert values["OLLAMA_MODEL"] == "llama3.2"
     assert values["KEEP_EMAIL"] == "private@example.test"
     assert values["KEEP_MASTER_TOKEN"] == "private-token"
+
+
+def test_setup_rejects_temporary_keep_token(wizard):
+    answers = [*([""] * 8), "y", "private@example.test", "oauth2_4/temporary-test-token"]
+    result = run_wizard(wizard, answers)
+    assert result.returncode == 1
+    assert "oauth2_4/... is a temporary OAuth token" in result.stderr
+    assert "Run scripts/keep_token_helper.py interactively" in result.stderr
+    assert "temporary-test-token" not in result.stdout + result.stderr
+    assert not (wizard / ".env").exists()

@@ -146,7 +146,11 @@ def tailscale_origin(value):
 def keep_credentials(root, old):
     helper = root / "scripts" / "keep_token_helper.py"
     email, token = old.get("KEEP_EMAIL", ""), old.get("KEEP_MASTER_TOKEN", "")
-    if helper.is_file() and confirm("Run the Google Keep token helper?", not (email and token)):
+    helper_available = helper.is_file()
+    interactive = sys.stdin.isatty()
+    if helper_available and not interactive:
+        print("Skipping the Google Keep token helper because stdin is not a terminal. Enter credentials manually.")
+    if helper_available and interactive and confirm("Run the Google Keep token helper?", not (email and token)):
         try:
             result = subprocess.run([sys.executable, str(helper)], cwd=root, check=True,
                                     stdout=subprocess.PIPE, text=True)
@@ -164,6 +168,9 @@ def keep_credentials(root, old):
         print("The Keep helper did not return credentials. Enter them manually.")
     email = ask("Google Keep email", email)
     token = ask("Google Keep master token", token, secret=True)
+    if token.startswith("oauth2_4/"):
+        raise ValueError("oauth2_4/... is a temporary OAuth token. Run scripts/keep_token_helper.py "
+                         "interactively to exchange it for a master token.")
     if not (email and token):
         raise ValueError("Google Keep requires both an email and a master token.")
     return email, token
