@@ -1,9 +1,10 @@
+import json
 import os
 import subprocess
 import sys
 from time import monotonic
 
-from httpx import Client, HTTPError, InvalidURL, TimeoutException
+from httpx import Client, HTTPError, InvalidURL, Request, Timeout, TimeoutException
 
 from .grocery_providers import KrogerProvider, _kroger_config
 from .integrations import IntegrationUnavailable
@@ -12,23 +13,49 @@ from .setup import DefaultProviderHealthChecker, ProviderCheckResult, ProviderHe
 from .themealdb import TheMealDBProvider
 
 PROBE_TIMEOUT = 5.0
+_KEEP_WORKER_ENV = ("PATH", "PYTHONPATH", "HOME", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE")
 
 _KEEP_PROBE = """
-import os
+import json
+import sys
 
 try:
     import gkeepapi
 except ImportError:
     raise SystemExit(2)
 
-gkeepapi.Keep().authenticate(
-    os.environ["KEEP_EMAIL"].strip(), os.environ["KEEP_MASTER_TOKEN"].strip(), sync=False,
-)
+credentials = json.load(sys.stdin)
+gkeepapi.Keep().authenticate(credentials["email"], credentials["master_token"], sync=False)
 """
 
 
 class ProbeError(Exception):
     pass
+
+
+def _remaining(deadline: float) -> float:
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise TimeoutException("Provider deadline expired.")
+    return remaining
+
+
+def _probe_http(provider: SetupProviderName, deadline: float) -> None:
+    def set_request_timeout(request: Request) -> None:
+        request.extensions["timeout"] = Timeout(_remaining(deadline)).as_dict()
+
+    base_url = "https://api.kroger.com" if provider == "kroger" else ""
+    with Client(base_url=base_url, timeout=PROBE_TIMEOUT, follow_redirects=False,
+                event_hooks={"request": [set_request_timeout]}) as client:
+        match provider:
+            case "azure_standard":
+                _probe_azure(client)
+            case "kroger":
+                _probe_kroger(client)
+            case "themealdb":
+                TheMealDBProvider(client=client, timeout=PROBE_TIMEOUT).search("chicken")
+            case "ollama":
+                _probe_ollama(client)
 
 
 def _probe_azure(client: Client) -> None:
@@ -79,9 +106,14 @@ def _probe_ollama(client: Client) -> None:
 
 def _probe_keep() -> None:
     # gkeepapi's OAuth request has no timeout option. Bound it without downloading any notes.
+    credentials = {
+        "email": os.environ["KEEP_EMAIL"].strip(),
+        "master_token": os.environ["KEEP_MASTER_TOKEN"].strip(),
+    }
     result = subprocess.run(
         [sys.executable, "-c", _KEEP_PROBE], timeout=PROBE_TIMEOUT,
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        input=json.dumps(credentials).encode(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        env={key: os.environ[key] for key in _KEEP_WORKER_ENV if key in os.environ},
     )
     if result.returncode == 2:
         raise ProbeError("Google Keep authentication requires gkeepapi, which is not installed.")
@@ -96,34 +128,29 @@ class LiveProviderHealthChecker(DefaultProviderHealthChecker):
             return result
 
         start = monotonic()
+        deadline = start + PROBE_TIMEOUT
         status = "error"
         try:
             if provider == "keep":
                 _probe_keep()
             else:
-                base_url = "https://api.kroger.com" if provider == "kroger" else ""
-                with Client(base_url=base_url, timeout=PROBE_TIMEOUT, follow_redirects=False) as client:
-                    match provider:
-                        case "azure_standard":
-                            _probe_azure(client)
-                        case "kroger":
-                            _probe_kroger(client)
-                        case "themealdb":
-                            TheMealDBProvider(client=client, timeout=PROBE_TIMEOUT).search("chicken")
-                        case "ollama":
-                            _probe_ollama(client)
+                _probe_http(provider, deadline)
         except (TimeoutException, subprocess.TimeoutExpired):
             message = "Provider check timed out."
         except ProbeError as exc:
             message = str(exc)
-        except (HTTPError, IntegrationUnavailable, InvalidURL, OSError, ValueError):
+        except (HTTPError, IntegrationUnavailable, InvalidURL, OSError, RecursionError, ValueError):
             message = "Provider check failed. Verify the configuration and try again."
         else:
             status = "ok"
             message = "Provider check succeeded."
+        end = monotonic()
+        if provider != "keep" and end > deadline:
+            status = "error"
+            message = "Provider check timed out."
         return ProviderCheckResult(
             provider=provider, configured=True, status=status, message=message,
-            latency_ms=int((monotonic() - start) * 1000),
+            latency_ms=int((end - start) * 1000),
         )
 
 

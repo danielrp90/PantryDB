@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -80,6 +81,21 @@ def test_helper_sanitizes_exchange_exception(monkeypatch, capsys, exchange):
     assert captured.out == ""
     assert "rejected the token exchange" in captured.err
     assert all(secret not in captured.err for secret in (EMAIL, OAUTH, MASTER, "Traceback"))
+
+
+def test_helper_times_out_hung_exchange(monkeypatch, capsys, exchange):
+    release = Event()
+    exchange.side_effect = lambda *_: release.wait()
+    monkeypatch.setattr(helper, "EXCHANGE_TIMEOUT", 0.05)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(f"{EMAIL}\n{OAUTH}\n"))
+    try:
+        assert helper.main() == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "token exchange timed out" in captured.err
+        assert all(secret not in captured.err for secret in (EMAIL, OAUTH, MASTER, "Traceback"))
+    finally:
+        release.set()
 
 
 def test_helper_reports_missing_dependency(monkeypatch, capsys):

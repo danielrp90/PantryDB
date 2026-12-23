@@ -1,5 +1,8 @@
 import base64
+import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 import httpx
@@ -76,7 +79,7 @@ def test_status_is_local_and_unconfigured_test_does_not_probe(monkeypatch, provi
 ])
 def test_public_api_and_ollama_probes(monkeypatch, mock_http, provider, host, path, params, payload):
     configure(monkeypatch, provider)
-    clock = iter((1, 1.125))
+    clock = iter((1, 1, 1.125))
     monkeypatch.setattr(health, "monotonic", lambda: next(clock))
 
     def handle(request):
@@ -128,8 +131,39 @@ def test_kroger_authenticates_then_probes_catalog(monkeypatch, mock_http, token_
     assert "private" not in result.model_dump_json()
 
 
+@pytest.mark.parametrize(("token_seconds", "catalog_seconds", "expected_requests", "status"), [
+    (2, 2, 2, "ok"),
+    (2, 4, 2, "error"),
+    (5, 0, 1, "error"),
+])
+def test_kroger_requests_share_total_deadline(
+    monkeypatch, mock_http, token_seconds, catalog_seconds, expected_requests, status,
+):
+    configure(monkeypatch, "kroger")
+    now = 0
+    timeouts = []
+    monkeypatch.setattr(health, "monotonic", lambda: now)
+
+    def handle(request):
+        nonlocal now
+        timeouts.append(request.extensions["timeout"]["read"])
+        if request.method == "POST":
+            now += token_seconds
+            return httpx.Response(200, json={"access_token": "private-bearer"})
+        now += catalog_seconds
+        return httpx.Response(200, json={"data": []})
+
+    mock_http(handle)
+    result = health.LiveProviderHealthChecker().test("kroger")
+    assert timeouts == [5, 5 - token_seconds][:expected_requests]
+    assert result.status == status
+    assert result.latency_ms == now * 1000
+    if status == "error":
+        assert result.message == "Provider check timed out."
+
+
 @pytest.mark.parametrize("provider", HTTP_PROVIDERS)
-@pytest.mark.parametrize("failure", ["timeout", "http", "payload"])
+@pytest.mark.parametrize("failure", ["timeout", "http", "payload", "deep_json"])
 def test_http_probe_errors_are_sanitized(monkeypatch, mock_http, provider, failure):
     configure(monkeypatch, provider)
 
@@ -140,6 +174,9 @@ def test_http_probe_errors_are_sanitized(monkeypatch, mock_http, provider, failu
             raise httpx.ReadTimeout("private timeout details", request=request)
         if failure == "http":
             return httpx.Response(503, text="private error details")
+        if failure == "deep_json":
+            depth = sys.getrecursionlimit() + 1
+            return httpx.Response(200, text="[" * depth + '"private"' + "]" * depth)
         return httpx.Response(200, json={"private": "unexpected response"})
 
     mock_http(handle)
@@ -191,11 +228,17 @@ def test_ollama_uses_configured_url_and_matches_model_tags(monkeypatch, mock_htt
 ])
 def test_keep_probe_bounds_request_and_discards_diagnostics(monkeypatch, code, expected):
     configure(monkeypatch, "keep")
+    monkeypatch.setenv("JWT_SECRET", "private-backend-secret")
+    monkeypatch.setenv("SSL_CERT_FILE", "/example/ca.pem")
+    allowed = ("PATH", "PYTHONPATH", "HOME", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE")
 
     def run(args, **kwargs):
         assert args == [health.sys.executable, "-c", health._KEEP_PROBE]
         assert "private" not in str(args)
-        assert kwargs == {"timeout": 5, "stdin": subprocess.DEVNULL,
+        assert json.loads(kwargs.pop("input")) == {
+            "email": "private@example.test", "master_token": "private-master-token",
+        }
+        assert kwargs == {"timeout": 5, "env": {key: os.environ[key] for key in allowed if key in os.environ},
                           "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
         if code is None:
             raise subprocess.TimeoutExpired(args, 5, stderr="private diagnostics")
@@ -221,5 +264,8 @@ def test_keep_worker_authenticates_without_syncing(monkeypatch, tmp_path):
     )
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
     # Run the actual worker with a stand-in for the dependency, not the network.
-    worker = subprocess.Popen([health.sys.executable, "-c", health._KEEP_PROBE], cwd=tmp_path)
-    assert worker.wait(timeout=5) == 0
+    with subprocess.Popen(
+        [health.sys.executable, "-c", health._KEEP_PROBE], cwd=tmp_path, stdin=subprocess.PIPE,
+    ) as worker:
+        worker.communicate(b'{"email": "private@example.test", "master_token": "private-master-token"}', timeout=5)
+        assert worker.returncode == 0
