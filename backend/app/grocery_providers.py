@@ -1,5 +1,6 @@
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from threading import Lock
 from time import monotonic
@@ -12,7 +13,7 @@ from .integrations import (
 )
 
 LIMIT = 20
-_AZURE_CATEGORY_PAGE_SIZE = 250
+_AZURE_CATEGORY_WORKERS = 8
 _AZURE_CATEGORY_TTL = 3600
 
 
@@ -104,13 +105,24 @@ def _match(provider, product_id, description, **fields):
         return None
 
 
+def _azure_category_name(client: httpx.Client, category_id: int) -> str | None:
+    response = client.get(f"/category/{category_id}")
+    if response.status_code == 404:
+        return None
+    response.raise_for_status()
+    category = _mapping(response.json())
+    name = category.get("name")
+    if category.get("id") != category_id or not isinstance(name, str) or not 0 < len(name.strip()) <= 120:
+        raise ValueError("Invalid Azure Standard category")
+    return name.strip()
+
+
 class AzureStandardProvider:
     name = "azure_standard"
 
     def __init__(self):
         self._category_lock = Lock()
-        self._categories: dict[int, str] = {}
-        self._category_start: int | None = 0
+        self._categories: dict[int, str | None] = {}
         self._category_expires_at = 0.0
 
     def _category_names(self, client: httpx.Client, needed: set[int]) -> dict[int, str]:
@@ -120,27 +132,18 @@ class AzureStandardProvider:
             now = monotonic()
             if now >= self._category_expires_at:
                 self._categories.clear()
-                self._category_start = 0
                 self._category_expires_at = now + _AZURE_CATEGORY_TTL
 
-            page_size = _AZURE_CATEGORY_PAGE_SIZE
-            while self._category_start is not None and not needed <= self._categories.keys():
-                try:
-                    response = client.get("/categories", params={"limit": page_size, "start": self._category_start})
-                    response.raise_for_status()
-                    page = response.json()
-                except (httpx.HTTPError, ValueError):
-                    break
-                if not isinstance(page, list):
-                    break
-                self._categories.update({
-                    category["id"]: category["name"] for category in _records(page)
-                    if isinstance(category.get("id"), int)
-                    and isinstance(category.get("name"), str)
-                    and 0 < len(category["name"]) <= 120
-                })
-                self._category_start = self._category_start + page_size if len(page) == page_size else None
-            return {category: self._categories[category] for category in needed & self._categories.keys()}
+            missing = needed - self._categories.keys()
+            if missing:
+                with ThreadPoolExecutor(max_workers=_AZURE_CATEGORY_WORKERS) as pool:
+                    pending = {category: pool.submit(_azure_category_name, client, category) for category in missing}
+                    for category, lookup in pending.items():
+                        try:
+                            self._categories[category] = lookup.result()
+                        except (httpx.HTTPError, ValueError):
+                            continue
+            return {category: name for category in needed if (name := self._categories.get(category)) is not None}
 
     def search(self, term: str, *, limit: int = LIMIT) -> list[ProductMatch]:
         term = term.strip()
