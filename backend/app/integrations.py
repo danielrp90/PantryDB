@@ -7,7 +7,6 @@ user-facing error. FastAPI's dependency hooks are also usable in tests.
 
 from datetime import datetime
 from decimal import Decimal
-import os
 from typing import Annotated, Literal, Protocol
 
 from pydantic import BaseModel, Field, HttpUrl, JsonValue, StringConstraints, model_validator
@@ -202,8 +201,4 @@ def get_recipe_provider() -> RecipeProvider:
 
 
 def get_llm_provider() -> LLMProvider:
-    if os.getenv("LLM_PROVIDER", "").strip():
-        from .llm_provider import LlmRecommender
-
-        return LlmRecommender()
     return StubLLMProvider()

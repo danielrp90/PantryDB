@@ -10,10 +10,12 @@ from time import monotonic
 
 from httpx import Client, HTTPError, InvalidURL, Request, Timeout, TimeoutException
 
-from .grocery_providers import KrogerProvider, _kroger_config
+from .app_settings import MergedConfig, SetupProviderName, get_merged_config
+from .db import DB
+from .grocery_providers import KrogerProvider
 from .integrations import IntegrationUnavailable
 from .llm_provider import LlmConfig
-from .setup import DefaultProviderHealthChecker, ProviderCheckResult, ProviderHealthChecker, SetupProviderName
+from .setup import DefaultProviderHealthChecker, ProviderCheckResult, ProviderHealthChecker
 from .themealdb import TheMealDBProvider
 
 PROBE_TIMEOUT = 5.0
@@ -44,7 +46,7 @@ def _remaining(deadline: float) -> float:
     return remaining
 
 
-def _probe_http(provider: SetupProviderName, deadline: float) -> None:
+def _probe_http(provider: SetupProviderName, deadline: float, config: MergedConfig) -> None:
     def set_request_timeout(request: Request) -> None:
         request.extensions["timeout"] = Timeout(_remaining(deadline)).as_dict()
 
@@ -60,7 +62,7 @@ def _probe_http(provider: SetupProviderName, deadline: float) -> None:
                         event_hooks={"request": [set_request_timeout]}) as active_client:
                 client = active_client
                 if not cancelled.is_set():
-                    _run_http_probe(provider, active_client)
+                    _run_http_probe(provider, active_client, config)
         except BaseException as exc:
             result.set_exception(exc)
         else:
@@ -83,12 +85,12 @@ def _probe_http(provider: SetupProviderName, deadline: float) -> None:
     result.result()
 
 
-def _run_http_probe(provider: SetupProviderName, client: Client) -> None:
+def _run_http_probe(provider: SetupProviderName, client: Client, config: MergedConfig) -> None:
     match provider:
         case "azure_standard":
             _probe_azure(client)
         case "kroger":
-            _probe_kroger(client)
+            _probe_kroger(client, config)
         case "themealdb":
             _probe_themealdb(client)
         case "ollama":
@@ -102,8 +104,8 @@ def _probe_azure(client: Client) -> None:
         raise ValueError
 
 
-def _probe_kroger(client: Client) -> None:
-    client_id, client_secret, location_id, fulfillment = _kroger_config()
+def _probe_kroger(client: Client, config: MergedConfig) -> None:
+    client_id, client_secret, location_id, fulfillment = config.kroger_config
     token = KrogerProvider()._token(client, (client_id, client_secret))
     params = {"filter.term": "rice", "filter.limit": 1, "filter.locationId": location_id}
     if fulfillment:
@@ -139,7 +141,8 @@ def _probe_themealdb(client: Client) -> None:
 
 
 def _probe_ollama(client: Client) -> None:
-    config = LlmConfig.from_env()
+    config = (LlmConfig.from_env() if os.getenv("LLM_PROVIDER", "").strip().lower() == "ollama"
+              else LlmConfig.from_env(provider_override="ollama"))
     headers = {"Authorization": f"Bearer {config.api_key}"} if config.api_key else {}
     response = client.get(f"{config.base_url}/api/tags", headers=headers)
     response.raise_for_status()
@@ -156,11 +159,11 @@ def _probe_ollama(client: Client) -> None:
         raise ProbeError("The configured Ollama model is not installed.")
 
 
-def _probe_keep() -> None:
+def _probe_keep(config: MergedConfig) -> None:
     # gkeepapi's OAuth request has no timeout option. Bound it without downloading any notes.
     credentials = {
-        "email": os.environ["KEEP_EMAIL"].strip(),
-        "master_token": os.environ["KEEP_MASTER_TOKEN"].strip(),
+        "email": config.keep_email,
+        "master_token": config.keep_master_token,
     }
     result = subprocess.run(
         [sys.executable, "-c", _KEEP_PROBE], timeout=PROBE_TIMEOUT,
@@ -184,9 +187,9 @@ class LiveProviderHealthChecker(DefaultProviderHealthChecker):
         status = "error"
         try:
             if provider == "keep":
-                _probe_keep()
+                _probe_keep(self.config)
             else:
-                _probe_http(provider, deadline)
+                _probe_http(provider, deadline, self.config)
         except (TimeoutException, subprocess.TimeoutExpired):
             message = "Provider check timed out."
         except ProbeError as exc:
@@ -206,5 +209,5 @@ class LiveProviderHealthChecker(DefaultProviderHealthChecker):
         )
 
 
-def configured_provider_health_checker() -> ProviderHealthChecker:
-    return LiveProviderHealthChecker()
+def configured_provider_health_checker(db: DB) -> ProviderHealthChecker:
+    return LiveProviderHealthChecker(get_merged_config(db, allow_unavailable=True))

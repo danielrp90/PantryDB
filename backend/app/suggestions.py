@@ -3,11 +3,13 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from .app_settings import get_merged_config
 from .auth import CurrentUser
 from .db import DB
 from .integrations import (
     IntegrationUnavailable, ItemRecommendation, LLMProvider, MealSuggestion, Name, get_llm_provider,
 )
+from .llm_provider import LlmRecommender
 from .recipes import pantry_ids
 
 router = APIRouter(
@@ -15,6 +17,11 @@ router = APIRouter(
     responses={401: {"description": "No valid session"}, 503: {"description": "Suggestion provider unavailable"}},
 )
 SuggestionProvider = Annotated[LLMProvider, Depends(get_llm_provider)]
+
+
+def configured_llm_provider(db: DB) -> LLMProvider:
+    provider = get_merged_config(db).llm_provider
+    return LlmRecommender(provider=provider) if provider else get_llm_provider()
 
 
 class Preferences(BaseModel):

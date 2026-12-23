@@ -234,7 +234,8 @@ def configure(root, rotate_secrets):
     ollama = confirm("Enable local Ollama (downloads a model)?", llm_provider.lower() == "ollama")
     if ollama:
         updates["LLM_PROVIDER"] = "ollama"
-        updates["OLLAMA_MODEL"] = ask("Ollama model", old.get("OLLAMA_MODEL") or old.get("LLM_MODEL") or "llama3.2")
+        legacy_model = old.get("LLM_MODEL") if llm_provider.lower() == "ollama" else ""
+        updates["OLLAMA_MODEL"] = ask("Ollama model", old.get("OLLAMA_MODEL") or legacy_model or "llama3.2")
     elif llm_provider.lower() == "ollama":
         updates["LLM_PROVIDER"] = ""
 

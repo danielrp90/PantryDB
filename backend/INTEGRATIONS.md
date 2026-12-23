@@ -80,7 +80,8 @@ displaying it in your terminal.
 ```text
 GET /api/config
 {google_client_id: string, dev_auth_enabled: bool, secure_cookies: bool,
- allowed_emails_configured: bool, default_grocery_provider: "azure_standard" | "kroger",
+ bootstrap_available: bool, allowed_emails_configured: bool,
+ default_grocery_provider: "azure_standard" | "kroger",
  features: {azure_standard: bool, kroger: bool, themealdb: bool, ollama: bool, keep: bool}}
 
 GET /api/setup/status
@@ -98,6 +99,28 @@ Check = {provider: SetupProviderName, configured: bool,
 
 `ready` means the database responds and Google or local demo sign-in is
 configured; optional integrations do not block readiness.
+
+When `bootstrap_available` is true, `POST /api/setup/bootstrap` takes a
+`google_client_id` and a comma-separated `allowed_emails` string. It is
+unauthenticated, so keep the instance private until the first setup is
+complete. A successful claim locks bootstrap permanently. An existing user
+or preconfigured Google client ID also blocks bootstrap, as does
+`DEV_AUTH_ENABLED=true`.
+
+Signed-in users can read credential status with `GET /api/setup/credentials`.
+To write with `PUT /api/setup/credentials`, a Google account must be
+allowlisted, or be the first registered user if the allowlist is empty.
+Demo accounts can configure integrations but cannot change sign-in settings.
+Omitted fields are unchanged;
+send an empty string or `null` to clear a credential and override its
+environment default, or `false` to disable an integration. API responses
+return only status and masked hints for secrets. Settings are shared across
+the installation and take effect without restarting. Keep
+`CONFIG_ENCRYPTION_KEY` stable and back it up separately from the database.
+When it is unset, the key is derived from `JWT_SECRET`; replacing that
+secret then makes any saved provider secrets unreadable until re-entered.
+Unreadable credentials report as unconfigured; the backend does not use the
+older environment defaults in their place.
 
 The setup wizard runs `python3 scripts/keep_token_helper.py` from the repo
 root without arguments when stdin is a terminal and the helper is present
@@ -131,10 +154,14 @@ started. If `LLM_PROVIDER` is unset or empty, the backend uses the offline stub.
 The LLM request timeout defaults to 180 seconds to accommodate CPU-only
 inference. Set `LLM_TIMEOUT` in seconds to override it, including in Compose.
 
-Outside Compose, set `LLM_PROVIDER=ollama` to enable suggestions. Ollama
+Compose defaults to `http://ollama:11434` and `llama3.2`, independently of
+`LLM_BASE_URL` and `LLM_MODEL`. Outside Compose, set `LLM_PROVIDER=ollama`
+to enable suggestions. With Ollama configured directly, its
 settings fall back from `OLLAMA_BASE_URL` to `LLM_BASE_URL` to
 `http://localhost:11434`, and from `OLLAMA_MODEL` to `LLM_MODEL` to
-`llama3.2`. You can optionally set `LLM_API_KEY`. To use
+`llama3.2`. You can optionally set `LLM_API_KEY`. Switching to Ollama via
+the database toggle from an OpenAI-compatible provider does not reuse that
+provider's URL, model, or key. To use
 `LLM_PROVIDER=openai_compatible`, use `LLM_BASE_URL`
 (including its API path, usually `/v1`) and `LLM_MODEL`. With no URL this
 mode targets Groq; hosted services receive the context you provide and can

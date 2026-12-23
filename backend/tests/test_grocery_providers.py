@@ -23,9 +23,10 @@ def mock_http(monkeypatch):
 
 @pytest.fixture
 def kroger(monkeypatch):
-    monkeypatch.setattr(
-        providers, "_kroger_config", lambda: ("client", "secret", "001", "csp")
-    )
+    monkeypatch.setenv("KROGER_CLIENT_ID", "client")
+    monkeypatch.setenv("KROGER_CLIENT_SECRET", "secret")
+    monkeypatch.setenv("KROGER_LOCATION_ID", "001")
+    monkeypatch.setenv("KROGER_FULFILLMENT", "csp")
     return providers.KrogerProvider()
 
 
@@ -344,7 +345,7 @@ def test_kroger_prefers_cheaper_spaced_slash_multipack(mock_http, kroger):
 
 
 def test_kroger_no_results_and_optional_fulfillment(mock_http, kroger, monkeypatch):
-    monkeypatch.setattr(providers, "_kroger_config", lambda: ("client", "secret", "001", None))
+    monkeypatch.delenv("KROGER_FULFILLMENT")
 
     def handler(request):
         if request.url.path.endswith("/token"):
@@ -380,7 +381,10 @@ def test_kroger_without_credentials_and_blank_searches_make_no_requests(mock_htt
         pytest.fail(f"unexpected request to {request.url.path}")
 
     mock_http(unexpected)
-    monkeypatch.setattr(providers, "_kroger_config", lambda: (None, None, None, None))
+    monkeypatch.delenv("KROGER_CLIENT_ID")
+    monkeypatch.delenv("KROGER_CLIENT_SECRET")
+    monkeypatch.delenv("KROGER_LOCATION_ID")
+    monkeypatch.delenv("KROGER_FULFILLMENT")
     azure = providers.AzureStandardProvider()
     assert azure.search("  ") == []
     assert kroger.search("  ") == []

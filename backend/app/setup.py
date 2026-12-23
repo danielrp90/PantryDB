@@ -1,16 +1,45 @@
-import os
+import re
 from typing import Annotated, Literal, Protocol, get_args
 
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, StringConstraints, field_validator
+from sqlalchemy import func, select
 
-from .auth import CurrentUser
+from .app_settings import (
+    MergedConfig, SetupProviderName, claim_bootstrap, get_merged_config, is_bootstrap_available,
+    lock_credential_writes, mask_secret, save_settings,
+)
+from .auth import CurrentUser, is_demo_user
 from .db import DB, database_available, settings
 from .integrations import ProviderName
+from .models import User
 
 router = APIRouter(tags=["Setup"])
-SetupProviderName = Literal["azure_standard", "kroger", "themealdb", "ollama", "keep"]
 PROVIDERS = get_args(SetupProviderName)
+GOOGLE_CLIENT_ID = re.compile(r"[A-Za-z0-9._-]+\.apps\.googleusercontent\.com")
+SettingText = Annotated[str, StringConstraints(strip_whitespace=True, max_length=8192)]
+
+
+class PrivateInputRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def validate(request: Request):
+            try:
+                return await handler(request)
+            except RequestValidationError as exc:
+                return JSONResponse(status_code=422, content={"detail": [
+                    {"loc": error["loc"], "msg": error["msg"], "type": error["type"]}
+                    for error in exc.errors()
+                ]})
+
+        return validate
+
+
+credentials_router = APIRouter(tags=["Setup"], route_class=PrivateInputRoute)
 
 
 class ProviderCheckResult(BaseModel):
@@ -27,27 +56,16 @@ class ProviderHealthChecker(Protocol):
     def test(self, provider: SetupProviderName) -> ProviderCheckResult: ...
 
 
-def configured(*names: str) -> bool:
-    return all(os.getenv(name, "").strip() for name in names)
-
-
-def enabled(name: str) -> bool:
-    return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
-
-
 class DefaultProviderHealthChecker:
+    def __init__(self, config: MergedConfig | None = None):
+        self._config = config
+
+    @property
+    def config(self) -> MergedConfig:
+        return self._config if self._config is not None else get_merged_config()
+
     def status(self, provider: SetupProviderName) -> ProviderCheckResult:
-        match provider:
-            case "azure_standard":
-                active = enabled("AZURE_STANDARD_ENABLED")
-            case "kroger":
-                active = configured("KROGER_CLIENT_ID", "KROGER_CLIENT_SECRET", "KROGER_LOCATION_ID")
-            case "themealdb":
-                active = enabled("THEMEALDB_ENABLED")
-            case "ollama":
-                active = os.getenv("LLM_PROVIDER", "").strip().lower() == "ollama"
-            case "keep":
-                active = configured("KEEP_EMAIL", "KEEP_MASTER_TOKEN")
+        active = self.config.is_provider_configured(provider)
         return ProviderCheckResult(
             provider=provider,
             configured=active,
@@ -68,6 +86,7 @@ Checker = Annotated[ProviderHealthChecker, Depends(get_provider_health_checker)]
 
 class RuntimeConfig(BaseModel):
     google_client_id: str
+    bootstrap_available: bool
     dev_auth_enabled: bool
     secure_cookies: bool
     allowed_emails_configured: bool
@@ -89,13 +108,88 @@ class SetupStatus(BaseModel):
     providers: dict[SetupProviderName, ProviderCheckResult]
 
 
+class BootstrapIn(BaseModel):
+    google_client_id: SettingText
+    allowed_emails: SettingText = ""
+
+    @field_validator("google_client_id")
+    @classmethod
+    def validate_google_client_id(cls, value: str) -> str:
+        if not GOOGLE_CLIENT_ID.fullmatch(value):
+            raise ValueError("Use a Google client ID ending in .apps.googleusercontent.com.")
+        return value
+
+
+class BootstrapOut(BaseModel):
+    google_client_id: str
+    allowed_emails_configured: bool
+    bootstrap_available: Literal[False] = False
+
+
+class CredentialsIn(BaseModel):
+    google_client_id: SettingText | None = None
+    allowed_emails: SettingText | None = None
+    kroger_client_id: SettingText | None = None
+    kroger_client_secret: SettingText | None = None
+    kroger_location_id: SettingText | None = None
+    keep_email: SettingText | None = None
+    keep_master_token: SettingText | None = None
+    azure_standard_enabled: bool | None = None
+    themealdb_enabled: bool | None = None
+    kroger_enabled: bool | None = None
+    keep_enabled: bool | None = None
+    ollama_enabled: bool | None = None
+
+    @field_validator("google_client_id")
+    @classmethod
+    def validate_google_client_id(cls, value: str | None) -> str | None:
+        return BootstrapIn.validate_google_client_id(value) if value else value
+
+
+class CredentialStatus(BaseModel):
+    configured: bool
+    hint: str | None = None
+
+
+class CredentialsOut(BaseModel):
+    google_client_id: str
+    allowed_emails_configured: bool
+    allowed_emails_count: int
+    kroger_location_id: str
+    kroger_client_id: CredentialStatus
+    kroger_client_secret: CredentialStatus
+    keep_email: CredentialStatus
+    keep_master_token: CredentialStatus
+    toggles: dict[SetupProviderName, bool]
+
+
+def credentials_status(config: MergedConfig) -> CredentialsOut:
+    def masked(value: str) -> CredentialStatus:
+        return CredentialStatus(configured=bool(value), hint=mask_secret(value))
+
+    allowed = config.allowed_email_set
+    return CredentialsOut(
+        google_client_id=config.google_client_id,
+        allowed_emails_configured=bool(allowed),
+        allowed_emails_count=len(allowed),
+        kroger_location_id=config.kroger_location_id,
+        kroger_client_id=masked(config.kroger_client_id),
+        kroger_client_secret=masked(config.kroger_client_secret),
+        keep_email=masked(config.keep_email),
+        keep_master_token=masked(config.keep_master_token),
+        toggles={provider: getattr(config, f"{provider}_enabled") for provider in PROVIDERS},
+    )
+
+
 @router.get("/config", response_model=RuntimeConfig, summary="Get public runtime configuration")
-def runtime_config(checker: Checker):
+def runtime_config(db: DB, checker: Checker):
+    config = get_merged_config(db, allow_unavailable=True)
     return RuntimeConfig(
-        google_client_id=settings.google_client_id,
-        dev_auth_enabled=settings.dev_auth_enabled,
+        google_client_id=config.google_client_id,
+        bootstrap_available=is_bootstrap_available(db),
+        dev_auth_enabled=config.dev_auth_enabled,
         secure_cookies=settings.secure_cookies,
-        allowed_emails_configured=bool(settings.allowed_email_set),
+        allowed_emails_configured=bool(config.allowed_email_set),
         default_grocery_provider=settings.default_grocery_provider,
         features={provider: checker.status(provider).configured for provider in PROVIDERS},
     )
@@ -104,10 +198,11 @@ def runtime_config(checker: Checker):
 @router.get("/setup/status", response_model=SetupStatus, summary="Get setup readiness")
 def setup_status(db: DB, checker: Checker):
     database_ok = database_available(db)
+    config = get_merged_config(db if database_ok else None, allow_unavailable=True)
     auth = SetupAuthStatus(
-        google_configured=bool(settings.google_client_id),
-        dev_auth_enabled=settings.dev_auth_enabled,
-        allowed_emails_configured=bool(settings.allowed_email_set),
+        google_configured=bool(config.google_client_id),
+        dev_auth_enabled=config.dev_auth_enabled,
+        allowed_emails_configured=bool(config.allowed_email_set),
         secure_cookies=settings.secure_cookies,
     )
     return SetupStatus(
@@ -122,3 +217,46 @@ def setup_status(db: DB, checker: Checker):
              summary="Check one integration", responses={401: {"description": "No valid session"}})
 def test_provider(provider: SetupProviderName, user: CurrentUser, checker: Checker):
     return checker.test(provider)
+
+
+@credentials_router.post("/setup/bootstrap", response_model=BootstrapOut, summary="Configure first-run sign-in")
+def bootstrap(payload: BootstrapIn, db: DB):
+    if not claim_bootstrap(db, payload.google_client_id, payload.allowed_emails):
+        raise HTTPException(409, "Initial setup has already been completed.")
+    db.commit()
+    config = get_merged_config(db)
+    return BootstrapOut(
+        google_client_id=config.google_client_id,
+        allowed_emails_configured=bool(config.allowed_email_set),
+    )
+
+
+@credentials_router.get("/setup/credentials", response_model=CredentialsOut, summary="Get credential status")
+def read_credentials(db: DB, user: CurrentUser):
+    return credentials_status(get_merged_config(db))
+
+
+@credentials_router.put("/setup/credentials", response_model=CredentialsOut, summary="Update credentials")
+def update_credentials(payload: CredentialsIn, db: DB, user: CurrentUser):
+    updates = payload.model_dump(exclude_unset=True)
+    lock_credential_writes(db)
+    config = get_merged_config(db)
+    if is_demo_user(user):
+        if not config.dev_auth_enabled or {"google_client_id", "allowed_emails"}.intersection(updates):
+            raise HTTPException(403, "Demo accounts cannot manage sign-in settings.")
+    else:
+        allowed = config.allowed_email_set
+        can_write = user.email.strip().lower() in allowed if allowed else user.id == db.scalar(
+            select(func.min(User.id)).where(
+                User.subject != "local-demo",
+                ~User.subject.like("local-demo:%"),
+            )
+        )
+        if not can_write:
+            raise HTTPException(403, "This account cannot manage installation credentials.")
+    save_settings(db, updates)
+    db.commit()
+    return credentials_status(get_merged_config(db))
+
+
+router.include_router(credentials_router)

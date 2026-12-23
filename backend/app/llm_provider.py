@@ -37,7 +37,7 @@ class LlmConfig:
         ))
 
     @classmethod
-    def from_env(cls, config_file: str | Path | None = None) -> "LlmConfig":
+    def from_env(cls, config_file: str | Path | None = None, *, provider_override: str | None = None) -> "LlmConfig":
         config = ConfigParser(interpolation=None)
         config.read(config_file or Path(__file__).resolve().parents[2] / "config.ini")
 
@@ -48,8 +48,12 @@ class LlmConfig:
             timeout = float(setting("timeout", cls.timeout))
         except ValueError:
             raise ValueError("LLM_TIMEOUT must be a positive, finite number.") from None
-        provider = setting("provider", "ollama").strip().lower()
-        base_url, model = setting("base_url"), setting("model")
+        env_provider = setting("provider", "ollama").strip().lower()
+        provider = provider_override or env_provider
+        switched = bool(provider_override and provider_override != env_provider)
+        base_url = None if switched else setting("base_url")
+        model = None if switched else setting("model")
+        api_key = None if switched else (setting("api_key") or None)
         if provider == "ollama":
             base_url = os.getenv("OLLAMA_BASE_URL", "").strip() or base_url
             model = os.getenv("OLLAMA_MODEL", "").strip() or model
@@ -57,7 +61,7 @@ class LlmConfig:
             provider=provider,
             base_url=base_url,
             model=model,
-            api_key=setting("api_key") or None,
+            api_key=api_key,
             timeout=timeout,
         )
 
@@ -184,14 +188,16 @@ def _product_for_prompt(product: dict) -> dict:
 
 
 class LlmRecommender:
-    def __init__(self, client: LlmClient | None = None):
+    def __init__(self, client: LlmClient | None = None, *, provider: str | None = None):
+        self._provider = provider
         if client is not None:
             self.client = client
 
     @cached_property
     def client(self) -> LlmClient:
         try:
-            return LlmClient()
+            config = LlmConfig.from_env(provider_override=self._provider) if self._provider else None
+            return LlmClient(config)
         except ValueError:
             raise LlmProviderError("Invalid LLM provider configuration.") from None
 
