@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import type { Item, ItemInput, ListName, MealPlan, Product, Recipe } from './api';
@@ -400,6 +400,33 @@ const recipe: Recipe = {
 };
 
 describe('recipes and meal planner', () => {
+  it.each([
+    ['meals', 'Suggest meals', [200, [{ name: 'Pea Soup', ingredients: [], reason: null }]], 'Pea Soup'],
+    ['searches', 'Suggest search terms', [200, ['rice bowl']], 'rice bowl'],
+    ['meals', 'Suggest meals', [200, []], /No meal suggestions were returned/],
+    ['searches', 'Suggest search terms', [503, { detail: 'Unavailable' }], /The local model is unavailable/],
+  ] satisfies [string, string, Reply, string | RegExp][])(
+    'keeps the %s response when it completes on another tab: %s (%j)',
+    async (kind, trigger, response, result) => {
+      const pending = deferredReply();
+      fakeApi({ routes: {
+        'GET /recipes': success([]),
+        ['POST /suggestions/' + kind]: pending.handler,
+      } });
+      render(<App />);
+      await screen.findByRole('heading', { name: 'Cart Decisions' });
+      selectPage('Recipes');
+      click(trigger);
+      expect(pending.handler).toHaveBeenCalledTimes(1);
+      selectPage('Pantry');
+      expect(screen.queryByRole('heading', { name: 'Recipes & Suggestions' })).not.toBeInTheDocument();
+      await act(async () => pending.respond(response));
+      selectPage('Recipes');
+      expect(await screen.findByText(result)).toBeVisible();
+      expect(screen.getByRole('button', { name: trigger })).toBeEnabled();
+    },
+  );
+
   it.each([
     ['meals', 'Suggest meals', /Generating meal suggestions/, [200, [{ name: 'Pea Soup', ingredients: [], reason: null }]], 'Pea Soup'],
     ['searches', 'Suggest search terms', /Generating search suggestions/, [503, { detail: 'Unavailable' }], /local model is unavailable/],

@@ -49,8 +49,8 @@ function Ingredients({ recipe }: { recipe: Recipe }) {
   </>;
 }
 
-export function Recipes({ refreshLists, onSchedule, onSuggestionsPending }: {
-  refreshLists: RefreshLists; onSchedule: (id: number) => void; onSuggestionsPending: (pending: boolean) => void;
+export function Recipes({ refreshLists, onSchedule, isActive }: {
+  refreshLists: RefreshLists; onSchedule: (id: number) => void; isActive: boolean;
 }) {
   const [saved, setSaved] = useState<Recipe[]>();
   const [loadError, setLoadError] = useState('');
@@ -62,17 +62,19 @@ export function Recipes({ refreshLists, onSchedule, onSuggestionsPending }: {
   const [suggesting, setSuggesting] = useState<'meals' | 'searches'>();
   const action = useAction();
   useEffect(() => {
+    if (!isActive) return;
     let active = true;
-    api<Recipe[]>('/recipes').then((recipes) => { if (active) setSaved(recipes); })
+    api<Recipe[]>('/recipes').then((recipes) => {
+      if (active) { setSaved(recipes); setLoadError(''); }
+    })
       .catch((error) => { if (active) setLoadError(errorMessage(error)); });
     return () => { active = false; };
-  }, []);
+  }, [isActive]);
 
   function requestSuggestions(kind: 'meals' | 'searches') {
     const fallback = kind === 'meals' ? 'search or create a recipe' : 'search by typing a term';
     void action.run(async () => {
       setSuggesting(kind);
-      onSuggestionsPending(true);
       const selectedPreferences = preferences.trim() || null;
       try {
         if (kind === 'meals') {
@@ -88,7 +90,6 @@ export function Recipes({ refreshLists, onSchedule, onSuggestionsPending }: {
         }
       } finally {
         setSuggesting(undefined);
-        onSuggestionsPending(false);
       }
     }, `The local model is unavailable. You can still ${fallback}.`);
   }
