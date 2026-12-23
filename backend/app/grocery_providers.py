@@ -1,13 +1,15 @@
-import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal, ROUND_HALF_UP
+from functools import lru_cache
 from threading import Lock
 from time import monotonic
 
 import httpx
 from pydantic import ValidationError
 
+from .app_settings import get_merged_config
+from .db import DB
 from .integrations import (
     GroceryProvider, IntegrationUnavailable, ProductMatch, ProviderName, get_grocery_providers,
 )
@@ -218,17 +220,11 @@ def _azure_unit_price(retail, price, size):
     return price_per_size(price, size), _size_unit(size)
 
 
-def _kroger_config():
-    return tuple(
-        os.getenv(name, "").strip()
-        for name in ("KROGER_CLIENT_ID", "KROGER_CLIENT_SECRET", "KROGER_LOCATION_ID", "KROGER_FULFILLMENT")
-    )
-
-
 class KrogerProvider:
     name = "kroger"
 
-    def __init__(self):
+    def __init__(self, config: tuple[str, str, str, str] | None = None):
+        self._config = config
         self._token_lock = Lock()
         self._access_token = None
         self._expires_at = 0.0
@@ -261,7 +257,8 @@ class KrogerProvider:
         term = " ".join(term.split()[:8])
         if not term or limit <= 0:
             return []
-        client_id, client_secret, location_id, fulfillment = _kroger_config()
+        config = self._config if self._config is not None else get_merged_config().kroger_config
+        client_id, client_secret, location_id, fulfillment = config
         if not (client_id and client_secret and location_id):
             raise IntegrationUnavailable(
                 "Set KROGER_CLIENT_ID, KROGER_CLIENT_SECRET and KROGER_LOCATION_ID to use Kroger."
@@ -305,13 +302,18 @@ class KrogerProvider:
 
 
 _AZURE = AzureStandardProvider()
-_KROGER = KrogerProvider()
 
 
-def configured_grocery_providers() -> dict[ProviderName, GroceryProvider]:
+@lru_cache(maxsize=1)
+def _kroger_provider(config: tuple[str, str, str, str]) -> KrogerProvider:
+    return KrogerProvider(config)
+
+
+def configured_grocery_providers(db: DB = None) -> dict[ProviderName, GroceryProvider]:
+    config = get_merged_config(db)
     adapters = get_grocery_providers()
-    if os.getenv("AZURE_STANDARD_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}:
+    if config.azure_standard_enabled:
         adapters["azure_standard"] = _AZURE
-    if all(_kroger_config()[:3]):
-        adapters["kroger"] = _KROGER
+    if config.is_provider_configured("kroger"):
+        adapters["kroger"] = _kroger_provider(config.kroger_config)
     return adapters

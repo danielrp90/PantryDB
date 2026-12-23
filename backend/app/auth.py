@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
+from .app_settings import MergedConfig, close_bootstrap, get_merged_config, lock_bootstrap
 from .db import DB, settings
 from .models import User
 
@@ -62,6 +63,7 @@ def put_user(db: DB, subject: str, email: str, name: str) -> User:
             db.add(user)
         else:
             user.email, user.name = email, name
+    close_bootstrap(db)
     db.commit()
     return user
 
@@ -89,10 +91,11 @@ def current_user(db: DB, token: Annotated[str | None, Depends(session_cookie)]) 
             )
             user = db.get(User, int(claims["sub"]))
             if user:
+                config = get_merged_config(db)
                 if user.subject == "local-demo" or user.subject.startswith("local-demo:"):
-                    if settings.dev_auth_enabled:
+                    if config.dev_auth_enabled:
                         return user
-                elif email_allowed(user.email):
+                elif email_allowed(user.email, config):
                     return user
         except (jwt.InvalidTokenError, ValueError):
             pass
@@ -102,16 +105,17 @@ def current_user(db: DB, token: Annotated[str | None, Depends(session_cookie)]) 
 CurrentUser = Annotated[User, Depends(current_user)]
 
 
-def email_allowed(email: str) -> bool:
-    allowed = settings.allowed_email_set
+def email_allowed(email: str, config: MergedConfig) -> bool:
+    allowed = config.allowed_email_set
     return not allowed or email.strip().lower() in allowed
 
 
 @router.get("/config", response_model=AuthConfig, summary="Get available sign-in methods")
-def config():
+def config(db: DB):
+    config = get_merged_config(db, allow_unavailable=True)
     return {
-        "google_client_id": settings.google_client_id,
-        "dev_auth_enabled": settings.dev_auth_enabled,
+        "google_client_id": config.google_client_id,
+        "dev_auth_enabled": config.dev_auth_enabled,
     }
 
 
@@ -120,11 +124,12 @@ def config():
                         403: {"description": "Google account is not permitted"},
                         503: {"description": "Google Sign-In is not configured"}})
 def google_login(payload: GoogleLogin, response: Response, db: DB):
-    if not settings.google_client_id:
+    config = get_merged_config(db)
+    if not config.google_client_id:
         raise HTTPException(503, "Google Sign-In is not configured.")
     try:
         claims = id_token.verify_oauth2_token(
-            payload.credential, requests.Request(), settings.google_client_id
+            payload.credential, requests.Request(), config.google_client_id
         )
     except exceptions.TransportError as exc:
         raise HTTPException(502, "Google Sign-In is temporarily unavailable.") from exc
@@ -132,7 +137,7 @@ def google_login(payload: GoogleLogin, response: Response, db: DB):
         raise HTTPException(401, "Invalid Google credential.") from exc
     if claims.get("email_verified") is not True or not claims.get("sub") or not claims.get("email"):
         raise HTTPException(401, "Google account email could not be verified.")
-    if not email_allowed(claims["email"]):
+    if not email_allowed(claims["email"], config):
         raise HTTPException(403, "This Google account is not allowed to sign in.")
     name = claims.get("name") or claims["email"]
     user = put_user(db, f"google:{claims['sub']}", claims["email"], name[:255])
@@ -143,6 +148,9 @@ def google_login(payload: GoogleLogin, response: Response, db: DB):
              responses={404: {"description": "Demo sign-in is disabled"}})
 def dev_login(response: Response, db: DB, payload: DevLogin | None = None):
     if not settings.dev_auth_enabled:
+        raise HTTPException(404, "Local demo authentication is disabled.")
+    lock_bootstrap(db)
+    if not get_merged_config(db).dev_auth_enabled:
         raise HTTPException(404, "Local demo authentication is disabled.")
     account = payload.account.lower() if payload else "default"
     if account == "default":

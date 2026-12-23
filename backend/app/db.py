@@ -29,10 +29,6 @@ class Settings(BaseSettings):
         return self
 
     @property
-    def allowed_email_set(self) -> set[str]:
-        return {email.strip().lower() for email in self.allowed_emails.split(",") if email.strip()}
-
-    @property
     def allowed_origins(self) -> list[str]:
         return [origin.strip().rstrip("/") for origin in self.cors_origins.split(",")
                 if origin.strip() and origin.strip() != "*"]

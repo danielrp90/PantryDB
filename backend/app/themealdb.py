@@ -4,6 +4,8 @@ from urllib.parse import quote
 
 import httpx
 
+from .app_settings import get_merged_config
+from .db import DB
 from .integrations import ExternalRecipe, IntegrationUnavailable, RecipeProvider, get_recipe_provider
 
 _BASE_URL = "https://www.themealdb.com"
@@ -71,7 +73,7 @@ class TheMealDBProvider(RecipeProvider):
             raise IntegrationUnavailable("TheMealDB is unavailable.") from None
 
 
-def configured_recipe_provider() -> RecipeProvider:
-    if os.getenv("THEMEALDB_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}:
+def configured_recipe_provider(db: DB = None) -> RecipeProvider:
+    if get_merged_config(db).themealdb_enabled:
         return TheMealDBProvider()
     return get_recipe_provider()

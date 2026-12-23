@@ -63,6 +63,7 @@ def clean_provider_env(monkeypatch):
 def test_config_is_public_and_only_exposes_flags(client, monkeypatch, clean_provider_env):
     assert client.get("/api/config").json() == {
         "google_client_id": "", "dev_auth_enabled": True, "secure_cookies": False,
+        "bootstrap_available": True,
         "allowed_emails_configured": False, "default_grocery_provider": "azure_standard",
         "features": dict.fromkeys(PROVIDERS, False),
     }
@@ -77,6 +78,7 @@ def test_config_is_public_and_only_exposes_flags(client, monkeypatch, clean_prov
     response = client.get("/api/config")
     assert response.json() == {
         "google_client_id": "public-id", "dev_auth_enabled": False, "secure_cookies": True,
+        "bootstrap_available": False,
         "allowed_emails_configured": True, "default_grocery_provider": "kroger",
         "features": dict.fromkeys(PROVIDERS, True),
     }

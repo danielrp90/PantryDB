@@ -1,0 +1,249 @@
+from base64 import b64encode
+from contextlib import contextmanager
+import json
+
+import httpx
+import pytest
+from cryptography.fernet import InvalidToken
+from sqlalchemy import delete
+from sqlalchemy.exc import SQLAlchemyError
+
+from app import auth, provider_health
+from app.app_settings import decrypt_value, encrypt_value, save_settings
+from app.db import get_db, settings
+from app.llm_provider import LlmClient
+from app.main import app
+from app.models import AppSetting, User
+
+CONFIG = "/api/config"
+BOOTSTRAP = "/api/setup/bootstrap"
+CREDENTIALS = "/api/setup/credentials"
+GOOGLE_ID = "first-client.apps.googleusercontent.com"
+NEXT_GOOGLE_ID = "next-client.apps.googleusercontent.com"
+EMAIL = "owner@example.test"
+SECRETS = {
+    "kroger_client_id": "kroger-client-test",
+    "kroger_client_secret": "kroger-secret-test",
+    "keep_email": "keeper@example.test",
+    "keep_master_token": "keep-token-test",
+}
+
+
+@pytest.fixture(autouse=True)
+def clean_env(monkeypatch):
+    for name in (*SECRETS, "google_client_id", "allowed_emails", "kroger_location_id",
+                 "azure_standard_enabled", "themealdb_enabled", "kroger_enabled", "keep_enabled",
+                 "ollama_enabled", "llm_provider", "config_encryption_key"):
+        monkeypatch.delenv(name.upper(), raising=False)
+
+
+def test_encryption_uses_config_key_or_jwt_secret(monkeypatch):
+    fallback = encrypt_value("stored value")
+    assert fallback != encrypt_value("stored value")
+    assert decrypt_value(fallback) == "stored value"
+    monkeypatch.setenv("CONFIG_ENCRYPTION_KEY", "test-independent-key-for-credentials")
+    with pytest.raises(InvalidToken):
+        decrypt_value(fallback)
+    independent = encrypt_value("stored value")
+    monkeypatch.setattr(settings, "jwt_secret", "another-jwt-secret-for-testing-only")
+    assert decrypt_value(independent) == "stored value"
+    monkeypatch.delenv("CONFIG_ENCRYPTION_KEY")
+    with pytest.raises(InvalidToken):
+        decrypt_value(independent)
+
+
+def test_bootstrap_validates_and_claims_once(client, monkeypatch):
+    assert client.get(CONFIG).json()["bootstrap_available"] is True
+    assert client.post(BOOTSTRAP, json={"google_client_id": "not-google"}).status_code == 422
+    assert client.get(CONFIG).json()["bootstrap_available"] is True
+    result = client.post(BOOTSTRAP, json={"google_client_id": GOOGLE_ID, "allowed_emails": EMAIL})
+    assert result.status_code == 200
+    assert result.json() == {
+        "google_client_id": GOOGLE_ID, "allowed_emails_configured": True, "bootstrap_available": False,
+    }
+    assert EMAIL not in result.text
+    assert client.post(BOOTSTRAP, json={"google_client_id": NEXT_GOOGLE_ID}).status_code == 409
+    assert client.get(CONFIG).json()["google_client_id"] == GOOGLE_ID
+    assert client.get("/api/setup/status").json()["auth"] == {
+        "google_configured": True, "dev_auth_enabled": False, "allowed_emails_configured": True,
+        "secure_cookies": False,
+    }
+    assert client.post("/api/auth/dev-login").status_code == 404
+    assert client.get("/api/auth/config").json()["google_client_id"] == GOOGLE_ID
+
+    def verify(credential, _request, audience):
+        assert audience == GOOGLE_ID
+        return {"email": credential, "email_verified": True, "sub": "first-owner"}
+
+    monkeypatch.setattr(auth.id_token, "verify_oauth2_token", verify)
+    assert client.post("/api/auth/google", json={"credential": "denied@example.test"}).status_code == 403
+    assert client.post("/api/auth/google", json={"credential": EMAIL.upper()}).status_code == 200
+    assert client.put(CREDENTIALS, json={"google_client_id": None}).json()["google_client_id"] == ""
+    with contextmanager(app.dependency_overrides[get_db])() as db:
+        db.execute(delete(User))
+        db.commit()
+    assert client.get(CONFIG).json()["bootstrap_available"] is False
+    assert client.post(BOOTSTRAP, json={"google_client_id": GOOGLE_ID}).status_code == 409
+
+
+@pytest.mark.parametrize("blocker", ["existing-user", "env", "db"])
+def test_bootstrap_rejects_existing_setup(client, monkeypatch, blocker):
+    if blocker == "existing-user":
+        with contextmanager(app.dependency_overrides[get_db])() as db:
+            db.add(User(subject="existing-user", email=EMAIL, name="Existing"))
+            db.commit()
+    elif blocker == "env":
+        monkeypatch.setenv("GOOGLE_CLIENT_ID", NEXT_GOOGLE_ID)
+        with contextmanager(app.dependency_overrides[get_db])() as db:
+            save_settings(db, {"google_client_id": ""})
+            db.commit()
+    else:
+        with contextmanager(app.dependency_overrides[get_db])() as db:
+            save_settings(db, {"google_client_id": NEXT_GOOGLE_ID})
+            db.commit()
+    assert client.get(CONFIG).json()["bootstrap_available"] is False
+    assert client.post(BOOTSTRAP, json={"google_client_id": GOOGLE_ID}).status_code == 409
+
+
+def test_unavailable_settings_do_not_open_bootstrap_or_fall_back_for_login(client, monkeypatch):
+    class FailedDatabase:
+        def execute(self, _statement):
+            raise SQLAlchemyError("private database diagnostic")
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, FailedDatabase)
+    monkeypatch.setattr(settings, "google_client_id", GOOGLE_ID)
+    assert client.get(CONFIG).json()["bootstrap_available"] is False
+    response = client.post("/api/auth/google", json={"credential": "not-inspected"})
+    assert response.status_code == 503
+    assert "private database diagnostic" not in response.text
+
+
+def test_credentials_require_sign_in_and_never_echo_invalid_secrets(client):
+    assert client.get(CREDENTIALS).status_code == 401
+    assert client.put(CREDENTIALS, json=SECRETS).status_code == 401
+    assert client.post("/api/auth/dev-login").status_code == 200
+    invalid = client.put(CREDENTIALS, json={"kroger_client_secret": {"private": SECRETS["kroger_client_secret"]}})
+    assert invalid.status_code == 422
+    assert SECRETS["kroger_client_secret"] not in invalid.text
+    assert client.put(CREDENTIALS, json={"google_client_id": "not-google"}).status_code == 422
+    assert client.get(CREDENTIALS).json()["google_client_id"] == ""
+
+
+def test_credentials_are_masked_encrypted_and_cleared_over_env(signed_in, monkeypatch):
+    for key, value in SECRETS.items():
+        monkeypatch.setenv(key.upper(), f"env-{value}")
+    assert signed_in.get(CREDENTIALS).json()["keep_master_token"]["configured"] is True
+    payload = SECRETS | {"allowed_emails": f"{EMAIL}, {EMAIL.upper()}", "kroger_location_id": "db-location"}
+    response = signed_in.put(CREDENTIALS, json=payload)
+    assert response.status_code == 200
+    result = response.json()
+    assert result["allowed_emails_count"] == 1
+    assert result["kroger_location_id"] == "db-location"
+    assert result["toggles"]["keep"] and result["toggles"]["kroger"]
+    assert EMAIL not in response.text
+    for key, secret in SECRETS.items():
+        assert secret not in response.text
+        assert result[key] == {"configured": True, "hint": "••••" + secret[-4:]}
+        with contextmanager(app.dependency_overrides[get_db])() as db:
+            row = db.get(AppSetting, key)
+            assert row.is_secret and row.value != secret
+            assert decrypt_value(row.value) == secret
+    assert signed_in.get(CREDENTIALS).json() == result
+    assert signed_in.put(CREDENTIALS, json={}).json() == result
+    changed = signed_in.put(CREDENTIALS, json={
+        "kroger_client_secret": "short", "keep_master_token": None, "allowed_emails": "",
+    }).json()
+    assert changed["kroger_client_secret"] == {"configured": True, "hint": "••••"}
+    assert changed["keep_master_token"] == {"configured": False, "hint": None}
+    assert changed["keep_email"] == result["keep_email"]
+    assert changed["allowed_emails_count"] == 0
+    assert signed_in.get(CONFIG).json()["features"]["keep"] is False
+
+    monkeypatch.setenv("CONFIG_ENCRYPTION_KEY", "different-key-for-testing-only")
+    assert signed_in.get(CREDENTIALS).json()["kroger_client_secret"] == {"configured": False, "hint": None}
+    assert signed_in.get(CONFIG).json()["features"]["kroger"] is False
+
+
+def test_settings_update_google_audience_and_existing_session_allowlist(signed_in, monkeypatch):
+    audiences = []
+
+    def verify(credential, _request, audience):
+        audiences.append(audience)
+        return {"sub": credential, "email_verified": True, "email": credential}
+
+    monkeypatch.setattr(auth.id_token, "verify_oauth2_token", verify)
+    assert signed_in.put(CREDENTIALS, json={"google_client_id": GOOGLE_ID}).status_code == 200
+    assert signed_in.get("/api/auth/me").status_code == 401
+    assert signed_in.post("/api/auth/google", json={"credential": EMAIL}).status_code == 200
+    assert signed_in.put(CREDENTIALS, json={
+        "google_client_id": NEXT_GOOGLE_ID, "allowed_emails": "next-owner@example.test",
+    }).status_code == 200
+    assert signed_in.get("/api/auth/me").status_code == 401
+    assert signed_in.post("/api/auth/google", json={"credential": EMAIL}).status_code == 403
+    assert signed_in.post("/api/auth/google", json={"credential": "next-owner@example.test"}).status_code == 200
+    assert audiences == [GOOGLE_ID, NEXT_GOOGLE_ID, NEXT_GOOGLE_ID]
+
+
+def test_live_toggles_and_credentials_drive_probes_and_clients(signed_in, monkeypatch):
+    seen = []
+
+    def mock_http(request):
+        seen.append(request.url.host)
+        if request.url.path == "/v1/connect/oauth2/token":
+            expected = b64encode(f"{SECRETS['kroger_client_id']}:{SECRETS['kroger_client_secret']}".encode()).decode()
+            assert request.headers["Authorization"] == f"Basic {expected}"
+            return httpx.Response(200, json={"access_token": "stub-access-token"})
+        if request.url.path == "/v1/products":
+            assert request.url.params["filter.locationId"] == "db-location"
+            return httpx.Response(200, json={"data": []})
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "llama3.2:latest"}]})
+        if request.url.host == "api.azurestandard.com":
+            return httpx.Response(200, json=[])
+        assert request.url.host == "www.themealdb.com"
+        return httpx.Response(200, json={"meals": None})
+
+    def keep_probe(_command, **kwargs):
+        assert json.loads(kwargs["input"]) == {"email": SECRETS["keep_email"], "master_token": SECRETS["keep_master_token"]}
+        return type("Result", (), {"returncode": 0})()
+
+    client_type = httpx.Client
+
+    def mock_client(**kwargs):
+        return client_type(transport=httpx.MockTransport(mock_http), **kwargs)
+
+    monkeypatch.setattr(provider_health, "Client", mock_client)
+    monkeypatch.setattr(provider_health.subprocess, "run", keep_probe)
+    monkeypatch.setattr(httpx, "Client", mock_client)
+
+    def llm_chat(self, _messages):
+        assert self.config.provider == "ollama"
+        return {"suggestions": [{"name": "Porridge", "ingredients": ["oats"]}]}
+
+    monkeypatch.setattr(LlmClient, "chat_json", llm_chat)
+    toggles = ("azure_standard", "themealdb", "kroger", "keep", "ollama")
+    for provider in toggles:
+        assert signed_in.post(f"/api/setup/test/{provider}").json()["status"] == "not_configured"
+    assert not seen
+    payload = SECRETS | {"kroger_location_id": "db-location"} | {f"{key}_enabled": True for key in toggles}
+    assert signed_in.put(CREDENTIALS, json=payload).status_code == 200
+    assert signed_in.get(CONFIG).json()["features"] == dict.fromkeys(toggles, True)
+    for provider in toggles:
+        assert signed_in.get("/api/setup/status").json()["providers"][provider]["status"] == "ok"
+        assert signed_in.post(f"/api/setup/test/{provider}").json()["status"] == "ok"
+
+    seen.clear()
+    for provider in ("kroger", "azure_standard"):
+        assert signed_in.post("/api/products/search", json={"term": "oats", "provider": provider}).status_code == 200
+    assert signed_in.get("/api/recipes/search", params={"q": "oats"}).status_code == 200
+    assert {"api.kroger.com", "api.azurestandard.com", "www.themealdb.com"}.issubset(seen)
+    signed_in.post("/api/pantry", json={"name": "Oats"}).raise_for_status()
+    assert signed_in.post("/api/suggestions/meals", json={}).json()[0]["name"] == "Porridge"
+
+    seen.clear()
+    assert signed_in.put(CREDENTIALS, json={f"{key}_enabled": False for key in toggles}).status_code == 200
+    assert signed_in.get(CONFIG).json()["features"] == dict.fromkeys(toggles, False)
+    assert signed_in.post("/api/setup/test/kroger").json()["status"] == "not_configured"
+    assert signed_in.get("/api/recipes/search", params={"q": "oats"}).status_code == 200
+    assert signed_in.post("/api/suggestions/meals", json={}).json() == []
+    assert not seen

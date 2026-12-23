@@ -80,7 +80,8 @@ displaying it in your terminal.
 ```text
 GET /api/config
 {google_client_id: string, dev_auth_enabled: bool, secure_cookies: bool,
- allowed_emails_configured: bool, default_grocery_provider: "azure_standard" | "kroger",
+ bootstrap_available: bool, allowed_emails_configured: bool,
+ default_grocery_provider: "azure_standard" | "kroger",
  features: {azure_standard: bool, kroger: bool, themealdb: bool, ollama: bool, keep: bool}}
 
 GET /api/setup/status
@@ -98,6 +99,22 @@ Check = {provider: SetupProviderName, configured: bool,
 
 `ready` means the database responds and Google or local demo sign-in is
 configured; optional integrations do not block readiness.
+
+When `bootstrap_available` is true, `POST /api/setup/bootstrap` takes a
+`google_client_id` and a comma-separated `allowed_emails` string. It is
+unauthenticated, so keep the instance private until the first setup is
+complete. A successful claim locks bootstrap permanently. An existing user
+or preconfigured Google client ID also blocks bootstrap.
+
+Signed-in users can read credential status with `GET /api/setup/credentials`
+and update it with `PUT /api/setup/credentials`. Omitted fields are unchanged;
+send an empty string or `null` to clear a credential and override its
+environment default, or `false` to disable an integration. API responses
+return only status and masked hints for secrets. Settings are shared across
+the installation and take effect without restarting. Keep
+`CONFIG_ENCRYPTION_KEY` stable and back it up separately from the database.
+When it is unset, the key is derived from `JWT_SECRET`; replacing that
+secret then makes any saved provider secrets unreadable until re-entered.
 
 The setup wizard runs `python3 scripts/keep_token_helper.py` from the repo
 root without arguments when stdin is a terminal and the helper is present
