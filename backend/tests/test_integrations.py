@@ -1,7 +1,10 @@
 from datetime import date, timedelta
 from decimal import Decimal
+import json
+from unittest.mock import Mock
 
 from icalendar import Calendar
+import pytest
 
 from app.integrations import (
     ExternalRecipe, IntegrationUnavailable, ItemRecommendation, KeepItem, KeepItemRef,
@@ -226,3 +229,40 @@ def test_suggestions_enable_llm_by_configuration_and_hide_provider_errors(signed
     response = signed_in.post("/api/suggestions/searches", json={"source": "kroger"})
     assert response.status_code == 503
     assert response.json() == {"detail": "Search suggestions are unavailable."}
+
+
+@pytest.mark.parametrize(("suggestions", "expected_status", "expected_body"), [
+    (
+        [{"name": "Rice bowl", "ingredients": ["rice"], "reason": "Uses pantry rice."}],
+        200,
+        [{"name": "Rice bowl", "ingredients": ["rice"], "reason": "Uses pantry rice."}],
+    ),
+    ([], 200, []),
+    (None, 503, {"detail": "Meal suggestions are unavailable."}),
+])
+def test_ollama_meal_suggestions_use_model_generation_limit(
+    signed_in, monkeypatch, suggestions, expected_status, expected_body,
+):
+    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama:11434")
+    monkeypatch.setenv("OLLAMA_MODEL", "deepseek-r1")
+    signed_in.post("/api/pantry", json={"name": "Rice"}).raise_for_status()
+    incomplete = '{"suggestions": ['
+    complete = json.dumps({"suggestions": suggestions}) if suggestions is not None else incomplete
+    tokens_needed = 1200
+
+    def respond(url, *, json, **kwargs):
+        assert url == "http://ollama:11434/api/chat"
+        assert json["model"] == "deepseek-r1"
+        assert json["format"] == "json"
+        limit = json["options"].get("num_predict", -1)
+        content = incomplete if 0 <= limit < tokens_needed else complete
+        reply = Mock(status_code=200)
+        reply.json.return_value = {"message": {"content": content}}
+        return reply
+
+    monkeypatch.setattr("app.llm_provider.requests.post", respond)
+
+    response = signed_in.post("/api/suggestions/meals", json={})
+    assert response.status_code == expected_status
+    assert response.json() == expected_body
