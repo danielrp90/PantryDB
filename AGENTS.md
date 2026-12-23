@@ -6,7 +6,9 @@ PantryDB is a personal web app for managing household pantry inventory and
 grocery lists, finding recipes based on what's on hand, and planning meals.
 Keep it simple, usable, and easy to maintain. The budget is strictly $0:
 use free/open-source container images and free tiers only. Run locally with
-Docker Compose; no paid hosting. Rattle was considered and rejected.
+Docker Compose or use the [private $0 Oracle Cloud Always Free and Tailscale
+deployment](docs/free-tier-configuration.md); no paid hosting. Rattle was
+considered and rejected.
 
 ## Local Architecture (Three Core Containers)
 

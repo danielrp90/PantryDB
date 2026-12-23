@@ -4,8 +4,9 @@ These instructions apply to the Docker Compose stack on `main`. The local
 stack requires no paid services. The legacy SQL Server scripts are not part of
 the running stack.
 
-For a private Oracle Cloud deployment with Tailscale HTTPS and encrypted
-Google Drive backups, see the [Oracle and Tailscale runbook](oracle-tailscale-runbook.md).
+For the complete $0 stack, see the [free-tier configuration guide](free-tier-configuration.md).
+For VM setup and operational commands, see the
+[Oracle and Tailscale runbook](oracle-tailscale-runbook.md).
 
 ## Local deployment: Docker Compose
 

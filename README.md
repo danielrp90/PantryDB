@@ -9,6 +9,7 @@ frontend served via nginx. It requires no paid services.
 - [AGENTS.md](AGENTS.md) — rebuild purpose, constraints, ownership, and legacy codebase map.
 - [System Design](docs/system-design.md) — architecture, data flow, and component design.
 - [Deployment & Configuration](docs/deployment.md) — environment variables, secrets, and local deployment guidance.
+- [Free-tier configuration](docs/free-tier-configuration.md) — $0 Oracle Cloud and Tailscale hosting, Google Sign-In, backups and recovery, providers, and CI.
 
 ## Run locally
 
