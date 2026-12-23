@@ -136,6 +136,48 @@ def _field_list(response: dict, key: str) -> list:
     return values
 
 
+_AMOUNT = r"(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)"
+_PRODUCT_SIZE = re.compile(
+    rf"(?P<amount>{_AMOUNT})(?:(?P<separator>\s*/\s*)(?P<second>{_AMOUNT}))?\s*"
+    r"(?P<unit>oz|lb|gallon|gal|liter|l|kg|g|pt|qt|ct|pk)\.?", re.IGNORECASE,
+)
+
+
+def _positive_number(value) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) and number > 0 else None
+
+
+def _product_for_prompt(product: dict) -> dict:
+    if any(_positive_number(product.get(key)) is not None for key in ("Price/Size", "unit_price")):
+        return product
+    price = _positive_number(product.get("Price")) or _positive_number(product.get("price"))
+    size = _text(product.get("Size")) or _text(product.get("package_size")) or _text(product.get("size"))
+    match = _PRODUCT_SIZE.fullmatch(size)
+    if price is None or not match:
+        return product
+    amount = _positive_number(match["amount"])
+    if amount is None:
+        return product
+    if match["separator"]:
+        second = _positive_number(match["second"])
+        if second is None:
+            return product
+        amount = amount / second if match["separator"] == "/" else amount * second
+    if not math.isfinite(amount) or amount <= 0:
+        return product
+    unit_price = _positive_number(price / amount)
+    if unit_price is None:
+        return product
+    unit = match["unit"].lower()
+    return {**product, "unit_price": unit_price, "unit_price_unit": {"gallon": "gal", "liter": "l"}.get(unit, unit)}
+
+
 class LlmRecommender:
     def __init__(self, client: LlmClient | None = None):
         if client is not None:
@@ -297,8 +339,10 @@ class LlmRecommender:
         rankings = self._rank(
             f"Rank {provider} product candidates matching the item and preferences. "
             'Prefer in-stock products and low nonzero unit prices (Price/Size or unit_price). '
+            'Compare unit prices only when their units are comparable. '
             'Use only candidate IDs. Return {"recommendations":[{"product_id":"","reason":""}]}.',
-            candidates, top_n, key="product_id", item_name=item_name, preferences=preferences,
+            {product_id: _product_for_prompt(product) for product_id, product in candidates.items()},
+            top_n, key="product_id", item_name=item_name, preferences=preferences,
         )
         return {"recommendations": [
             {"product_id": product_id, "product": candidates[product_id], "reason": _text(row.get("reason"))}

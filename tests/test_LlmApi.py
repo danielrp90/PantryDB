@@ -258,6 +258,35 @@ class TestLlmRecommender(unittest.TestCase):
         self.assertEqual(self.prompt_data()["candidates"], {"A1": product})
         self.assertEqual(self.prompt_data()["preferences"], "bulk")
 
+    def test_product_prompts_compute_missing_unit_price_without_mutating_input(self):
+        cases = [
+            ("kroger", {"Product ID": "1", "Price": 3, "Size": "12 oz"}, 0.25, "oz"),
+            ("kroger", {"Product ID": "1", "Price": 18, "Size": "12 / 12 oz"}, 0.125, "oz"),
+            ("azure_standard", {"provider_product_id": "1", "price": "4", "package_size": "1/2 gal"}, 8, "gal"),
+            ("azure_standard", {"provider_product_id": "1", "price": "4", "size": "2 liter",
+                                "unit_price": "0"}, 2, "l"),
+        ]
+        self.client.chat_json.return_value = {"recommendations": [{"product_id": "1"}]}
+        for provider, product, expected, unit in cases:
+            with self.subTest(product=product):
+                original = product.copy()
+                result = self.recommender.recommend(provider, "recommend_items", item_name="milk",
+                                                    product_list=[product])
+                candidate = self.prompt_data()["candidates"]["1"]
+                self.assertEqual(candidate["unit_price"], expected)
+                self.assertEqual(candidate["unit_price_unit"], unit)
+                self.assertEqual(product, original)
+                self.assertEqual(result["recommendations"][0]["product"], original)
+
+    def test_product_prompts_skip_unit_price_with_invalid_size_or_price(self):
+        self.client.chat_json.return_value = {"recommendations": []}
+        for price, size in ((None, "1 kg"), (0, "2 ct"), (-1, "1 lb"), ("nan", "1 qt"),
+                            (5, "1/0 gal"), (5, "two pk"), (5, "0 g"), (5, "1 unknown")):
+            with self.subTest(price=price, size=size):
+                product = {"Product ID": "1", "Price": price, "Size": size}
+                self.recommender.recommend_kroger_products("milk", [product])
+                self.assertEqual(self.prompt_data()["candidates"]["1"], product)
+
     def test_recipe_recommendations_keep_source_facts_and_missing_substitutions(self):
         recipe = {"url": "https://www.allrecipes.com/recipe/123/example/",
                   "found": ["rice"], "missing": ["Egg"], "score": 0.5}
