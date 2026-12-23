@@ -9,10 +9,6 @@ usage() {
     die 'Usage: restore.sh [--yes] {path.dump.age | --from-remote [filename|latest]}'
 }
 
-is_backup_name() {
-    [[ $1 =~ ^pantrydb-[0-9]{8}T[0-9]{6}Z\.dump\.age$ ]]
-}
-
 archive=
 remote=
 assume_yes=false
@@ -69,16 +65,11 @@ trap 'exit 143' TERM
 if [[ -n $remote ]]; then
     load_backup_remote
     if [[ $remote == latest ]]; then
-        files=$("${rclone_cmd[@]}" lsf --files-only "$BACKUP_RCLONE_REMOTE")
-        remote=
-        while IFS= read -r candidate; do
-            if is_backup_name "$candidate" && [[ $candidate > $remote ]]; then
-                remote=$candidate
-            fi
-        done <<< "$files"
-        [[ -n $remote ]] || die 'No PantryDB backups found on the remote.'
+        load_backup_inventory
+        remote=$(latest_backup_name dump)
+        [[ -n $remote ]] || die 'No non-empty PantryDB dump backups found on the remote.'
     fi
-    is_backup_name "$remote" || die 'Invalid remote backup filename.'
+    is_dump_backup_name "$remote" || die 'Invalid remote backup filename.'
     tmp=$(mktemp -d)
     archive=$tmp/$remote
     "${rclone_cmd[@]}" copyto "${BACKUP_RCLONE_REMOTE%/}/$remote" "$archive"
