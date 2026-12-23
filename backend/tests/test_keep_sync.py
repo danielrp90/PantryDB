@@ -111,6 +111,25 @@ def test_clearing_checked_groceries_keeps_transferred_pantry_stock(keep_user, ke
     keep.sync.assert_not_called()
 
 
+def test_checking_off_groceries_keeps_existing_pantry_stock(keep_user, keep_api):
+    keep, _ = keep_api
+    note = checklist("Grocery List")
+    rice = note.add("Rice")
+    keep.all.return_value = [note]
+    stock = keep_user.post("/api/pantry", json={
+        "name": "Rice", "quantity": "5", "price": "7.25", "size": "5 lb", "category": "Dry goods",
+    }).raise_for_status().json()
+    keep_user.post("/api/grocery", json={
+        "name": "Rice", "quantity": "1", "price": "2.35", "size": "1 lb",
+    }).raise_for_status()
+    keep_user.post(RUN).raise_for_status()
+
+    rice.checked = True
+    keep_user.post(RUN).raise_for_status()
+    assert keep_user.get("/api/pantry").raise_for_status().json() == [stock]
+    assert names(keep_user, "grocery") == set()
+
+
 def test_custom_lists_merge_edits_additions_and_checkoffs(keep_user, keep_api):
     keep, _ = keep_api
     grocery = checklist("  SHOPPING  ")

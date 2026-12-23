@@ -297,7 +297,7 @@ class GKeepSyncClient:
             if entry is None and row.checked and prior is None and (role, key) not in observed:
                 entry = local[role].pop(key, None)
             existing = local[destination].pop(key, None)
-            entry = entry or existing or KeepItem(name=row.name)
+            entry = existing or entry or KeepItem(name=row.name)
             merged[destination][key] = entry.model_copy(update={"name": row.name})
             cursor[role].rows[item.id] = row
 
