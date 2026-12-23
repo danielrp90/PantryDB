@@ -58,6 +58,15 @@ def test_api_key_can_be_configured_and_explicit_key_takes_precedence(monkeypatch
     assert paths == ["/api/json/v1/test-env-key/search.php", "/api/json/v1/test-override/search.php"]
 
 
+def test_search_collapses_query_whitespace():
+    def handle(request):
+        assert request.url.params["s"] == "chicken breast garlic"
+        return httpx.Response(200, json={"meals": None})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        assert TheMealDBProvider(client=client).search("  chicken   breast\t garlic  ") == []
+
+
 def test_empty_query_does_not_call_upstream():
     def handle(_request):
         pytest.fail("Empty query should not call TheMealDB")

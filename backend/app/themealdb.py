@@ -44,7 +44,7 @@ class TheMealDBProvider(RecipeProvider):
         self._client = client
 
     def search(self, query: str) -> list[ExternalRecipe]:
-        query = query.strip()
+        query = " ".join(query.split())
         if not query:
             return []
 
