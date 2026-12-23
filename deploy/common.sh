@@ -14,6 +14,11 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd) || exit 1
 env_file=$root/.env
 compose_profile=()
 
+acquire_deploy_lock() {
+    exec 9<"$root"
+    flock -n 9 || die 'Another PantryDB rollout or restore is in progress.'
+}
+
 compose() {
     docker compose --env-file "$env_file" -f "$root/docker-compose.yml" \
         -f "$root/deploy/docker-compose.prod.yml" "${compose_profile[@]}" "$@"

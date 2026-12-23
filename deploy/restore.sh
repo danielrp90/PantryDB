@@ -83,6 +83,7 @@ if ! $assume_yes; then
     fi
 fi
 
+acquire_deploy_lock
 age -d -i "$BACKUP_AGE_IDENTITY" -- "$archive" > /dev/null
 backend_stopped=true
 compose stop backend

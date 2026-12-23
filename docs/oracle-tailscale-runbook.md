@@ -179,6 +179,8 @@ on an already configured stack.
 
 ## 4. Update and troubleshoot
 
+### Update from source
+
 ```sh
 cd /opt/pantrydb
 sudo systemctl start pantrydb-backup.service  # take a backup before updating
@@ -191,3 +193,80 @@ sudo journalctl -u pantrydb.service -u pantrydb-backup.service -n 50 --no-pager
 After an update that changes units, reinstall them and run
 `sudo systemctl daemon-reload`. Never use `docker compose down -v` on the
 production stack: it deletes persistent volumes.
+
+### Roll out prebuilt images from GHCR (opt-in)
+
+GitHub Actions publishes ARM64 and AMD64 images for each service from
+`main`. This path only needs outbound access to GHCR: connect to the VM
+over Tailscale SSH as `ubuntu`, with no change to the loopback binding or
+tailnet access rules. If the GHCR packages are private, use a classic PAT
+with only `read:packages` and access to both packages. Run
+`docker login ghcr.io -u <github-user>` as `ubuntu` and enter the token
+at the password prompt; don't put it in `.env` or a unit file.
+
+```sh
+cd /opt/pantrydb
+sudo systemctl start pantrydb-backup.service
+git pull --ff-only  # first install, or to update the rollout scripts and Compose files
+./deploy/rollout.sh  # pull and apply the latest published pair
+```
+
+To select a particular release, run `./deploy/rollout.sh --tag sha-<shortsha>`
+using the tag shown in GHCR. Use `--with-llm` for a one-off or keep
+`COMPOSE_PROFILES=llm` in `.env` for unattended runs. Use `--force` to
+apply configuration changes when the images are unchanged. The rollout will not
+apply images from different commits; if a release is still publishing,
+retry once both images are available. If startup or the loopback health
+check fails, the script restores both previously running images when
+available, checks health again, and exits nonzero. After a verified rollback,
+later runs skip the failed revision unless you pass `--force`. This does
+not restore the database or undo migrations; keep a recent backup.
+
+The timer will not roll out a release that changes the deployed backend's
+Alembic heads. For these releases, take and verify a fresh backup before
+running the rollout manually with the release's SHA tag:
+
+```sh
+sudo systemctl start pantrydb-backup.service
+./deploy/rollout.sh --tag sha-<shortsha> --allow-migrations
+```
+
+When no backend container exists, such as on a fresh bootstrap or after
+`docker compose down`, run manually with `--allow-migrations` as well. Back
+up any existing database first: there is no prior image to check or roll
+back to.
+
+If migration starts and image rollback fails, use the pre-rollout backup
+with `./deploy/restore.sh` as described in section 3. Rollout and restore
+will not run at the same time.
+
+After the first successful GHCR rollout, retire the source-build unit if
+you enabled it in section 2. Run `sudo systemctl edit pantrydb.service`
+and add this drop-in so stopping the unit won't stop the containers:
+
+```ini
+[Service]
+ExecStop=
+```
+
+Then run `sudo systemctl disable --now pantrydb.service`. Docker's restart
+policies keep the containers running across reboots without rebuilding or
+switching away from a pinned release. To return to source builds, disable
+the rollout timer and remove the drop-in before re-enabling the source-build unit.
+
+To opt into tracking `latest` automatically (every 15 minutes, plus up to
+two minutes of jitter):
+
+```sh
+sudo install -m 0644 deploy/pantrydb-rollout.service deploy/pantrydb-rollout.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now pantrydb-rollout.timer
+systemctl list-timers pantrydb-rollout.timer
+sudo journalctl -u pantrydb-rollout.service -n 50 --no-pager
+```
+
+The service runs with `--unattended` and skips updates unless both the
+backend and frontend are running, so it won't restart stopped services.
+Leave the timer disabled if you want to stay on a pinned release. If it's
+already enabled, run `sudo systemctl disable --now pantrydb-rollout.timer`
+and wait for any active rollout to finish before pinning.
