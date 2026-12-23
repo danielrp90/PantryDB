@@ -67,9 +67,9 @@ or `keep`) and return `ProviderCheckResult`.
   only; do not contact providers or include credentials in messages.
 - `test(provider)` is used by the signed-in check endpoint. Configured
   providers are probed with short timeouts; responses include elapsed time
-  and a sanitized message. Ollama must list the configured model, and Google
-  Keep requires `gkeepapi` in the backend environment (it isn't installed in
-  the default image). The Keep check authenticates without syncing notes.
+  and a sanitized message. Ollama must list the configured model. The Keep
+  check uses `gkeepapi` from the backend image and authenticates without
+  syncing notes.
 
 For Keep setup, install `gpsoauth` in the Python environment that runs
 `./setup.sh` and follow its token helper's prompts. The helper uses a

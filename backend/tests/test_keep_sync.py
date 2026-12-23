@@ -1,0 +1,216 @@
+import json
+from contextlib import contextmanager
+from unittest.mock import Mock
+
+import gkeepapi
+import pytest
+from gkeepapi.node import List, Note
+from sqlalchemy import select
+
+from app import auth
+from app.db import get_db
+from app.integrations import GKeepSyncClient, IntegrationUnavailable, KeepLists, KeepSyncSnapshot, get_keep_client
+from app.main import app
+from app.models import SyncState
+
+EMAIL = "keeper@example.test"
+TOKEN = "synthetic-db-token"
+ENV_TOKEN = "synthetic-env-token"
+CONFIG = "/api/sync/keep/config"
+RUN = "/api/sync/keep/run"
+
+
+def checklist(title):
+    note = List()
+    note.title = title
+    return note
+
+
+@pytest.fixture
+def keep_api(monkeypatch):
+    keep = Mock(spec=gkeepapi.Keep)
+    keep.all.return_value = []
+    factory = Mock(return_value=keep)
+    monkeypatch.setattr(gkeepapi, "Keep", factory)
+    return keep, factory
+
+
+@pytest.fixture
+def keep_user(client, monkeypatch):
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "test.apps.googleusercontent.com")
+    monkeypatch.setenv("KEEP_EMAIL", EMAIL)
+    monkeypatch.setenv("KEEP_MASTER_TOKEN", ENV_TOKEN)
+    monkeypatch.delenv("KEEP_ENABLED", raising=False)
+
+    def verify_credential(credential, _request, _client_id):
+        email = EMAIL.upper() if credential == "keeper" else "other@example.test"
+        return {"email_verified": True, "sub": credential, "email": email}
+
+    monkeypatch.setattr(auth.id_token, "verify_oauth2_token", verify_credential)
+    client.post("/api/auth/google", json={"credential": "keeper"}).raise_for_status()
+    return client
+
+
+def names(client, role):
+    return {item["name"] for item in client.get(f"/api/{role}").raise_for_status().json()}
+
+
+def test_default_keep_list_imports_and_transfers_without_losing_pantry(keep_user, keep_api):
+    keep, _ = keep_api
+    grocery = checklist("  grocery list  ")
+    grocery.add("Green   Beans")
+    grocery.add("green beans")
+    grocery.add("Rice", checked=True)
+    grocery.add(" \t ")
+    grocery.add("a" * 201)
+    grocery.add("Trashed item").trash()
+    trashed_list = checklist("Grocery List")
+    trashed_list.add("Ignored")
+    trashed_list.trash()
+    plain_note = Note()
+    plain_note.title = "Grocery List"
+    keep.all.return_value = [plain_note, trashed_list, grocery]
+
+    keep_user.post("/api/grocery", json={
+        "name": "rice", "category": "Dry goods", "price": "3.29", "quantity": "2",
+    }).raise_for_status()
+    keep_user.post("/api/pantry", json={"name": "Paprika"}).raise_for_status()
+    keep_user.put("/api/sync/keep/mains", json={"names": ["Pasta"]}).raise_for_status()
+
+    assert keep_user.get(CONFIG).json()["configured"] is True
+    assert keep_user.post(RUN).raise_for_status().json()["status"] == "synced"
+    assert [item["simple_id"] for item in keep_user.get("/api/grocery").json()] == ["green beans"]
+    pantry = {item["name"]: item for item in keep_user.get("/api/pantry").json()}
+    assert set(pantry) == {"Paprika", "Rice"}
+    assert pantry["Rice"]["category"] == "Dry goods"
+    assert pantry["Rice"]["price"] == "3.29"
+    assert pantry["Rice"]["quantity"] == "2.000"
+    assert keep_user.get(CONFIG).json()["mains"] == ["Pasta"]
+    keep.authenticate.assert_called_once_with(EMAIL, ENV_TOKEN)
+    keep.sync.assert_not_called()
+
+    assert keep_user.post(RUN).raise_for_status().json()["status"] == "synced"
+    assert {item["name"]: item for item in keep_user.get("/api/pantry").json()} == pantry
+    assert [item["simple_id"] for item in keep_user.get("/api/grocery").json()] == ["green beans"]
+    keep.sync.assert_not_called()
+
+
+def test_custom_lists_merge_edits_additions_and_checkoffs(keep_user, keep_api):
+    keep, _ = keep_api
+    grocery = checklist("  SHOPPING  ")
+    peppers = grocery.add("Bell pepper")
+    pantry = checklist("in stock")
+    pantry.add("Flour")
+    pantry.add("Yeast", checked=True)
+    mains = checklist("dinner IDEAS")
+    mains.add("Soup")
+    mains.add("Sandwiches", checked=True)
+    keep.all.return_value = [grocery, pantry, mains]
+    keep_user.put(CONFIG, json={
+        "grocery": "Shopping", "pantry": "In Stock", "mains": "Dinner Ideas",
+    }).raise_for_status()
+    local = keep_user.post("/api/grocery", json={"name": "Milk"}).raise_for_status().json()
+    keep_user.post(RUN).raise_for_status()
+    assert names(keep_user, "pantry") == {"Flour"}
+    assert keep_user.get(CONFIG).json()["mains"] == ["Soup"]
+    assert [item.text for item in grocery.items].count("Milk") == 1
+    keep.sync.assert_called_once()
+    first = {item["name"]: item["id"] for item in keep_user.get("/api/grocery").json()}
+    assert set(first) == {"Bell pepper", "Milk", "Yeast"}
+    assert first["Milk"] == local["id"]
+
+    peppers.text = "Sweet pepper"
+    peas = grocery.add("Peas")
+    keep_user.post(f"/api/grocery/{local['id']}/check").raise_for_status()
+    keep_user.post(RUN).raise_for_status()
+    assert names(keep_user, "grocery") == {"Sweet pepper", "Peas", "Yeast"}
+    assert names(keep_user, "pantry") == {"Flour", "Milk"}
+    assert [item.text for item in grocery.checked] == ["Milk"]
+    sweet_pepper = next(row for row in keep_user.get("/api/grocery").json() if row["name"] == "Sweet pepper")
+    assert sweet_pepper["id"] == first["Bell pepper"]
+
+    keep_user.post(RUN).raise_for_status()
+    assert names(keep_user, "grocery") == {"Sweet pepper", "Peas", "Yeast"}
+    assert names(keep_user, "pantry") == {"Flour", "Milk"}
+    assert keep.sync.call_count == 2
+
+    peppers.delete()
+    peas.checked = True
+    keep_user.post(RUN).raise_for_status()
+    assert names(keep_user, "grocery") == {"Yeast"}
+    assert names(keep_user, "pantry") == {"Flour", "Milk", "Peas"}
+    assert keep.sync.call_count == 2
+
+
+def test_runtime_settings_override_env_and_cursor_omits_credentials(keep_user, keep_api):
+    keep, _ = keep_api
+    grocery = checklist("Grocery List")
+    grocery.add("Apples")
+    keep.all.return_value = [grocery]
+    keep_user.put("/api/setup/credentials", json={
+        "keep_master_token": TOKEN, "keep_enabled": False,
+    }).raise_for_status()
+    assert keep_user.get(CONFIG).json()["configured"] is False
+    assert keep_user.post(RUN).json()["status"] == "not_configured"
+    keep.authenticate.assert_not_called()
+
+    keep_user.put("/api/setup/credentials", json={"keep_enabled": True}).raise_for_status()
+    keep_user.post(RUN).raise_for_status()
+    keep.authenticate.assert_called_once_with(EMAIL, TOKEN)
+    with contextmanager(app.dependency_overrides[get_db])() as db:
+        state = db.scalar(select(SyncState))
+        cursor = json.dumps(state.snapshot)
+        assert state.last_synced_at is not None
+        assert grocery.id in cursor
+        assert all(value not in cursor for value in (EMAIL, TOKEN, ENV_TOKEN))
+
+    keep_user.post("/api/auth/google", json={"credential": "other"}).raise_for_status()
+    assert keep_user.get(CONFIG).json()["configured"] is False
+    assert keep_user.post(RUN).json()["status"] == "not_configured"
+    keep.authenticate.assert_called_once()
+
+
+def test_standalone_keep_without_credentials_never_contacts_keep(monkeypatch, keep_api):
+    _, factory = keep_api
+    for key in ("KEEP_EMAIL", "KEEP_MASTER_TOKEN", "KEEP_ENABLED"):
+        monkeypatch.delenv(key, raising=False)
+
+    adapter = get_keep_client()
+    assert isinstance(adapter, GKeepSyncClient)
+    assert adapter.is_configured(EMAIL) is False
+    result = adapter.sync(EMAIL, KeepLists(), KeepSyncSnapshot())
+    assert result.status == "not_configured" and result.snapshot is None
+    factory.assert_not_called()
+
+
+def test_missing_keep_lists_preserve_local_lists(keep_user, keep_api):
+    keep, _ = keep_api
+    keep_user.post("/api/grocery", json={"name": "Apples"}).raise_for_status()
+    keep_user.post("/api/pantry", json={"name": "Pasta"}).raise_for_status()
+    keep_user.put("/api/sync/keep/mains", json={"names": ["Soup"]}).raise_for_status()
+    assert keep_user.post(RUN).raise_for_status().json()["status"] == "synced"
+    assert names(keep_user, "grocery") == {"Apples"}
+    assert names(keep_user, "pantry") == {"Pasta"}
+    assert keep_user.get(CONFIG).json()["mains"] == ["Soup"]
+    keep.sync.assert_not_called()
+
+
+@pytest.mark.parametrize("failure_stage", ["authenticate", "all", "sync"])
+def test_keep_errors_are_sanitized_and_return_502(keep_user, keep_api, caplog, failure_stage):
+    keep, _ = keep_api
+    keep.all.side_effect = lambda: [checklist("Grocery List")]
+    keep_user.post("/api/grocery", json={"name": "Apples"}).raise_for_status()
+    getattr(keep, failure_stage).side_effect = RuntimeError(f"private: {EMAIL} {ENV_TOKEN}")
+
+    adapter = get_keep_client()
+    sample = KeepSyncSnapshot(grocery=[{"name": "Apples"}])
+    with pytest.raises(IntegrationUnavailable, match=r"^Google Keep sync could not be completed\.$") as exc:
+        adapter.sync(EMAIL, KeepLists(), sample)
+    assert exc.value.__suppress_context__
+
+    response = keep_user.post(RUN)
+    assert response.status_code == 502
+    assert response.json() == {"detail": "Google Keep sync failed. Try again or check the adapter configuration."}
+    assert keep_user.get(CONFIG).json()["last_synced_at"] is None
+    assert names(keep_user, "grocery") == {"Apples"}
+    assert ENV_TOKEN not in caplog.text and EMAIL not in caplog.text

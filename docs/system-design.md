@@ -75,7 +75,7 @@ flowchart LR
 
 Checking off a grocery item moves it out of the active grocery list and into the pantry. Checking off a pantry item as used up moves it back to the grocery list. Group list entries by category, keep quantities and pricing details where available, and estimate the grocery total from item prices multiplied by quantities.
 
-The live Keep list-sync adapter is still pending. `./setup.sh` (with `scripts/keep_token_helper.py` interactively) can configure `KEEP_EMAIL` and `KEEP_MASTER_TOKEN`, and `POST /api/setup/test/keep` can verify Keep authentication without downloading notes. The target sync flow is to sync `Grocery List`, `Pantry List`, and `MealPlannerMains` in both directions, using timestamps and per-user list mappings in `sync_state`. Alexa lists are out of scope.
+`./setup.sh` (with `scripts/keep_token_helper.py` interactively) can configure `KEEP_EMAIL` and `KEEP_MASTER_TOKEN`, and `POST /api/setup/test/keep` can verify Keep authentication without downloading notes. The matching Google account can run live sync from Settings. PantryDB merges inventory with the configured grocery and pantry checklists and imports unchecked entries from the mains checklist. Checklist titles are matched case-insensitively, and missing checklists do not clear the corresponding local lists. Alexa lists are out of scope.
 
 ### Cart approval
 

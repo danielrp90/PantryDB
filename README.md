@@ -129,11 +129,13 @@ to run bounded 5-second live probes against configured providers
 - **Google Keep:** `./setup.sh` can invoke `scripts/keep_token_helper.py`
   interactively (requires `gpsoauth`) to exchange a short-lived `oauth2_4/...`
   OAuth token for `KEEP_MASTER_TOKEN`, and **Settings → Setup Checklist** can
-  test Keep authentication via `POST /api/setup/test/keep` when `gkeepapi` is
-  installed in the backend environment (the default backend image omits
-  `gkeepapi`). The bidirectional Keep list-sync adapter itself remains
-  unconfigured. Manual lists, saved recipes, meal planning, and iCalendar
-  export work without external adapters.
+  test Keep authentication via `POST /api/setup/test/keep`. The backend image
+  includes the Keep adapter. Sign in to PantryDB with the Google account
+  matching the configured Keep email and choose **Settings → Google Keep →
+  Sync now**. Checklist titles are matched without regard to case or
+  surrounding spaces; checked grocery items move to PantryDB's pantry.
+  Manual lists, saved recipes, meal planning, and iCalendar export work
+  without external adapters.
 
 ## Tests and CI
 

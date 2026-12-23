@@ -1,15 +1,23 @@
 """Contracts between PantryDB's API and replaceable external adapters.
 
-The defaults do not contact external services. A real adapter can raise
+Unconfigured adapters do not contact external services. A real adapter can raise
 IntegrationUnavailable for upstream failures; the API translates it to a
 user-facing error. FastAPI's dependency hooks are also usable in tests.
 """
 
+from __future__ import annotations
+
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated, Literal, Protocol
+from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 
 from pydantic import BaseModel, Field, HttpUrl, JsonValue, StringConstraints, model_validator
+
+from .app_settings import MergedConfig, get_merged_config
+from .db import DB
+
+if TYPE_CHECKING:
+    from gkeepapi.node import List, ListItem, TopLevelNode
 
 ProviderName = Literal["azure_standard", "kroger"]
 ListName = Literal["pantry", "grocery"]
@@ -152,14 +160,170 @@ class StubGroceryProvider:
         return []
 
 
-class StubKeepSyncClient:
+class _KeepRow(BaseModel):
+    name: Name
+    checked: bool
+
+
+class _KeepListCursor(BaseModel):
+    note_id: str
+    rows: dict[str, _KeepRow] = Field(default_factory=dict)
+
+
+_OTHER_KEEP_LIST: dict[ListName, ListName] = {"grocery": "pantry", "pantry": "grocery"}
+
+
+def _keep_destination(source: ListName, row: _KeepRow) -> ListName:
+    return _OTHER_KEEP_LIST[source] if row.checked else source
+
+
+class GKeepSyncClient:
+    def __init__(self, config: MergedConfig):
+        self.config = config
+
     def is_configured(self, user_email: str) -> bool:
-        return False
+        return (
+            self.config.is_provider_configured("keep")
+            and not self.config.dev_auth_enabled
+            and self.config.keep_email.casefold() == user_email.strip().casefold()
+        )
 
     def sync(
         self, user_email: str, lists: KeepLists, snapshot: KeepSyncSnapshot,
     ) -> KeepSyncResult:
-        return KeepSyncResult(status="not_configured", message="Google Keep sync is not configured.")
+        if not self.is_configured(user_email):
+            return KeepSyncResult(status="not_configured", message="Google Keep sync is not configured.")
+        try:
+            import gkeepapi
+
+            keep = gkeepapi.Keep()
+            keep.authenticate(self.config.keep_email, self.config.keep_master_token)
+            notes = self._match_notes(lists, keep.all(), gkeepapi.node.List)
+            merged, changed = self._merge(notes, snapshot)
+            if changed:
+                keep.sync()
+        except IntegrationUnavailable:
+            raise
+        except Exception:
+            raise IntegrationUnavailable("Google Keep sync could not be completed.") from None
+
+        return KeepSyncResult(status="synced", message="Google Keep sync completed.", snapshot=merged)
+
+    @staticmethod
+    def _match_notes(
+        lists: KeepLists, notes: list[TopLevelNode], list_type: type[List],
+    ) -> dict[str, List]:
+        titles = {title.strip().casefold(): role for role, title in lists.model_dump().items()}
+        if len(titles) != 3:
+            raise IntegrationUnavailable("Google Keep list titles must be distinct.")
+        matched = {}
+        for note in notes:
+            if not isinstance(note, list_type) or note.trashed or note.deleted:
+                continue
+            role = titles.get(note.title.strip().casefold())
+            if role is None:
+                continue
+            if role in matched:
+                raise IntegrationUnavailable("More than one Google Keep list has a configured title.")
+            matched[role] = note
+        return matched
+
+    @staticmethod
+    def _merge(notes: dict[str, List], snapshot: KeepSyncSnapshot) -> tuple[KeepSyncSnapshot, bool]:
+        from .items import normalize
+
+        local: dict[ListName, dict[str, KeepItem]] = {role: {} for role in _OTHER_KEEP_LIST}
+        merged: dict[ListName, dict[str, KeepItem]] = {role: {} for role in _OTHER_KEEP_LIST}
+        unmatched_duplicates: dict[ListName, list[KeepItem]] = {role: [] for role in _OTHER_KEEP_LIST}
+        for role, items in local.items():
+            for item in getattr(snapshot, role):
+                key = normalize(item.name)
+                if key in items and role not in notes:
+                    unmatched_duplicates[role].append(item)
+                else:
+                    items.setdefault(key, item)
+        cursor: dict[str, _KeepListCursor] = {}
+        previous = snapshot.cursor.get("keep_lists")
+        previous = previous if isinstance(previous, dict) else {}
+        changed = False
+        remote: list[tuple[ListName, ListItem, _KeepRow, _KeepRow | None]] = []
+        removed: set[tuple[ListName, str]] = set()
+        for role in _OTHER_KEEP_LIST:
+            if role not in notes:
+                continue
+            note = notes[role]
+            old = _KeepListCursor.model_validate(previous[role]) if role in previous else None
+            cursor[role] = _KeepListCursor(note_id=note.id)
+            prior = old.rows if old and old.note_id == note.id else {}
+            present = set()
+            for item in note.items:
+                if item.trashed:
+                    continue
+                name = item.text.strip()
+                if not name or len(name) > 200:
+                    continue
+                present.add(item.id)
+                row = _KeepRow(name=name, checked=item.checked)
+                remote.append((role, item, row, prior.get(item.id)))
+            for item_id, row in prior.items():
+                if item_id not in present:
+                    removed.add((_keep_destination(role, row), normalize(row.name)))
+
+        observed = {(_keep_destination(role, row), normalize(row.name)) for role, _, row, _ in remote}
+        for destination, key in removed - observed:
+            local[destination].pop(key, None)
+
+        for role, item, row, prior in sorted(remote, key=lambda entry: entry[3] is None or entry[2] == entry[3]):
+            destination = _keep_destination(role, row)
+            other = _OTHER_KEEP_LIST[destination]
+            key = normalize(row.name)
+            if key in merged[destination]:
+                continue
+
+            if prior is not None and row == prior and key not in local[destination]:
+                if key in local[other] and (other, key) not in observed and key not in merged[other]:
+                    item.checked = not row.checked
+                    row.checked = item.checked
+                    destination = other
+                    changed = True
+                else:
+                    item.delete()
+                    changed = True
+                    continue
+
+            entry = None
+            if prior and row != prior:
+                entry = local[_keep_destination(role, prior)].pop(normalize(prior.name), None)
+            if entry is None and row.checked and prior is None and (role, key) not in observed:
+                entry = local[role].pop(key, None)
+            existing = local[destination].pop(key, None)
+            entry = entry or existing or KeepItem(name=row.name)
+            merged[destination][key] = entry.model_copy(update={"name": row.name})
+            cursor[role].rows[item.id] = row
+
+        for role, items in local.items():
+            for key, item in items.items():
+                if key in merged[role]:
+                    continue
+                merged[role][key] = item
+                if role in notes:
+                    remote_item = notes[role].add(item.name)
+                    cursor[role].rows[remote_item.id] = _KeepRow(name=item.name, checked=False)
+                    changed = True
+
+        mains = snapshot.mains
+        if "mains" in notes:
+            mains = list({
+                normalize(name): name
+                for item in notes["mains"].items
+                if not item.trashed and not item.checked and (name := item.text.strip()) and len(name) <= 200
+            }.values())
+        return KeepSyncSnapshot(
+            pantry=[*merged["pantry"].values(), *unmatched_duplicates["pantry"]],
+            grocery=[*merged["grocery"].values(), *unmatched_duplicates["grocery"]],
+            mains=mains,
+            cursor={"keep_lists": {role: state.model_dump() for role, state in cursor.items()}},
+        ), changed
 
 
 class StubRecipeProvider:
@@ -193,7 +357,11 @@ def get_grocery_providers() -> dict[ProviderName, GroceryProvider]:
 
 
 def get_keep_client() -> KeepSyncClient:
-    return StubKeepSyncClient()
+    return GKeepSyncClient(get_merged_config())
+
+
+def configured_keep_client(db: DB) -> KeepSyncClient:
+    return GKeepSyncClient(get_merged_config(db, allow_unavailable=True))
 
 
 def get_recipe_provider() -> RecipeProvider:

@@ -54,10 +54,8 @@ button refreshes `GET /api/setup/status` locally without contacting Google,
 while the five provider **Test connection** buttons call
 `POST /api/setup/test/{provider}` to run 5-second live probes against
 configured integrations (`azure_standard`, `kroger`, `themealdb`, `ollama`, and
-`keep`; the Keep probe runs an isolated `gkeepapi` auth check without
-downloading notes and requires `gkeepapi` to be installed in the backend
-environment, as the default backend image in `backend/Dockerfile` and
-`backend/requirements.txt` omits it). Follow
+`keep`; the Keep probe runs an isolated auth check using the backend image's
+`gkeepapi` without downloading notes). Follow
 [AT-1](acceptance-test-plan.md#at-1-local-stack-boot--postgres-persistence)
 to check that list data survives `docker compose restart`.
 
