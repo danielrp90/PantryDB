@@ -1,9 +1,12 @@
 import base64
 import json
+import logging
 import os
 import subprocess
 import sys
 from pathlib import Path
+from threading import Event, Thread
+from time import monotonic
 
 import httpx
 import pytest
@@ -79,15 +82,17 @@ def test_status_is_local_and_unconfigured_test_does_not_probe(monkeypatch, provi
 ])
 def test_public_api_and_ollama_probes(monkeypatch, mock_http, provider, host, path, params, payload):
     configure(monkeypatch, provider)
-    clock = iter((1, 1, 1.125))
-    monkeypatch.setattr(health, "monotonic", lambda: next(clock))
+    now = 1
+    monkeypatch.setattr(health, "monotonic", lambda: now)
 
     def handle(request):
+        nonlocal now
         assert request.method == "GET"
         assert request.url.host == host
         assert request.url.raw_path.split(b"?")[0].decode() == path
         assert dict(request.url.params) == params
         assert request.extensions["timeout"]["read"] == 5
+        now += 0.125
         return httpx.Response(200, json=payload)
 
     mock_http(handle)
@@ -162,6 +167,68 @@ def test_kroger_requests_share_total_deadline(
         assert result.message == "Provider check timed out."
 
 
+def test_http_probe_stops_waiting_for_trickling_body(monkeypatch):
+    configure(monkeypatch, "azure_standard")
+    monkeypatch.setattr(health, "PROBE_TIMEOUT", 0.15)
+    reading = Event()
+    closed = Event()
+    done = Event()
+
+    class Trickle(httpx.SyncByteStream):
+        def __iter__(self):
+            reading.set()
+            try:
+                for _ in range(100):
+                    if closed.wait(0.01):
+                        return
+                    yield b" "
+                yield b"[]"
+            finally:
+                done.set()
+
+    class Transport(httpx.MockTransport):
+        def close(self):
+            closed.set()
+
+    transport = Transport(lambda _: httpx.Response(200, stream=Trickle()))
+    monkeypatch.setattr(health, "Client", lambda **kwargs: httpx.Client(transport=transport, **kwargs))
+    start = monotonic()
+    result = health.LiveProviderHealthChecker().test("azure_standard")
+    assert monotonic() - start < 0.75
+    assert result.status == "error"
+    assert result.message == "Provider check timed out."
+    assert reading.is_set()
+    assert closed.wait(1)
+    assert done.wait(1)
+
+
+def test_themealdb_probe_does_not_log_api_key(monkeypatch, mock_http, caplog):
+    configure(monkeypatch, "themealdb")
+    request_seen = Event()
+    other_log_emitted = Event()
+
+    def handle(request):
+        assert b"/private-meal%2Fkey/" in request.url.raw_path
+        request_seen.set()
+        assert other_log_emitted.wait(1)
+        return httpx.Response(200, json={"meals": None})
+
+    def log_concurrently():
+        if request_seen.wait(1):
+            logging.getLogger("httpx").info("Unrelated HTTPX log")
+            other_log_emitted.set()
+
+    mock_http(handle)
+    with caplog.at_level(logging.INFO, logger="httpx"):
+        log_thread = Thread(target=log_concurrently)
+        log_thread.start()
+        result = health.LiveProviderHealthChecker().test("themealdb")
+        log_thread.join()
+    assert result.status == "ok"
+    assert "Unrelated HTTPX log" in caplog.text
+    assert "private-meal" not in caplog.text
+
+
 @pytest.mark.parametrize("provider", HTTP_PROVIDERS)
 @pytest.mark.parametrize("failure", ["timeout", "http", "payload", "deep_json"])
 def test_http_probe_errors_are_sanitized(monkeypatch, mock_http, provider, failure):
@@ -194,7 +261,8 @@ def test_http_probe_errors_are_sanitized(monkeypatch, mock_http, provider, failu
     ("llama3.2", [{"name": "registry.ollama.ai/library/llama3.2:latest"}], "ok"),
     ("registry.ollama.ai/llama3.2", [{"name": "llama3.2:latest"}], "error"),
     ("team/llama3.2", [{"name": "llama3.2:latest"}], "error"),
-    ("team/llama3.2", [{"name": "registry.ollama.ai/team/llama3.2:latest"}], "error"),
+    ("team/llama3.2", [{"name": "registry.ollama.ai/team/llama3.2:latest"}], "ok"),
+    ("registry.ollama.ai/team/model", [{"name": "team/model:latest"}], "ok"),
     ("registry.example.test/library/llama3.2", [{"name": "llama3.2:latest"}], "error"),
     ("registry:5000/team/model", [{"model": "registry:5000/team/model:latest"}], "ok"),
     ("private-model:latest", [{"name": "private-model"}], "ok"),

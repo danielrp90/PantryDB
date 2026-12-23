@@ -1,7 +1,11 @@
 import json
+import logging
 import os
 import subprocess
 import sys
+from concurrent.futures import Future
+from contextlib import suppress
+from threading import Event, Thread, get_ident
 from time import monotonic
 
 from httpx import Client, HTTPError, InvalidURL, Request, Timeout, TimeoutException
@@ -45,17 +49,50 @@ def _probe_http(provider: SetupProviderName, deadline: float) -> None:
         request.extensions["timeout"] = Timeout(_remaining(deadline)).as_dict()
 
     base_url = "https://api.kroger.com" if provider == "kroger" else ""
-    with Client(base_url=base_url, timeout=PROBE_TIMEOUT, follow_redirects=False,
-                event_hooks={"request": [set_request_timeout]}) as client:
-        match provider:
-            case "azure_standard":
-                _probe_azure(client)
-            case "kroger":
-                _probe_kroger(client)
-            case "themealdb":
-                TheMealDBProvider(client=client, timeout=PROBE_TIMEOUT).search("chicken")
-            case "ollama":
-                _probe_ollama(client)
+    result = Future()
+    cancelled = Event()
+    client = None
+
+    def run():
+        nonlocal client
+        try:
+            with Client(base_url=base_url, timeout=PROBE_TIMEOUT, follow_redirects=False,
+                        event_hooks={"request": [set_request_timeout]}) as active_client:
+                client = active_client
+                if not cancelled.is_set():
+                    _run_http_probe(provider, active_client)
+        except BaseException as exc:
+            result.set_exception(exc)
+        else:
+            result.set_result(None)
+
+    worker = Thread(target=run, daemon=True)
+    _remaining(deadline)
+    worker.start()
+    worker.join(timeout=max(0, deadline - monotonic()))
+    if worker.is_alive():
+        cancelled.set()
+        if client is not None:
+            # Closing the transport must not extend the caller's deadline.
+            def close():
+                with suppress(Exception):
+                    client.close()
+
+            Thread(target=close, daemon=True).start()
+        raise TimeoutException("Provider deadline expired.")
+    result.result()
+
+
+def _run_http_probe(provider: SetupProviderName, client: Client) -> None:
+    match provider:
+        case "azure_standard":
+            _probe_azure(client)
+        case "kroger":
+            _probe_kroger(client)
+        case "themealdb":
+            _probe_themealdb(client)
+        case "ollama":
+            _probe_ollama(client)
 
 
 def _probe_azure(client: Client) -> None:
@@ -79,11 +116,26 @@ def _probe_kroger(client: Client) -> None:
 
 
 def _model_tag(model: str) -> str:
-    if model.count("/") == 2:
-        model = model.removeprefix("registry.ollama.ai/library/")
-    elif model.count("/") == 1:
+    qualified = model.removeprefix("registry.ollama.ai/")
+    if "/" in qualified:
+        model = qualified
+    if model.count("/") == 1:
         model = model.removeprefix("library/")
     return model if ":" in model.rsplit("/", 1)[-1] else f"{model}:latest"
+
+
+def _probe_themealdb(client: Client) -> None:
+    logger = logging.getLogger("httpx")
+    probe_thread = get_ident()
+
+    def allow_other_threads(_record: logging.LogRecord) -> bool:
+        return get_ident() != probe_thread
+
+    logger.addFilter(allow_other_threads)
+    try:
+        TheMealDBProvider(client=client, timeout=PROBE_TIMEOUT).search("chicken")
+    finally:
+        logger.removeFilter(allow_other_threads)
 
 
 def _probe_ollama(client: Client) -> None:
