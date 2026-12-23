@@ -218,6 +218,23 @@ def test_setup_preserves_legacy_ollama_model(wizard):
     assert env_lines(wizard)["OLLAMA_MODEL"] == "mistral"
 
 
+def test_setup_can_return_from_tailscale_to_local_demo(wizard):
+    (wizard / ".env").write_text(
+        "GOOGLE_CLIENT_ID=public-id\n"
+        "CORS_ORIGINS=http://localhost:3000,https://pantry.example.ts.net\n"
+        "SECURE_COOKIES=true\n"
+        "DEV_AUTH_ENABLED=false\n"
+    )
+    result = run_wizard(wizard, ["n", "", "", "n", "y", *([""] * 6)])
+    assert result.returncode == 0, result.stderr
+    assert "Keep HTTPS-only cookies (SECURE_COOKIES) enabled?" in result.stdout
+    assert "Enable local demo sign-in instead of Google?" in result.stdout
+    values = env_lines(wizard)
+    assert values["GOOGLE_CLIENT_ID"] == ""
+    assert values["SECURE_COOKIES"] == "false"
+    assert values["DEV_AUTH_ENABLED"] == "true"
+
+
 @pytest.mark.parametrize("helper_output", [
     json.dumps({"email": "private@example.test", "master_token": "private-token"}),
     "KEEP_EMAIL=private@example.test\nKEEP_MASTER_TOKEN=private-token",

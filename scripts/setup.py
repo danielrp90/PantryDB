@@ -204,6 +204,8 @@ def configure(root, rotate_secrets):
         origin = tailscale_origin(extra_origin)
         origins = ",".join(dict.fromkeys([*origins.split(","), origin]))
         secure = True
+    elif secure:
+        secure = confirm("Keep HTTPS-only cookies (SECURE_COOKIES) enabled?", True)
     updates["CORS_ORIGINS"] = origins
     updates["SECURE_COOKIES"] = str(secure).lower()
     demo = not updates["GOOGLE_CLIENT_ID"] and not secure and confirm(
