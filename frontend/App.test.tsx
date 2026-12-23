@@ -728,9 +728,9 @@ describe('recipes and meal planner', () => {
 
 describe('settings', () => {
   it('changes the provider, configures Keep lists, and shows the sync result', async () => {
-    const keep = keepConfig;
+    const keep = { ...keepConfig, configured: true };
     const api = fakeApi({ routes: {
-      'GET /setup/status': success(setupStatus),
+      'GET /setup/status': success({ ...setupStatus, providers: { ...setupStatus.providers, keep: integrationCheck('keep', 'ok', 17) } }),
       'GET /settings/grocery-provider': success({ provider: 'azure_standard' }),
       'PUT /settings/grocery-provider': (body) => [200, body],
       'GET /sync/keep/config': success(keep),
@@ -749,8 +749,10 @@ describe('settings', () => {
     expect(await screen.findByText('Google Keep list titles saved.')).toBeInTheDocument();
     expect(api.request('/sync/keep/config', 'PUT')?.body).toEqual({ pantry: 'My Pantry', grocery: 'Grocery List', mains: 'MealPlannerMains' });
     click('Sync now');
-    expect(await screen.findByText('Keep is not configured.')).toBeInTheDocument();
+    expect(await screen.findByText('No lists were synced. Keep sync is not enabled on the server for this account.')).toBeInTheDocument();
     expect(api.request('/sync/keep/run', 'POST')).toEqual({ body: undefined });
+    expect(row('Google Keep').getByText('Connected')).toBeInTheDocument();
+    expect(row('Google Keep').getByRole('button', { name: 'Sync now' })).toBeDisabled();
   });
 
   async function openChecklist(routes: Record<string, Handler>) {
@@ -847,7 +849,68 @@ describe('settings', () => {
     expect(api.request('/setup/test/keep', 'POST')).toEqual({ body: undefined });
   });
 
-  it('shows Reconnect after sync fails and refreshes the lists and Keep config after a successful sync', async () => {
+  it('keeps sync disabled when the adapter is unavailable despite a configured Keep check', async () => {
+    const { api } = await openChecklist({
+      'GET /setup/status': success({ ...setupStatus, providers: { ...setupStatus.providers, keep: integrationCheck('keep', 'ok') } }),
+    });
+    const keep = within(await screen.findByRole('article', { name: 'Google Keep' }));
+    expect(await keep.findByText('Keep sync is not enabled on the server for this account.')).toBeInTheDocument();
+    expect(keep.getByText('Configured')).toBeInTheDocument();
+    const sync = keep.getByRole('button', { name: 'Sync now' });
+    expect(sync).toBeDisabled();
+    fireEvent.click(sync);
+    expect(api.request('/sync/keep/run', 'POST')).toBeUndefined();
+  });
+
+  const keepFailures: { failure: string; handler: Handler; message: string }[] = [
+    {
+      failure: 'an expired session',
+      handler: () => [401, { detail: 'raw session failure' }],
+      message: 'Your PantryDB session expired. Sign in again and retry.',
+    },
+    {
+      failure: 'a network error',
+      handler: () => { throw new TypeError('raw network failure'); },
+      message: 'Could not complete the request. Check that the PantryDB server is running and try again.',
+    },
+    {
+      failure: 'a server error',
+      handler: () => [500, { detail: 'raw server failure' }],
+      message: 'Could not complete the request. Check that the PantryDB server is running and try again.',
+    },
+  ];
+  describe.each([
+    { action: 'Test connection', path: '/setup/test/keep' },
+    { action: 'Sync now', path: '/sync/keep/run' },
+  ])('Google Keep $action', ({ action, path }) => {
+    it.each(keepFailures)('handles $failure without telling the user to reconnect Keep', async ({ handler, message }) => {
+      const { api, checklist } = await openChecklist({
+        'GET /setup/status': success({ ...setupStatus, providers: { ...setupStatus.providers, keep: integrationCheck('keep', 'ok', 17) } }),
+        'GET /sync/keep/config': success({ ...keepConfig, configured: true }),
+        ['POST ' + path]: handler,
+      });
+      await screen.findByLabelText('Pantry list title');
+      const keep = within(await screen.findByRole('article', { name: 'Google Keep' }));
+      fireEvent.click(keep.getByRole('button', { name: action }));
+      expect(await screen.findByRole('alert')).toHaveTextContent(message);
+      expect(api.request(path, 'POST')).toBeDefined();
+      expect(keep.getByText('Connected')).toBeInTheDocument();
+      expect(keep.getByText('17 ms')).toBeInTheDocument();
+      expect(checklist.queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.queryByText(/raw .* failure/)).not.toBeInTheDocument();
+    });
+  });
+
+  it('shows Reconnect when the backend returns a Keep connection error', async () => {
+    const { checklist } = await openChecklist({ 'POST /setup/test/keep': success(integrationCheck('keep', 'error')) });
+    const keep = within(await screen.findByRole('article', { name: 'Google Keep' }));
+    expect(checklist.queryByRole('alert')).not.toBeInTheDocument();
+    fireEvent.click(keep.getByRole('button', { name: 'Test connection' }));
+    expect(await checklist.findByRole('alert')).toHaveTextContent('Reconnect Google Keep');
+    expect(keep.getByText('Needs attention')).toBeInTheDocument();
+  });
+
+  it('reports a failed sync without showing Reconnect and refreshes lists and Keep config after a successful sync', async () => {
     let synced = false;
     const { checklist } = await openChecklist({
       'GET /sync/keep/config': () => [200, { ...keepConfig, configured: true, last_synced_at: synced ? '2026-01-01T12:00:00Z' : null }],
@@ -855,13 +918,14 @@ describe('settings', () => {
       'POST /sync/keep/run': () => {
         if (synced) return [200, { status: 'synced' }];
         synced = true;
-        return [502, { detail: 'raw token expiration error' }];
+        return [502, { detail: 'raw upstream failure' }];
       },
     });
     const keep = within(await screen.findByRole('article', { name: 'Google Keep' }));
     fireEvent.click(keep.getByRole('button', { name: 'Sync now' }));
-    expect(await checklist.findByRole('alert')).toHaveTextContent('Reconnect Google Keep');
-    expect(checklist.queryByText(/raw token expiration error/)).not.toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not complete the request.');
+    expect(checklist.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByText(/raw upstream failure/)).not.toBeInTheDocument();
     fireEvent.click(keep.getByRole('button', { name: 'Sync now' }));
     expect(await screen.findByText('Google Keep sync completed.')).toBeInTheDocument();
     expect(await screen.findByText(/Last synced:/)).toBeInTheDocument();

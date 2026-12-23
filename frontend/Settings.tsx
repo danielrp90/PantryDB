@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
-  api, storeNames, type KeepConfig, type KeepLists, type Provider,
+  api, ApiError, storeNames, type KeepConfig, type KeepLists, type Provider,
   type ProviderCheck, type SetupProvider, type SetupStatus,
 } from './api';
 
@@ -15,6 +15,13 @@ const setupHints: Record<SetupProvider, string> = {
 };
 type CheckStatus = Pick<ProviderCheck, 'status' | 'latency_ms'>;
 const setupUnavailable = 'Could not load setup status. Check that the PantryDB server is running and try again.';
+const keepSyncUnavailable = 'Keep sync is not enabled on the server for this account.';
+
+function requestFailure(failure: unknown) {
+  return failure instanceof ApiError && failure.status === 401
+    ? 'Your PantryDB session expired. Sign in again and retry.'
+    : 'Could not complete the request. Check that the PantryDB server is running and try again.';
+}
 
 function SetupBadge({ status, children }: { status: CheckStatus['status']; children: string }) {
   return <span className="setup-badge" data-status={status}>{children}</span>;
@@ -100,9 +107,12 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
             return current || check.status === 'error' || (checks.keep ?? setup?.providers.keep)?.status === 'error';
           });
         }
-      } catch {
-        setChecks((current) => ({ ...current, [name]: { status: 'error', latency_ms: null } }));
-        if (name === 'keep') setKeepNeedsReconnect(true);
+      } catch (failure) {
+        if (name === 'keep' || (failure instanceof ApiError && failure.status === 401)) {
+          setError(requestFailure(failure));
+        } else {
+          setChecks((current) => ({ ...current, [name]: { status: 'error', latency_ms: null } }));
+        }
       }
     });
   }
@@ -112,20 +122,23 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
       let result: { status: 'synced' | 'not_configured' };
       try {
         result = await api('/sync/keep/run', 'POST');
-      } catch {
-        setChecks((current) => ({ ...current, keep: { status: 'error', latency_ms: null } }));
-        setKeepNeedsReconnect(true);
+      } catch (failure) {
+        setError(requestFailure(failure));
         return;
       }
       const synced = result.status === 'synced';
-      setChecks((current) => ({ ...current, keep: { status: synced ? 'ok' : 'not_configured', latency_ms: null } }));
-      if (synced) setKeepNeedsReconnect(false);
-      else if (setup?.providers.keep.status === 'error') setKeepNeedsReconnect(true);
-      setNotice(synced ? 'Google Keep sync completed.' : 'Keep is not configured.');
+      if (synced) {
+        setChecks((current) => ({ ...current, keep: { status: 'ok', latency_ms: null } }));
+        setKeepNeedsReconnect(false);
+        setNotice('Google Keep sync completed.');
+      } else {
+        setKeep((current) => current && { ...current, configured: false });
+        setNotice('No lists were synced. ' + keepSyncUnavailable);
+      }
       await Promise.all([
         synced && refreshLists(),
         api<KeepConfig>('/sync/keep/config').then((value) => {
-          setKeep(value);
+          setKeep(synced ? value : { ...value, configured: false });
           setKeepError('');
         }).catch(() => setKeepError('Could not refresh Google Keep list settings. Reload the page to try again.')),
       ]);
@@ -172,10 +185,11 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
               </div>
               <p className="muted">{check.status !== 'ok' ? setupHints[name]
                 : check.latency_ms === null ? 'Settings are present; no connection timing was reported.' : 'The connection test passed.'}</p>
+              {name === 'keep' && keep && !keep.configured && <p className="muted">{keepSyncUnavailable}</p>}
             </div>
             <div className="actions">
               <button className="secondary" disabled={busy} onClick={() => testProvider(name)}>Test connection</button>
-              {name === 'keep' && <button disabled={busy} onClick={syncKeep}>Sync now</button>}
+              {name === 'keep' && <button disabled={busy || !keep?.configured} onClick={syncKeep}>Sync now</button>}
             </div>
           </article>;
         })}
