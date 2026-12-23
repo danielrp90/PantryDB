@@ -1,11 +1,12 @@
 # PantryDB deployment and configuration
 
 These instructions apply to the Docker Compose stack on `main`. The local
-stack requires no paid services. The legacy SQL Server scripts are not part of
-the running stack.
+stack requires no paid services. PostgreSQL replaces SQL Server and does not
+automatically import legacy data.
 
-For a private Oracle Cloud deployment with Tailscale HTTPS and encrypted
-Google Drive backups, see the [Oracle and Tailscale runbook](oracle-tailscale-runbook.md).
+For the complete $0 stack, see the [free-tier configuration guide](free-tier-configuration.md).
+For VM setup and operational commands, see the
+[Oracle and Tailscale runbook](oracle-tailscale-runbook.md).
 
 ## Local deployment: Docker Compose
 
@@ -123,11 +124,12 @@ with a one-hour cache (including 404s) instead of paging `/categories`.
 
 ### External recipe search
 
-Daniel chose [TheMealDB](https://www.themealdb.com/) (free, public key `1`)
-in place of AllRecipes (blocked; paid API only).
+Daniel chose [TheMealDB](https://www.themealdb.com/) in place of AllRecipes
+(blocked; paid API only).
 The setup wizard enables it by default. Change `THEMEALDB_ENABLED` in `.env`
-and apply it with `docker compose up -d`. No key configuration is needed for
-personal use: set `THEMEALDB_API_KEY` in `.env` only to override the public key `1`.
+and apply it with `docker compose up -d`. PantryDB defaults to key `1` if
+`THEMEALDB_API_KEY` is unset. TheMealDB documents this as a
+[development and educational test key](https://www.themealdb.com/api.php).
 
 `GET /api/recipes/search?q=...` returns matching saved recipes. With TheMealDB
 enabled, it also searches TheMealDB for nonblank
@@ -145,74 +147,6 @@ validates pushes and pull requests to `main` across three jobs:
 - **Frontend checks:** Node 22, `npm ci`, `npm run typecheck`, `npm test`, and
   `npm run build` in `frontend/`.
 - **Docker Compose config:** `docker compose --env-file .env.example config --quiet`.
-
-## Legacy Python prototype
-
-To run the legacy scripts separately, install the packages they need:
-`requests`, `pyodbc` (also requires a system SQL Server ODBC driver),
-`gkeepapi`, `python-allrecipes` (imported as `allrecipes`), `google-auth`,
-and `google-api-python-client`.
-The separate `MealPickerGUI.py` demo needs Python's `tkinter` module and
-system Tk support.
-
-### Configuration reference
-
-`Utility.py` loads `config.ini` next to the module by default.
-`Utilities(config_file=...)` accepts a custom path when called from Python,
-but the legacy script entry points do not expose that option. The rebuild
-stack uses environment variables rather than these INI sections.
-
-**`config.ini` is tracked in Git despite its `.gitignore` rule.** The
-checked-in file is incomplete. Use the sections needed by your script, and
-never stage or commit local credentials or tokens.
-
-| INI section | Keys read by the prototype |
-| --- | --- |
-| `[DB]` | `server`, `database`, `uid` |
-| `[GoogleKeep]` | `email`, `password` |
-| `[Kroger]` | `client_id`, `client_secret`, `scope`, `base_url`, `token_endpoint`, `product_endpoint` |
-| `[GoogleCalendar]` | `service_account_file`, `MealPlanner` |
-| `[AllRecipes]` | `remove_strings` |
-
-### SQL Server
-
-`DbApi.py` uses the first driver returned by `pyodbc.drivers()`. Make sure it
-is a SQL Server driver and run under a Windows identity that has access to
-the database: the connection uses `Trusted_Connection=Yes` even though it
-reads `uid`. It does not read a database password. The prototype expects
-`PantryList`, `GroceryList`, `ListUpdates`, `MealPlannerMains`, and
-`MealPlannerOptions` to exist. No schema bootstrap is shipped.
-
-### Integrations
-
-- **Google Keep:** `GoogleKeepApi.py` uses `gkeepapi.Keep.login` with the
-  legacy credentials. This is not PantryDB's Google Sign-In.
-- **Kroger:** `KrogerApi.py` obtains a token with the client-credentials
-  flow. `PantryUpdater.py` catches Kroger client initialization errors but
-  later accesses the client during enrichment, so omitting Kroger
-  configuration is not a reliable way to run pantry sync without it.
-- **Google Calendar:** `GoogleCalendarAPI.py` uses Calendar API v3. Under
-  `[GoogleCalendar]`, set `service_account_file` to the service-account JSON
-  path (relative paths are resolved beside `Utility.py`) and `MealPlanner`
-  to the target calendar ID. The service account needs access to that
-  calendar, including write permission for event changes.
-  `service_account_file.json` is a gitignored filename convention, not a
-  required name. `credentials.json` is also ignored, but no current script
-  reads it.
-- **AllRecipes:** `remove_strings` is a comma-separated list of words that
-  `AllRecipesApi.py` removes during ingredient normalization.
-- **TheMealDB:** The separate experiment in `RecipeFinder_MealDBApi.py` takes
-  an `api_key` constructor argument that defaults to `"1"`; it does not
-  read this key from the INI.
-
-### Local verification
-
-From the repository root, run the mocked Google Keep suite. It does not
-require live credentials.
-
-```sh
-python3 -m unittest tests.test_GoogleKeepApi
-```
 
 ## Secrets and security hygiene
 

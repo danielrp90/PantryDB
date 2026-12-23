@@ -3,7 +3,7 @@ import { api, ApiError, errorMessage, type RuntimeConfig, type User } from './ap
 
 type GoogleIdentity = {
   initialize(config: { client_id: string; callback: (response: { credential: string }) => void }): void;
-  renderButton(element: HTMLElement, options: { theme: string; size: string }): void;
+  renderButton(element: HTMLElement, options: { theme: string; size: string; width: number }): void;
 };
 declare global {
   interface Window { google?: { accounts: { id: GoogleIdentity } } }
@@ -44,11 +44,11 @@ function GoogleButton({ clientId, onCredential }: { clientId: string; onCredenti
       identity.initialize({ client_id: clientId, callback: ({ credential }) => {
         if (active) handler.current(credential);
       } });
-      identity.renderButton(element, { theme: 'outline', size: 'large' });
+      identity.renderButton(element, { theme: 'outline', size: 'large', width: 216 });
     }).catch((failure) => { if (active) setError(errorMessage(failure)); });
     return () => { active = false; element?.replaceChildren(); };
   }, [clientId]);
-  return <><div ref={container} />{error && <p role="alert">{error}</p>}</>;
+  return <><div className="google-signin" ref={container} />{error && <p role="alert">{error}</p>}</>;
 }
 
 export function useSession() {

@@ -45,10 +45,11 @@ if database != expected_database:
 }
 
 load_backup_remote() {
-    local config=${BACKUP_ENV_FILE:-/etc/pantrydb/backup.env}
-    require_private_file "$config"
+    backup_env_file=${BACKUP_ENV_FILE:-/etc/pantrydb/backup.env}
+    require_private_file "$backup_env_file"
+    [[ $backup_env_file == /* ]] || backup_env_file=$PWD/$backup_env_file
     # shellcheck source=/dev/null
-    source "$config"
+    source "$backup_env_file"
     [[ ${BACKUP_RCLONE_REMOTE:-} == ?*:?* ]] ||
         die 'BACKUP_RCLONE_REMOTE must name an rclone remote and a dedicated backup folder.'
     rclone_cmd=(rclone)
@@ -56,6 +57,56 @@ load_backup_remote() {
         require_private_file "$RCLONE_CONFIG"
         rclone_cmd+=(--config "$RCLONE_CONFIG")
     fi
+}
+
+is_dump_backup_name() {
+    [[ $1 =~ ^pantrydb-[0-9]{8}T[0-9]{6}Z\.dump\.age$ ]]
+}
+
+is_config_backup_name() {
+    [[ $1 =~ ^pantrydb-[0-9]{8}T[0-9]{6}Z\.config\.tar\.gz\.age$ ]]
+}
+
+backup_epoch() {
+    local stamp=${1:9:16}
+    date -u -d "${stamp:0:4}-${stamp:4:2}-${stamp:6:2} ${stamp:9:2}:${stamp:11:2}:${stamp:13:2}Z" +%s
+}
+
+declare -A backup_sizes=()
+
+load_backup_inventory() {
+    local files size name
+    files=$("${rclone_cmd[@]}" lsf --files-only --format sp "$BACKUP_RCLONE_REMOTE") ||
+        die 'Could not list PantryDB backups on the remote.'
+    backup_sizes=()
+    while IFS=';' read -r size name; do
+        if [[ $size =~ ^[1-9][0-9]*$ ]] && { is_dump_backup_name "$name" || is_config_backup_name "$name"; }; then
+            backup_sizes[$name]=$size
+        fi
+    done <<< "$files"
+}
+
+latest_dump_backup_name() {
+    local name latest=
+    for name in "${!backup_sizes[@]}"; do
+        is_dump_backup_name "$name" || continue
+        [[ $name > $latest ]] && latest=$name
+    done
+    printf '%s' "$latest"
+}
+
+latest_backup_pair() {
+    local now=$1 name prefix epoch latest=
+    for name in "${!backup_sizes[@]}"; do
+        is_dump_backup_name "$name" || continue
+        prefix=${name%.dump.age}
+        [[ $prefix > $latest && -n ${backup_sizes[$prefix.config.tar.gz.age]:-} ]] || continue
+        epoch=$(backup_epoch "$prefix" 2>/dev/null) || continue
+        (( epoch <= now )) || continue
+        latest=$prefix
+    done
+    [[ -n $latest ]] || return 1
+    printf '%s' "$latest"
 }
 
 wait_for_health() {
