@@ -1,6 +1,6 @@
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?Run ./setup.sh first}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run ./setup.sh first}
