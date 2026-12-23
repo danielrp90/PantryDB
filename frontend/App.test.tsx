@@ -1,0 +1,388 @@
+import '@testing-library/jest-dom/vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { App } from './App';
+import type { Item, ItemInput, ListName, MealPlan, Product, Recipe } from './api';
+
+const user = { id: 9, name: 'Daniel', email: 'daniel@example.com' };
+const item = (id: number, name: string, fields: Partial<Item> = {}): Item => ({
+  id, name, simple_id: name.toLowerCase(), quantity: '2', category: 'Produce',
+  product_id: null, price: null, size: null, unit_price: null, ...fields,
+});
+const product = (id: string, description: string, price: string): Product => ({
+  provider: 'azure_standard', provider_product_id: id, description, price, category: 'Grains',
+  size: '16 oz', unit_price: '0.125', size_unit: 'oz', stock_status: 'IN_STOCK',
+});
+type Handler = (body: unknown) => [status: number, data?: unknown];
+const success = (value: unknown): Handler => () => [200, value];
+const unavailable: Handler = () => [503, { detail: 'Not configured' }];
+
+function fakeApi(options: { signedIn?: boolean; grocery?: Item[]; pantry?: Item[]; routes?: Record<string, Handler> } = {}) {
+  let signedIn = options.signedIn ?? true;
+  let id = 100;
+  const items: Record<ListName, Item[]> = { grocery: [...(options.grocery ?? [])], pantry: [...(options.pantry ?? [])] };
+  const fetcher = vi.fn(async (url: string, request: RequestInit) => {
+    expect(request.credentials).toBe('include');
+    const path = url.replace(/^\/api/, '');
+    const method = request.method ?? 'GET';
+    const body = request.body ? JSON.parse(String(request.body)) : undefined;
+    const reply = (status: number, data?: unknown) => new Response(data === undefined ? null : JSON.stringify(data), { status });
+    const handler = options.routes?.[method + ' ' + path];
+    if (handler) return reply(...handler(body));
+    if (path === '/auth/me') return signedIn ? reply(200, user) : reply(401);
+    if (path === '/auth/config') return reply(200, { google_client_id: '', dev_auth_enabled: true });
+    if (path === '/auth/dev-login') { signedIn = true; return reply(200, user); }
+    if (path === '/auth/logout') { signedIn = false; return reply(204); }
+    if (path === '/grocery/summary') {
+      const categories: Record<string, number> = {};
+      for (const row of items.grocery) categories[row.category] = (categories[row.category] ?? 0) + Number(row.price ?? 0) * Number(row.quantity);
+      return reply(200, {
+        estimated_total: Object.values(categories).reduce((sum, value) => sum + value, 0).toFixed(2),
+        categories, unpriced_items: items.grocery.filter(({ price }) => price == null).length,
+      });
+    }
+    const match = /^\/(grocery|pantry)(?:\/(\d+))?(?:\/(check|enrich))?$/.exec(path);
+    if (match) {
+      const name = match[1] as ListName;
+      const index = items[name].findIndex((row) => row.id === Number(match[2]));
+      if (method === 'GET') return reply(200, items[name]);
+      const input = body as ItemInput;
+      if (method === 'POST' && !match[2]) {
+        const entry = item(++id, input.name, input);
+        items[name].push(entry);
+        return reply(201, entry);
+      }
+      if (index === -1) return reply(404, { detail: 'Item not found' });
+      if (match[3] === 'check') {
+        const [moved] = items[name].splice(index, 1);
+        items[name === 'grocery' ? 'pantry' : 'grocery'].push({ ...moved, id: ++id });
+        return reply(200, moved);
+      }
+      if (match[3] === 'enrich') {
+        items[name][index] = { ...items[name][index], price: '1.25', product_id: 80 };
+        return reply(200, items[name][index]);
+      }
+      if (method === 'PATCH') {
+        items[name][index] = { ...items[name][index], ...input };
+        return reply(200, items[name][index]);
+      }
+      if (method === 'DELETE') { items[name].splice(index, 1); return reply(204); }
+    }
+    throw new Error('Unexpected request: ' + method + ' ' + url);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  return {
+    request(url: string, method: string) {
+      const entry = fetcher.mock.calls.find(([path, request]) => path === '/api' + url && request.method === method);
+      return entry && { body: entry[1].body ? JSON.parse(String(entry[1].body)) : undefined };
+    },
+  };
+}
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+  vi.unstubAllGlobals();
+  delete window.google;
+});
+
+const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+const field = (label: string, value: string, scope: Pick<typeof screen, 'getByLabelText'> = screen) => fireEvent.change(scope.getByLabelText(label), { target: { value } });
+const row = (name: string) => within(screen.getByRole('article', { name }));
+const selectPage = (name: string | RegExp) => fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name }));
+
+describe('sign-in gate', () => {
+  it('requires sign-in, supports demo login and signs out', async () => {
+    const api = fakeApi({ signedIn: false });
+    render(<App />);
+    await screen.findByRole('button', { name: 'Local Demo Login' });
+    expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
+    click('Local Demo Login');
+    await screen.findByRole('heading', { name: 'Cart Decisions' });
+    expect(screen.getByText('Daniel')).toBeInTheDocument();
+    click('Sign out');
+    await screen.findByRole('button', { name: 'Local Demo Login' });
+    expect(api.request('/auth/logout', 'POST')).toBeDefined();
+  });
+
+  it('passes Google credentials to the API and reports an auth error', async () => {
+    let credential = (_response: { credential: string }) => {};
+    window.google = { accounts: { id: {
+      initialize({ client_id, callback }) { expect(client_id).toBe('example-client'); credential = callback; },
+      renderButton(element) {
+        const button = document.createElement('button');
+        button.textContent = 'Sign in with Google';
+        button.onclick = () => credential({ credential: 'test-google-token' });
+        element.append(button);
+      },
+    } } };
+    const api = fakeApi({ signedIn: false, routes: {
+      'GET /auth/config': success({ google_client_id: 'example-client', dev_auth_enabled: false }),
+      'POST /auth/google': () => [401, { detail: 'Google sign-in failed.' }],
+    } });
+    render(<App />);
+    await screen.findByRole('button', { name: 'Sign in with Google' });
+    click('Sign in with Google');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Google sign-in failed.');
+    expect(api.request('/auth/google', 'POST')?.body).toEqual({ credential: 'test-google-token' });
+    expect(screen.queryByRole('button', { name: 'Local Demo Login' })).not.toBeInTheDocument();
+  });
+});
+
+describe('lists', () => {
+  it('creates, edits, enriches, transfers, filters, and deletes grocery and pantry items', async () => {
+    fakeApi();
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Cart Decisions' });
+    selectPage('Grocery');
+    expect(screen.getByText('This list is empty.')).toBeInTheDocument();
+    field('Item name', 'Leeks');
+    field('Category', 'Produce');
+    click('Add item');
+    await screen.findByRole('article', { name: 'Leeks' });
+    fireEvent.click(row('Leeks').getByRole('button', { name: 'Edit' }));
+    field('Quantity', '2', row('Leeks'));
+    click('Save changes');
+    await waitFor(() => expect(row('Leeks').getByText(/Qty 2/)).toBeInTheDocument());
+    fireEvent.click(row('Leeks').getByRole('button', { name: 'Enrich' }));
+    expect(await screen.findByText('$2.50')).toBeInTheDocument();
+    click('Check off → Pantry');
+    await waitFor(() => expect(screen.queryByRole('article', { name: 'Leeks' })).not.toBeInTheDocument());
+    selectPage('Pantry');
+    expect(row('Leeks').getByText(/\$1.25 each/)).toBeInTheDocument();
+    field('Search pantry', 'unknown');
+    expect(screen.getByText('No items match your search.')).toBeInTheDocument();
+    field('Search pantry', '');
+    click('Running Low → Grocery');
+    await waitFor(() => expect(screen.queryByRole('article', { name: 'Leeks' })).not.toBeInTheDocument());
+    field('Item name', 'Salt');
+    click('Add item');
+    await screen.findByRole('article', { name: 'Salt' });
+    click('Edit');
+    field('Item name', 'Sea salt', row('Salt'));
+    click('Save changes');
+    await screen.findByRole('article', { name: 'Sea salt' });
+    click('Delete');
+    await waitFor(() => expect(screen.queryByRole('article', { name: 'Sea salt' })).not.toBeInTheDocument());
+    selectPage('Grocery');
+    click('Delete');
+    await waitFor(() => expect(screen.getByText('This list is empty.')).toBeInTheDocument());
+  });
+
+  it('shows mutation errors without discarding the item', async () => {
+    fakeApi({ pantry: [item(1, 'Rice')], routes: { 'DELETE /pantry/1': unavailable } });
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Cart Decisions' });
+    selectPage('Pantry');
+    click('Delete');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Not configured');
+    expect(screen.getByRole('article', { name: 'Rice' })).toBeInTheDocument();
+  });
+});
+
+describe('cart decisions', () => {
+  it('uses ranked matches, patches the chosen product and moves a purchase to the pantry', async () => {
+    const api = fakeApi({ grocery: [item(1, 'Rice')], routes: {
+      'POST /products/search': success([product('long', 'Long Grain Rice', '3.00'), product('short', 'Short Grain Rice', '2.00')]),
+      'POST /suggestions/items': success([{ item: 'Short Grain Rice', source: 'azure_standard', reason: 'Lower package price' }]),
+    } });
+    render(<App />);
+    await screen.findByRole('article', { name: 'Rice' });
+    expect(screen.getByRole('button', { name: 'Decisions 1' })).toBeInTheDocument();
+    click('Review All');
+    expect(await screen.findByText('AI Recommended')).toBeInTheDocument();
+    const candidates = screen.getAllByRole('radio');
+    expect(candidates[0]).toHaveAccessibleName(/Short Grain Rice.*Lower package price/);
+    expect(candidates[0]).not.toBeChecked();
+    expect(api.request('/products/search', 'POST')?.body).toEqual({ term: 'Rice' });
+    expect(api.request('/suggestions/items', 'POST')?.body).toEqual({
+      candidates: ['Long Grain Rice', 'Short Grain Rice'], source: 'azure_standard',
+    });
+    fireEvent.click(candidates[0]);
+    click('Approve for Cart');
+    const cart = within(screen.getByRole('region', { name: 'Approved Cart' }));
+    await waitFor(() => expect(cart.getAllByText('$4.00').length).toBeGreaterThan(0));
+    expect(api.request('/grocery/1', 'PATCH')?.body).toEqual({
+      price: '2.00', size: '16 oz', unit_price: '0.125', category: 'Grains',
+    });
+    expect(screen.getByRole('button', { name: 'Decisions 0' })).toBeInTheDocument();
+    fireEvent.click(cart.getByRole('button', { name: 'Mark Purchased → Move to Pantry' }));
+    await cart.findByText('No approved items yet.');
+    await waitFor(() => expect(cart.queryByRole('article', { name: 'Rice' })).not.toBeInTheDocument());
+    selectPage('Pantry');
+    expect(await screen.findByRole('article', { name: 'Rice' })).toBeInTheDocument();
+  });
+
+  it.each([['503', unavailable, /store catalog is unavailable/], ['empty', success([]), /No store matches found/]] as const)(
+    'allows manual approval when catalog search is %s', async (_kind, handler, message) => {
+      const api = fakeApi({ grocery: [item(1, 'Rice')], routes: { 'POST /products/search': handler } });
+      render(<App />);
+      await screen.findByRole('article', { name: 'Rice' });
+      click('Find Store Matches');
+      expect(await screen.findByText(message)).toBeInTheDocument();
+      expect(api.request('/suggestions/items', 'POST')).toBeUndefined();
+      click('Enter price / size manually');
+      field('Manual price', '4.25');
+      field('Package size', '1 lb');
+      click('Approve for Cart');
+      await waitFor(() => expect(api.request('/grocery/1', 'PATCH')?.body).toEqual({ price: '4.25', size: '1 lb', unit_price: null }));
+      expect(await screen.findByRole('button', { name: 'Mark Purchased → Move to Pantry' })).toBeInTheDocument();
+    },
+  );
+
+  it.each([['unavailable', unavailable, /local model is unavailable/], ['empty', success([]), /No AI recommendations/]] as const)(
+    'allows choosing a store match when recommendations are %s', async (_kind, handler, message) => {
+      fakeApi({ grocery: [item(1, 'Rice')], routes: {
+        'POST /products/search': success([product('short', 'Short Grain Rice', '2.00')]),
+        'POST /suggestions/items': handler,
+      } });
+      render(<App />);
+      await screen.findByRole('article', { name: 'Rice' });
+      click('Find Store Matches');
+      expect(await screen.findByText(message)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('radio', { name: /Short Grain Rice/ }));
+      expect(screen.getByRole('button', { name: 'Approve for Cart' })).toBeEnabled();
+    },
+  );
+
+  it('can skip a decision, reopen it from grocery, and remove it', async () => {
+    fakeApi({ grocery: [item(1, 'Rice')] });
+    const app = render(<App />);
+    await screen.findByRole('article', { name: 'Rice' });
+    click('Skip / Keep Manual');
+    expect(screen.getByRole('button', { name: 'Decisions 0' })).toBeInTheDocument();
+    app.unmount();
+    render(<App />);
+    await screen.findByRole('button', { name: 'Decisions 0' });
+    selectPage('Grocery');
+    click('Review for Cart');
+    expect(screen.getByRole('button', { name: 'Decisions 1' })).toBeInTheDocument();
+    expect(screen.getByRole('article', { name: 'Rice' })).toHaveFocus();
+    click('Remove');
+    await waitFor(() => expect(screen.queryByRole('article', { name: 'Rice' })).not.toBeInTheDocument());
+    selectPage('Grocery');
+    expect(await screen.findByText('This list is empty.')).toBeInTheDocument();
+  });
+});
+
+const recipe: Recipe = {
+  id: 17, name: 'Rice Bowl', source: 'Custom', url: null, score: 0.5,
+  ingredients: ['rice', 'peas'], found_ingredients: ['rice'], missing_ingredients: ['peas'],
+};
+
+describe('recipes and meal planner', () => {
+  it('searches from a suggested term, shows coverage, adds ingredients, schedules and deletes a meal', async () => {
+    const planner: MealPlan = { id: 5, scheduled_date: '2026-12-30', recipe };
+    const api = fakeApi({ routes: {
+      'GET /recipes': success([recipe]),
+      'POST /suggestions/searches': success(['rice bowl']),
+      'GET /recipes/search?q=rice%20bowl': success({ recipes: [recipe], warning: 'External recipe search is unavailable.' }),
+      'POST /recipes/17/add-missing-to-grocery': success({ added: ['peas'] }),
+      'GET /meal-plans': success([]),
+      'POST /meal-plans': success(planner),
+      'POST /meal-plans/5/add-missing-to-grocery': success({ added: [] }),
+      'DELETE /meal-plans/5': () => [204],
+    } });
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Cart Decisions' });
+    selectPage('Recipes');
+    await screen.findByRole('article', { name: 'Rice Bowl' });
+    expect(screen.getByText('50% on hand')).toBeInTheDocument();
+    expect(row('Rice Bowl').getByText('peas')).toBeInTheDocument();
+    field('Preferences', 'cheap');
+    click('Suggest search terms');
+    fireEvent.click(await screen.findByRole('button', { name: 'rice bowl' }));
+    expect(await screen.findByText('External recipe search is unavailable.')).toBeInTheDocument();
+    expect(api.request('/suggestions/searches', 'POST')?.body).toEqual({ source: 'recipes', preferences: 'cheap' });
+    click('Add missing to grocery');
+    expect(await screen.findByText('Added to grocery: peas.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Schedule' })).toBeEnabled());
+    click('Schedule');
+    expect(await screen.findByText('No meals scheduled yet.')).toBeInTheDocument();
+    expect(screen.getByLabelText('Saved recipe')).toHaveValue('17');
+    expect(screen.getByRole('link', { name: 'Export .ics' })).toHaveAttribute('href', '/api/meal-plans/export.ics');
+    field('Scheduled date', '2026-12-30');
+    click('Schedule meal');
+    expect(await screen.findByRole('heading', { name: 'December 30, 2026' })).toBeInTheDocument();
+    expect(api.request('/meal-plans', 'POST')?.body).toEqual({ recipe_id: 17, scheduled_date: '2026-12-30' });
+    click('Add missing to grocery');
+    expect(await screen.findByText('No new ingredients to add to grocery.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Delete meal' })).toBeEnabled());
+    click('Delete meal');
+    expect(await screen.findByText('No meals scheduled yet.')).toBeInTheDocument();
+  });
+
+  it('saves a custom recipe and an AI meal suggestion', async () => {
+    const api = fakeApi({ routes: {
+      'GET /recipes': success([]),
+      'POST /suggestions/meals': success([{ name: 'Pea Soup', ingredients: ['peas'], reason: 'Uses pantry staples.' }]),
+      'POST /recipes': (body) => [201, { ...recipe, ...(body as object) }],
+    } });
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Cart Decisions' });
+    selectPage('Recipes');
+    expect(await screen.findByText('No recipes saved yet.')).toBeInTheDocument();
+    field('Recipe name', 'Rice Bowl');
+    field('Ingredients', 'rice, peas');
+    click('Save custom recipe');
+    await screen.findByRole('article', { name: 'Rice Bowl' });
+    expect(api.request('/recipes', 'POST')?.body).toEqual({ name: 'Rice Bowl', ingredients: ['rice', 'peas'] });
+    click('Suggest meals');
+    expect(await screen.findByText('Uses pantry staples.')).toBeInTheDocument();
+    click('Save as recipe');
+    expect(await screen.findByText('Saved Pea Soup.')).toBeInTheDocument();
+  });
+
+  it('keeps recipe tools usable when suggestions are unavailable or empty', async () => {
+    fakeApi({ routes: {
+      'GET /recipes': success([]),
+      'POST /suggestions/meals': unavailable,
+      'POST /suggestions/searches': success([]),
+      'GET /recipes/search?q=beans': success({ recipes: [], warning: null }),
+    } });
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Cart Decisions' });
+    selectPage('Recipes');
+    click('Suggest meals');
+    expect(await screen.findByText(/local model is unavailable/)).toBeInTheDocument();
+    click('Suggest search terms');
+    expect(await screen.findByText(/No search suggestions/)).toBeInTheDocument();
+    field('Search recipes', 'beans');
+    click('Search');
+    expect(await screen.findByText('No matching recipes found.')).toBeInTheDocument();
+  });
+
+  it('shows the planner empty and error states', async () => {
+    fakeApi({ routes: { 'GET /meal-plans': unavailable, 'GET /recipes': success([]) } });
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Cart Decisions' });
+    selectPage('Meal Planner');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Not configured');
+  });
+});
+
+describe('settings', () => {
+  it('changes the provider, configures Keep lists, and shows the sync result', async () => {
+    const keep = { configured: false, lists: { pantry: 'Pantry List', grocery: 'Grocery List', mains: 'MealPlannerMains' }, mains: [], last_synced_at: null };
+    const api = fakeApi({ routes: {
+      'GET /settings/grocery-provider': success({ provider: 'azure_standard' }),
+      'PUT /settings/grocery-provider': (body) => [200, body],
+      'GET /sync/keep/config': success(keep),
+      'PUT /sync/keep/config': (lists) => [200, { ...keep, lists }],
+      'POST /sync/keep/run': success({ status: 'not_configured', message: 'Keep is not configured.' }),
+    } });
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Cart Decisions' });
+    selectPage('Settings');
+    await screen.findByLabelText('Default store');
+    field('Default store', 'kroger');
+    click('Save store');
+    expect(await screen.findByText('Default store set to Kroger.')).toBeInTheDocument();
+    field('Pantry list title', 'My Pantry');
+    click('Save list titles');
+    expect(await screen.findByText('Google Keep list titles saved.')).toBeInTheDocument();
+    expect(api.request('/sync/keep/config', 'PUT')?.body).toEqual({ pantry: 'My Pantry', grocery: 'Grocery List', mains: 'MealPlannerMains' });
+    click('Sync now');
+    expect(await screen.findByText('Keep is not configured.')).toBeInTheDocument();
+  });
+});
