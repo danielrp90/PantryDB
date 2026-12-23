@@ -75,8 +75,8 @@ Calendar; configure and authorize those integrations separately.
   `MealPlannerMains` bidirectionally, using timestamps to detect changes.
   Checking off a grocery item moves it to the pantry; checking off a pantry
   item moves it to the grocery list. Group list entries by category. Alexa
-  lists are not needed. The legacy wrapper is not PantryDB's sign-in flow;
-  verify supported access for personal Keep accounts before implementing sync.
+  lists are not needed. PantryDB sign-in does not grant Keep access; verify
+  supported access for personal Keep accounts before implementing sync.
 - **Product Enrichment:** Use a pluggable `GroceryProvider` interface to
   look up product ID, category, description, price, package size, unit price,
   and stock status. Filter out low-stock and out-of-stock matches and prefer
@@ -118,25 +118,6 @@ in SQL Server. Legacy rows are not imported automatically.
 | `recipes` | Recipe names, sources, URLs, and normalized ingredients. Pantry scores depend on the requesting user's current inventory. |
 | `meal_plans` | Per-user recipe selections and scheduled dates for the weekly plan. |
 
-## Legacy Codebase Map
-
-These root-level files and tests belong to the pre-rebuild Python prototype:
-
-- `PantryUpdater.py`: Keep list sync, product enrichment, and grocery totals.
-- `DbApi.py`: SQL Server connection and table operations.
-- `GoogleKeepApi.py`: Legacy `gkeepapi` login and checklist wrapper.
-- `KrogerApi.py`: Kroger catalog lookup and product selection.
-- `RecipeFinder.py` and `AllRecipesApi.py`: Allrecipes lookup, ingredient
-  normalization, and pantry scoring; `RecipeFinder_MealDBApi.py` is a separate
-  TheMealDB experiment.
-- `MealPlanner.py`: Incomplete main-ingredient and recipe-option workflow.
-- `MealPickerGUI.py`: Tkinter demo that uses hard-coded recipe options.
-- `GoogleCalendarAPI.py`: Standalone service-account Calendar wrapper, not
-  wired to the meal picker.
-- `Utility.py`: Configuration, HTTP, and package-size helpers.
-- `tests/`: Prototype tests. `config.ini` is tracked despite an ignore rule;
-  do not put real credentials or tokens in it.
-
 ## Agent & Development Guidelines
 
 - Keep secrets out of Git. Never commit `.env`, `credentials.json`,
@@ -148,8 +129,7 @@ These root-level files and tests belong to the pre-rebuild Python prototype:
   PRs to `main`: backend `pytest` (Python 3.11), frontend `npm run typecheck`,
   `npm test`, and `npm run build` (Node 22), and
   `docker compose --env-file .env.example config --quiet`.
-- Run the existing mocked Keep unit suite from the repo root when touching the
-  legacy prototype: `python3 -m unittest tests.test_GoogleKeepApi`.
+- Run the LLM adapter tests from the repo root: `python -m unittest tests.test_LlmApi`.
 - QA Engineer (Bot) tests PRs against [PR #2](https://github.com/danielrp90/PantryDB/pull/2).
 - Update this file as architectural decisions evolve. Keep proposed and
   implemented behavior distinct.
