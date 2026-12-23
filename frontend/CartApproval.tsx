@@ -50,9 +50,9 @@ export function useCartDecisions(account: number, items?: Item[]) {
 }
 
 type MatchState = {
-  products: Product[]; recommendations: Recommendation[]; pending: boolean; notice: string;
+  products: Product[]; recommendations: Recommendation[]; phase: 'idle' | 'searching' | 'ranking'; notice: string;
 };
-const emptyMatch: MatchState = { products: [], recommendations: [], pending: false, notice: '' };
+const emptyMatch: MatchState = { products: [], recommendations: [], phase: 'idle', notice: '' };
 const candidateName = (product: Product) => product.description.trim().slice(0, 200);
 const itemKey = (item: Item) => `${item.id}:${item.simple_id}`;
 type Write = (suffix: string, method: string, body?: unknown, afterSave?: () => void) => Promise<boolean>;
@@ -80,7 +80,7 @@ export function CartApproval({ items, decisions, setDecision, busy, reviewItem, 
 
   async function loadMatches(item: Item, key: string) {
     const update = (state: MatchState) => setMatches((current) => ({ ...current, [key]: state }));
-    update({ ...emptyMatch, pending: true });
+    update({ ...emptyMatch, phase: 'searching' });
     let products: Product[];
     try { products = await api<Product[]>('/products/search', 'POST', { term: item.name }); }
     catch (failure) {
@@ -93,16 +93,19 @@ export function CartApproval({ items, decisions, setDecision, busy, reviewItem, 
       update({ ...emptyMatch, notice: 'No store matches found. You can enter a price and size manually.' });
       return;
     }
-    update({ ...emptyMatch, products, pending: true });
+    update({ ...emptyMatch, products, phase: 'ranking' });
+    const finishRanking = (state: MatchState) => setMatches((current) => ({
+      ...current, [key]: current[key]?.products === products ? state : undefined,
+    }));
     try {
       const candidates = [...new Set(products.map(candidateName).filter(Boolean))].slice(0, 100);
       const recommendations = candidates.length ? await api<Recommendation[]>('/suggestions/items', 'POST', {
         candidates, source: products[0].provider,
       }) : [];
-      update({ ...emptyMatch, products, recommendations, notice: recommendations.length
+      finishRanking({ ...emptyMatch, products, recommendations, notice: recommendations.length
         ? '' : 'No AI recommendations. You can still select a store match.' });
     } catch (failure) {
-      update({ ...emptyMatch, products, notice: failure instanceof ApiError && failure.status === 503
+      finishRanking({ ...emptyMatch, products, notice: failure instanceof ApiError && failure.status === 503
         ? 'The local model is unavailable. You can still select a store match.'
         : `Recommendations could not load. ${errorMessage(failure)}` });
     }
@@ -111,9 +114,9 @@ export function CartApproval({ items, decisions, setDecision, busy, reviewItem, 
   function finish(item: Item, decision?: Decision) {
     setDecision(item, decision);
     setMatches((current) => {
-      const next = { ...current };
-      delete next[itemKey(item)];
-      return next;
+      const key = itemKey(item);
+      const phase = current[key]?.phase;
+      return { ...current, [key]: phase === 'ranking' ? { ...emptyMatch, phase } : undefined };
     });
   }
 
@@ -126,7 +129,7 @@ export function CartApproval({ items, decisions, setDecision, busy, reviewItem, 
     <div className="decision-grid">
       <section aria-labelledby="pending-title">
         <div className="section-heading"><div><p className="eyebrow">YOUR CALL</p><h2 id="pending-title">Needs review</h2></div>
-          <button className="secondary" disabled={busy || !queue.length || queue.some((item) => matches[itemKey(item)]?.pending)}
+          <button className="secondary" disabled={busy || !queue.length || queue.some((item) => (matches[itemKey(item)] ?? emptyMatch).phase !== 'idle')}
             onClick={() => { void Promise.all(queue.map(findMatches)); }}>Review All</button>
         </div>
         {!queue.length && <p className="empty">You’re all caught up. Send an item here from the Grocery List whenever you’d like to review it.</p>}
@@ -165,6 +168,7 @@ function DecisionCard({ item, result, busy, onFind, onApprove, onSkip, onRemove 
 }) {
   const [selection, setSelection] = useState('');
   const [manual, setManual] = useState(false);
+  const actionsDisabled = busy || result.phase === 'searching';
   const keyFor = (product: Product) => product.provider + ':' + product.provider_product_id;
   const rank = (product: Product) => result.recommendations.findIndex(({ item: name }) => name === candidateName(product));
   const products = [...result.products].sort((a, b) => (rank(a) === -1 ? Infinity : rank(a)) - (rank(b) === -1 ? Infinity : rank(b)));
@@ -180,9 +184,9 @@ function DecisionCard({ item, result, busy, onFind, onApprove, onSkip, onRemove 
   return <article id={`review-item-${item.id}`} tabIndex={-1} className="panel decision-card" aria-label={item.name}>
     <div className="section-heading">
       <div><p className="eyebrow">{item.category} · QTY {item.quantity}</p><h3>{item.name}</h3></div>
-      <button className="secondary" disabled={busy || result.pending} onClick={onFind}>Find Store Matches</button>
+      <button className="secondary" disabled={busy || result.phase !== 'idle'} onClick={onFind}>Find Store Matches</button>
     </div>
-    {result.pending && <p className="notice" role="status">{products.length
+    {result.phase !== 'idle' && <p className="notice" role="status">{result.phase !== 'searching'
       ? 'Ranking store matches… The local model can take a minute or two.'
       : 'Looking up store matches…'}</p>}
     {result.notice && <p className="notice" role="status">{result.notice}</p>}
@@ -209,15 +213,15 @@ function DecisionCard({ item, result, busy, onFind, onApprove, onSkip, onRemove 
       <label>Manual price<input name="price" type="number" min="0" step="0.01" defaultValue={item.price ?? ''} /></label>
       <label>Package size<input name="size" maxLength={80} defaultValue={item.size ?? ''} /></label>
       <label>Manual unit price<input name="unit_price" type="number" min="0" step="0.000001" defaultValue={item.unit_price ?? ''} /></label>
-      <div className="actions"><button disabled={busy || result.pending}>Approve for Cart</button></div>
+      <div className="actions"><button disabled={actionsDisabled}>Approve for Cart</button></div>
     </form>}
     <div className="actions decision-actions">
-      {!manual && <button disabled={busy || result.pending || !selected} onClick={() => {
+      {!manual && <button disabled={actionsDisabled || !selected} onClick={() => {
         if (selected) void onApprove({ price: selected.price, size: selected.size, unit_price: selected.unit_price, category: selected.category }, selected);
       }}>Approve for Cart</button>}
-      <button className="quiet" disabled={busy || result.pending} onClick={() => setManual(!manual)}>{manual ? 'Close manual entry' : 'Enter price / size manually'}</button>
-      <button className="quiet" disabled={busy || result.pending} onClick={onSkip}>Skip / Keep Manual</button>
-      <button className="danger quiet" disabled={busy || result.pending} onClick={onRemove}>Remove</button>
+      <button className="quiet" disabled={actionsDisabled} onClick={() => setManual(!manual)}>{manual ? 'Close manual entry' : 'Enter price / size manually'}</button>
+      <button className="quiet" disabled={actionsDisabled} onClick={onSkip}>Skip / Keep Manual</button>
+      <button className="danger quiet" disabled={actionsDisabled} onClick={onRemove}>Remove</button>
     </div>
   </article>;
 }

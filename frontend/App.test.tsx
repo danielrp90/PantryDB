@@ -261,6 +261,46 @@ describe('cart decisions', () => {
     expect(await screen.findByRole('article', { name: 'Rice' })).toBeInTheDocument();
   });
 
+  it('lets the shopper approve a store match before AI ranking finishes', async () => {
+    const ranking = deferredReply();
+    const api = fakeApi({ grocery: [item(1, 'Rice')], routes: {
+      'POST /products/search': success([product('short', 'Short Grain Rice', '2.00')]),
+      'POST /suggestions/items': ranking.handler,
+    } });
+    render(<App />);
+    await screen.findByRole('article', { name: 'Rice' });
+    click('Find Store Matches');
+    const match = await screen.findByRole('radio', { name: /Short Grain Rice/ });
+    expect(ranking.handler).toHaveBeenCalledTimes(1);
+    for (const name of ['Enter price / size manually', 'Skip / Keep Manual', 'Remove']) {
+      expect(screen.getByRole('button', { name })).toBeEnabled();
+    }
+    click('Enter price / size manually');
+    expect(screen.getByRole('button', { name: 'Approve for Cart' })).toBeEnabled();
+    fireEvent.click(match);
+    expect(match).toBeChecked();
+    click('Approve for Cart');
+    expect(await screen.findByRole('button', { name: 'Mark Purchased → Move to Pantry' })).toBeVisible();
+    expect(api.request('/grocery/1', 'PATCH')?.body).toMatchObject({ price: '2.00' });
+    await act(async () => ranking.respond([200, []]));
+    expect(screen.queryByText(/No AI recommendations/)).not.toBeInTheDocument();
+  });
+
+  it('highlights the AI recommendation without overriding a shopper’s selection', async () => {
+    const ranking = deferredReply();
+    fakeApi({ grocery: [item(1, 'Rice')], routes: {
+      'POST /products/search': success([product('long', 'Long Grain Rice', '3.00'), product('short', 'Short Grain Rice', '2.00')]),
+      'POST /suggestions/items': ranking.handler,
+    } });
+    render(<App />);
+    await screen.findByRole('article', { name: 'Rice' });
+    click('Find Store Matches');
+    fireEvent.click(await screen.findByRole('radio', { name: /Long Grain Rice/ }));
+    ranking.respond([200, [{ item: 'Short Grain Rice', source: 'azure_standard', reason: 'Lower price' }]]);
+    expect(await screen.findByRole('radio', { name: /Short Grain Rice.*AI Recommended/ })).not.toBeChecked();
+    expect(screen.getByRole('radio', { name: /Long Grain Rice/ })).toBeChecked();
+  });
+
   it.each([['503', unavailable, /store catalog is unavailable/], ['empty', success([]), /No store matches found/]] as const)(
     'allows manual approval when catalog search is %s', async (_kind, handler, message) => {
       const api = fakeApi({ grocery: [item(1, 'Rice')], routes: { 'POST /products/search': handler } });
