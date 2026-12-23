@@ -1,7 +1,7 @@
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from threading import Lock
 from time import monotonic
 
@@ -27,9 +27,10 @@ _UNITS = {
     "ml": ("fl oz", "0.0338140227"), "milliliter": ("fl oz", "0.0338140227"),
     "l": ("fl oz", "33.8140227"), "liter": ("fl oz", "33.8140227"),
     "ct": ("ct", "1"), "count": ("ct", "1"), "each": ("ct", "1"), "ea": ("ct", "1"),
+    "dozen": ("ct", "12"), "xdozen": ("ct", "12"),
 }
 _SIZE = re.compile(
-    r"(?:(\d+)\s*[x×]\s*)?(\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?|\.\d+)\s*([a-z ]+)"
+    r"(?:(\d+)(?:\s*[x×]\s*|\s+/\s+))?(\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?|\.\d+)\s*([a-z ]+)"
 )
 _PRICE_PRECISION = Decimal("0.000001")
 _UNAVAILABLE = {
@@ -167,8 +168,14 @@ class AzureStandardProvider:
                         status = "OUT_OF_STOCK" if stock <= 0 else "LOW" if stock <= 2 else "IN_STOCK"
                     size = pack.get("size")
                     retail = _mapping(_mapping(pack.get("price")).get("retail"))
-                    price = retail.get("dollars")
-                    unit_price, size_unit = _azure_unit_price(retail, price, size)
+                    if retail.get("per-pound") is True:
+                        price, unit_price = _azure_weight_prices(
+                            retail.get("dollars"), _mapping(pack.get("weight")).get("net"),
+                        )
+                        size_unit = "oz"
+                    else:
+                        price = retail.get("dollars")
+                        unit_price, size_unit = _azure_unit_price(retail, price, size)
                     match = _match(
                         self.name, pack.get("code"), product.get("name"), size=size, price=price,
                         unit_price=unit_price, size_unit=size_unit, stock_status=status,
@@ -183,6 +190,24 @@ class AzureStandardProvider:
                 if isinstance(category, int):
                     match.category = categories.get(category, match.category)
         return [match for match, _ in matches]
+
+
+def _azure_weight_prices(rate, net_weight):
+    try:
+        rate = Decimal(str(rate))
+        if not rate.is_finite() or rate < 0:
+            return None, None
+        unit_price = (rate / Decimal(16)).quantize(_PRICE_PRECISION)
+    except ArithmeticError:
+        return None, None
+
+    try:
+        pounds = Decimal(str(net_weight))
+        if pounds.is_finite() and pounds > 0:
+            return (rate * pounds).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), unit_price
+    except ArithmeticError:
+        pass
+    return None, unit_price
 
 
 def _azure_unit_price(retail, price, size):
