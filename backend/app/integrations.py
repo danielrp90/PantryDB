@@ -266,8 +266,8 @@ class GKeepSyncClient:
                 row = _KeepRow(name=name, checked=item.checked)
                 remote.append((role, item, row, prior.get(item.id)))
             for item_id, row in prior.items():
-                if item_id not in present:
-                    removed.add((_keep_destination(role, row), normalize(row.name)))
+                if not row.checked and item_id not in present:
+                    removed.add((role, normalize(row.name)))
 
         observed = {(_keep_destination(role, row), normalize(row.name)) for role, _, row, _ in remote}
         for destination, key in removed - observed:

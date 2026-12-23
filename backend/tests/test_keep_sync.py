@@ -95,6 +95,22 @@ def test_default_keep_list_imports_and_transfers_without_losing_pantry(keep_user
     keep.sync.assert_not_called()
 
 
+def test_clearing_checked_groceries_keeps_transferred_pantry_stock(keep_user, keep_api):
+    keep, _ = keep_api
+    grocery = checklist("Grocery List")
+    rice = grocery.add("Rice", checked=True)
+    keep.all.return_value = [grocery]
+    keep_user.post(RUN).raise_for_status()
+    pantry = keep_user.get("/api/pantry").raise_for_status().json()
+    assert [item["name"] for item in pantry] == ["Rice"]
+
+    rice.delete()
+    keep_user.post(RUN).raise_for_status()
+    assert keep_user.get("/api/pantry").raise_for_status().json() == pantry
+    assert names(keep_user, "grocery") == set()
+    keep.sync.assert_not_called()
+
+
 def test_custom_lists_merge_edits_additions_and_checkoffs(keep_user, keep_api):
     keep, _ = keep_api
     grocery = checklist("  SHOPPING  ")
