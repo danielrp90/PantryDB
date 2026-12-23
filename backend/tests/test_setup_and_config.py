@@ -63,7 +63,7 @@ def clean_provider_env(monkeypatch):
 def test_config_is_public_and_only_exposes_flags(client, monkeypatch, clean_provider_env):
     assert client.get("/api/config").json() == {
         "google_client_id": "", "dev_auth_enabled": True, "secure_cookies": False,
-        "bootstrap_available": True,
+        "bootstrap_available": False,
         "allowed_emails_configured": False, "default_grocery_provider": "azure_standard",
         "features": dict.fromkeys(PROVIDERS, False),
     }
@@ -289,6 +289,14 @@ def test_setup_preserves_legacy_ollama_model(wizard):
     assert result.returncode == 0, result.stderr
     assert "Ollama model [mistral]" in result.stdout
     assert env_lines(wizard)["OLLAMA_MODEL"] == "mistral"
+
+
+def test_setup_switch_to_ollama_does_not_reuse_openai_compatible_model(wizard):
+    (wizard / ".env").write_text("LLM_PROVIDER=openai_compatible\nLLM_MODEL=hosted-model\n")
+    result = run_wizard(wizard, [""] * 6 + ["y"] + [""] * 4)
+    assert result.returncode == 0, result.stderr
+    assert "Ollama model [llama3.2]" in result.stdout
+    assert env_lines(wizard)["OLLAMA_MODEL"] == "llama3.2"
 
 
 @pytest.mark.parametrize(("old_origins", "expected_origins"), [

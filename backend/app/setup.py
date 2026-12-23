@@ -6,14 +6,16 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, StringConstraints, field_validator
+from sqlalchemy import func, select
 
 from .app_settings import (
-    MergedConfig, SetupProviderName, claim_bootstrap, get_merged_config, is_bootstrap_available, mask_secret,
-    save_settings,
+    MergedConfig, SetupProviderName, claim_bootstrap, get_merged_config, is_bootstrap_available,
+    lock_credential_writes, mask_secret, save_settings,
 )
-from .auth import CurrentUser
+from .auth import CurrentUser, is_demo_user
 from .db import DB, database_available, settings
 from .integrations import ProviderName
+from .models import User
 
 router = APIRouter(tags=["Setup"])
 PROVIDERS = get_args(SetupProviderName)
@@ -236,7 +238,20 @@ def read_credentials(db: DB, user: CurrentUser):
 
 @credentials_router.put("/setup/credentials", response_model=CredentialsOut, summary="Update credentials")
 def update_credentials(payload: CredentialsIn, db: DB, user: CurrentUser):
-    save_settings(db, payload.model_dump(exclude_unset=True))
+    updates = payload.model_dump(exclude_unset=True)
+    lock_credential_writes(db)
+    config = get_merged_config(db)
+    if is_demo_user(user):
+        if not config.dev_auth_enabled or {"google_client_id", "allowed_emails"}.intersection(updates):
+            raise HTTPException(403, "Demo accounts cannot manage sign-in settings.")
+    else:
+        allowed = config.allowed_email_set
+        can_write = user.email.strip().lower() in allowed if allowed else user.id == db.scalar(
+            select(func.min(User.id))
+        )
+        if not can_write:
+            raise HTTPException(403, "This account cannot manage installation credentials.")
+    save_settings(db, updates)
     db.commit()
     return credentials_status(get_merged_config(db))
 

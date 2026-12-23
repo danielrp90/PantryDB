@@ -38,8 +38,8 @@ services:
       KEEP_ENABLED: ${KEEP_ENABLED:-}
       LLM_PROVIDER: ${LLM_PROVIDER:-}
       OLLAMA_ENABLED: ${OLLAMA_ENABLED:-}
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-${LLM_BASE_URL:-http://ollama:11434}}
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-${LLM_MODEL:-llama3.2}}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2}
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_MODEL: ${LLM_MODEL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
@@ -71,7 +71,7 @@ services:
     profiles: ["llm"]
     environment:
       OLLAMA_HOST: http://ollama:11434
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-${LLM_MODEL:-llama3.2}}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2}
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |

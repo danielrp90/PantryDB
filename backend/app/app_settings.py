@@ -138,7 +138,7 @@ def get_merged_config(db: Session | None = None, *, allow_unavailable: bool = Fa
 
 
 def is_bootstrap_available(db: Session) -> bool:
-    if google_client_id_default():
+    if settings.dev_auth_enabled or google_client_id_default():
         return False
     try:
         blockers = db.execute(select(AppSetting.key).where(
@@ -169,13 +169,18 @@ def lock_bootstrap(db: Session) -> None:
 
 
 def claim_bootstrap(db: Session, google_client_id: str, allowed_emails: str) -> bool:
-    if google_client_id_default():
+    if settings.dev_auth_enabled or google_client_id_default():
         return False
     lock_bootstrap(db)
     if not is_bootstrap_available(db) or not close_bootstrap(db):
         return False
     save_settings(db, {"google_client_id": google_client_id, "allowed_emails": allowed_emails})
     return True
+
+
+def lock_credential_writes(db: Session) -> None:
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("LOCK TABLE app_settings IN SHARE ROW EXCLUSIVE MODE"))
 
 
 def save_settings(db: Session, updates: dict[str, str | bool | None]) -> None:

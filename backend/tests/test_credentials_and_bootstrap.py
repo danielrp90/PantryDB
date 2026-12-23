@@ -1,14 +1,17 @@
 from base64 import b64encode
 from contextlib import contextmanager
 import json
+from pathlib import Path
 
 import httpx
 import pytest
+from alembic import command
+from alembic.config import Config
 from cryptography.fernet import InvalidToken
-from sqlalchemy import delete
+from sqlalchemy import create_engine, delete, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import auth, provider_health
+from app import auth, db, provider_health
 from app.app_settings import decrypt_value, encrypt_value, save_settings
 from app.db import get_db, settings
 from app.llm_provider import LlmClient
@@ -37,6 +40,29 @@ def clean_env(monkeypatch):
         monkeypatch.delenv(name.upper(), raising=False)
 
 
+def test_restoring_0001_with_settings_table_reapplies_0002(monkeypatch):
+    engine = create_engine("sqlite://")
+    monkeypatch.setattr(db, "engine", engine)
+    backend_dir = Path(__file__).resolve().parents[1]
+    config = Config(backend_dir / "alembic.ini")
+    config.set_main_option("script_location", str(backend_dir / "alembic"))
+    try:
+        command.upgrade(config, "head")
+        with engine.begin() as conn:
+            conn.execute(text("INSERT INTO users (subject, email, name) VALUES ('old', 'old@example.test', 'Old')"))
+            conn.execute(text("INSERT INTO app_settings (key, value, is_secret) VALUES ('themealdb_enabled', 'true', false)"))
+        for _ in range(2):
+            command.stamp(config, "0001")
+            command.upgrade(config, "head")
+            with engine.connect() as conn:
+                assert conn.execute(text("SELECT key, value FROM app_settings ORDER BY key")).all() == [
+                    ("bootstrap_completed", "true"), ("themealdb_enabled", "true"),
+                ]
+                assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0002"
+    finally:
+        engine.dispose()
+
+
 def test_encryption_uses_config_key_or_jwt_secret(monkeypatch):
     fallback = encrypt_value("stored value")
     assert fallback != encrypt_value("stored value")
@@ -53,6 +79,7 @@ def test_encryption_uses_config_key_or_jwt_secret(monkeypatch):
 
 
 def test_bootstrap_validates_and_claims_once(client, monkeypatch):
+    monkeypatch.setattr(settings, "dev_auth_enabled", False)
     assert client.get(CONFIG).json()["bootstrap_available"] is True
     assert client.post(BOOTSTRAP, json={"google_client_id": "not-google"}).status_code == 422
     assert client.get(CONFIG).json()["bootstrap_available"] is True
@@ -88,6 +115,7 @@ def test_bootstrap_validates_and_claims_once(client, monkeypatch):
 
 @pytest.mark.parametrize("blocker", ["existing-user", "env", "db"])
 def test_bootstrap_rejects_existing_setup(client, monkeypatch, blocker):
+    monkeypatch.setattr(settings, "dev_auth_enabled", False)
     if blocker == "existing-user":
         with contextmanager(app.dependency_overrides[get_db])() as db:
             db.add(User(subject="existing-user", email=EMAIL, name="Existing"))
@@ -103,6 +131,13 @@ def test_bootstrap_rejects_existing_setup(client, monkeypatch, blocker):
             db.commit()
     assert client.get(CONFIG).json()["bootstrap_available"] is False
     assert client.post(BOOTSTRAP, json={"google_client_id": GOOGLE_ID}).status_code == 409
+
+
+def test_bootstrap_rejects_demo_mode_without_any_users(client, monkeypatch):
+    assert client.get(CONFIG).json()["bootstrap_available"] is False
+    assert client.post(BOOTSTRAP, json={"google_client_id": GOOGLE_ID}).status_code == 409
+    monkeypatch.setattr(settings, "dev_auth_enabled", False)
+    assert client.get(CONFIG).json()["bootstrap_available"] is True
 
 
 def test_unavailable_settings_do_not_open_bootstrap_or_fall_back_for_login(client, monkeypatch):
@@ -129,7 +164,45 @@ def test_credentials_require_sign_in_and_never_echo_invalid_secrets(client):
     assert client.get(CREDENTIALS).json()["google_client_id"] == ""
 
 
-def test_credentials_are_masked_encrypted_and_cleared_over_env(signed_in, monkeypatch):
+@pytest.fixture
+def google_client(client, monkeypatch):
+    monkeypatch.setattr(settings, "dev_auth_enabled", False)
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", GOOGLE_ID)
+    monkeypatch.setattr(auth.id_token, "verify_oauth2_token", lambda credential, *_: {
+        "email": credential, "sub": credential, "email_verified": True,
+    })
+    return client
+
+
+@pytest.mark.parametrize("account", ["default", "another-demo"])
+@pytest.mark.parametrize("field", ["google_client_id", "allowed_emails"])
+def test_demo_session_cannot_change_google_settings(client, account, field):
+    client.post("/api/auth/dev-login", json={"account": account}).raise_for_status()
+    response = client.put(CREDENTIALS, json={field: None, "themealdb_enabled": True})
+    assert response.status_code == 403
+    assert client.get(CONFIG).json()["features"]["themealdb"] is False
+    assert client.put(CREDENTIALS, json={"themealdb_enabled": True}).status_code == 200
+
+
+def test_only_first_user_can_write_credentials_without_an_allowlist(google_client):
+    other = "other@example.test"
+    google_client.post("/api/auth/google", json={"credential": EMAIL}).raise_for_status()
+    assert google_client.put(CREDENTIALS, json={"themealdb_enabled": True}).status_code == 200
+    google_client.post("/api/auth/google", json={"credential": other}).raise_for_status()
+    assert google_client.get(CREDENTIALS).status_code == 200
+    response = google_client.put(CREDENTIALS, json={"allowed_emails": other, "themealdb_enabled": False})
+    assert response.status_code == 403
+    assert google_client.get(CONFIG).json()["features"]["themealdb"] is True
+    google_client.post("/api/auth/google", json={"credential": EMAIL}).raise_for_status()
+    assert google_client.put(CREDENTIALS, json={"allowed_emails": f"{EMAIL}, {other}"}).status_code == 200
+    google_client.post("/api/auth/google", json={"credential": other}).raise_for_status()
+    assert google_client.put(CREDENTIALS, json={"themealdb_enabled": False}).status_code == 200
+    assert google_client.get(CONFIG).json()["features"]["themealdb"] is False
+
+
+def test_credentials_are_masked_encrypted_and_cleared_over_env(google_client, monkeypatch):
+    signed_in = google_client
+    signed_in.post("/api/auth/google", json={"credential": EMAIL}).raise_for_status()
     for key, value in SECRETS.items():
         monkeypatch.setenv(key.upper(), f"env-{value}")
     assert signed_in.get(CREDENTIALS).json()["keep_master_token"]["configured"] is True
@@ -164,7 +237,10 @@ def test_credentials_are_masked_encrypted_and_cleared_over_env(signed_in, monkey
     assert signed_in.get(CONFIG).json()["features"]["kroger"] is False
 
 
-def test_settings_update_google_audience_and_existing_session_allowlist(signed_in, monkeypatch):
+def test_settings_update_google_audience_and_existing_session_allowlist(client, monkeypatch):
+    monkeypatch.setattr(settings, "dev_auth_enabled", False)
+    client.post(BOOTSTRAP, json={"google_client_id": GOOGLE_ID}).raise_for_status()
+    signed_in = client
     audiences = []
 
     def verify(credential, _request, audience):
@@ -172,8 +248,6 @@ def test_settings_update_google_audience_and_existing_session_allowlist(signed_i
         return {"sub": credential, "email_verified": True, "email": credential}
 
     monkeypatch.setattr(auth.id_token, "verify_oauth2_token", verify)
-    assert signed_in.put(CREDENTIALS, json={"google_client_id": GOOGLE_ID}).status_code == 200
-    assert signed_in.get("/api/auth/me").status_code == 401
     assert signed_in.post("/api/auth/google", json={"credential": EMAIL}).status_code == 200
     assert signed_in.put(CREDENTIALS, json={
         "google_client_id": NEXT_GOOGLE_ID, "allowed_emails": "next-owner@example.test",

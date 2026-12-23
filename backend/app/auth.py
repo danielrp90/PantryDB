@@ -82,6 +82,10 @@ def set_session(response: Response, user: User) -> User:
     return user
 
 
+def is_demo_user(user: User) -> bool:
+    return user.subject == "local-demo" or user.subject.startswith("local-demo:")
+
+
 def current_user(db: DB, token: Annotated[str | None, Depends(session_cookie)]) -> User:
     if token:
         try:
@@ -92,7 +96,7 @@ def current_user(db: DB, token: Annotated[str | None, Depends(session_cookie)]) 
             user = db.get(User, int(claims["sub"]))
             if user:
                 config = get_merged_config(db)
-                if user.subject == "local-demo" or user.subject.startswith("local-demo:"):
+                if is_demo_user(user):
                     if config.dev_auth_enabled:
                         return user
                 elif email_allowed(user.email, config):

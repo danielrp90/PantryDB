@@ -94,8 +94,9 @@ The Compose server retains the model in memory for 30 minutes by default
 (`OLLAMA_KEEP_ALIVE`). The backend leaves the generation limit to Ollama.
 Ollama has no host port; the backend uses
 `http://ollama:11434` on the Compose network. Use `OLLAMA_BASE_URL` or
-`OLLAMA_MODEL` to override the defaults; they fall back to `LLM_BASE_URL`
-or `LLM_MODEL` if set. [PR #14](https://github.com/danielrp90/PantryDB/pull/14)
+`OLLAMA_MODEL` to override the Compose defaults. OpenAI-compatible
+`LLM_BASE_URL` and `LLM_MODEL` do not change these defaults.
+[PR #14](https://github.com/danielrp90/PantryDB/pull/14)
 raised the default request timeout to 180 seconds in both Compose and the
 backend. Override it with `LLM_TIMEOUT` in seconds. The frontend nginx proxy
 has 200-second read and send timeouts. Set `LLM_API_KEY` only for a provider

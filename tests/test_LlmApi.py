@@ -69,6 +69,16 @@ class TestLlmConfig(unittest.TestCase):
         config = LlmConfig.from_env(self.config_file)
         self.assertEqual((config.base_url, config.model), ("http://localhost:1234/v1", "local"))
 
+    def test_switching_to_ollama_ignores_openai_compatible_settings(self):
+        os.environ.update(LLM_PROVIDER="openai_compatible", LLM_BASE_URL="https://example.test/v1",
+                          LLM_MODEL="hosted-model", LLM_API_KEY="hosted-test-key", LLM_TIMEOUT="42")
+        config = LlmConfig.from_env(self.config_file, provider_override="ollama")
+        self.assertEqual(config, LlmConfig(timeout=42))
+
+        os.environ.update(OLLAMA_BASE_URL="http://ollama:11434/", OLLAMA_MODEL="local-model")
+        config = LlmConfig.from_env(self.config_file, provider_override="ollama")
+        self.assertEqual(config, LlmConfig(base_url="http://ollama:11434", model="local-model", timeout=42))
+
 
 class TestLlmClient(unittest.TestCase):
     messages = [{"role": "user", "content": "JSON please"}]
