@@ -106,10 +106,14 @@ export function Recipes({ refreshLists, onSchedule }: { refreshLists: RefreshLis
           })}>Add missing to grocery</button>
           <button className="secondary" disabled={action.busy} onClick={() => onSchedule(id)}>Schedule</button>
           <button className="quiet danger" disabled={action.busy} onClick={() => void action.run(async () => {
+            const plans = await api<MealPlan[]>('/meal-plans');
+            const count = plans.filter((plan) => plan.recipe.id === id).length;
+            const scheduled = `${count} scheduled ${count === 1 ? 'meal' : 'meals'}`;
+            if (count && !window.confirm(`Delete "${recipe.name}"? This will also remove ${scheduled}.`)) return;
             await api('/recipes/' + id, 'DELETE');
             setSaved((existing) => existing?.filter((entry) => entry.id !== id));
             setResults((existing) => existing?.filter((entry) => entry.id !== id));
-            action.setNotice(`Removed ${recipe.name}.`);
+            action.setNotice(count ? `Removed ${recipe.name} and ${scheduled}.` : `Removed ${recipe.name}.`);
           })}>Delete recipe</button>
         </>}
       </div>

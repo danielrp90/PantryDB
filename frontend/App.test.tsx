@@ -64,6 +64,12 @@ function fakeApi(options: { signedIn?: boolean; grocery?: Item[]; pantry?: Item[
       }
       if (method === 'PATCH') {
         items[name][index] = { ...items[name][index], ...input };
+        if (input.name) {
+          const simple_id = input.name.toLowerCase().trim().replace(/\s+/g, ' ');
+          if (simple_id !== items[name][index].simple_id) {
+            items[name][index] = { ...items[name][index], simple_id, product_id: null };
+          }
+        }
         return reply(200, items[name][index]);
       }
       if (method === 'DELETE') { items[name].splice(index, 1); return reply(204); }
@@ -82,6 +88,7 @@ function fakeApi(options: { signedIn?: boolean; grocery?: Item[]; pantry?: Item[
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   delete window.google;
 });
@@ -90,6 +97,15 @@ const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('butto
 const field = (label: string, value: string, scope: Pick<typeof screen, 'getByLabelText'> = screen) => fireEvent.change(scope.getByLabelText(label), { target: { value } });
 const row = (name: string) => within(screen.getByRole('article', { name }));
 const selectPage = (name: string | RegExp) => fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name }));
+
+async function renameGroceryItem(from: string, to: string) {
+  selectPage('Grocery');
+  fireEvent.click(row(from).getByRole('button', { name: 'Edit' }));
+  field('Item name', to, row(from));
+  click('Save changes');
+  await screen.findByRole('article', { name: to });
+  selectPage(/^Decisions/);
+}
 
 describe('sign-in gate', () => {
   it('requires sign-in, supports demo login and signs out', async () => {
@@ -263,6 +279,60 @@ describe('cart decisions', () => {
     selectPage('Grocery');
     expect(await screen.findByText('This list is empty.')).toBeInTheDocument();
   });
+
+  it('clears approved and skipped decisions when the grocery item is renamed', async () => {
+    fakeApi({ grocery: [item(1, 'Rice')] });
+    render(<App />);
+    await screen.findByRole('article', { name: 'Rice' });
+    click('Enter price / size manually');
+    field('Manual price', '3.00');
+    click('Approve for Cart');
+    await screen.findByRole('button', { name: 'Mark Purchased → Move to Pantry' });
+    expect(localStorage.getItem('pantrydb.cart-decisions.9')).toBe('{"1":{"status":"approved","simpleId":"rice"}}');
+    await renameGroceryItem('Rice', 'Beans');
+    expect(screen.getByRole('button', { name: 'Decisions 1' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Mark Purchased → Move to Pantry' })).not.toBeInTheDocument();
+    click('Skip / Keep Manual');
+    expect(localStorage.getItem('pantrydb.cart-decisions.9')).toBe('{"1":{"status":"skipped","simpleId":"beans"}}');
+    await renameGroceryItem('Beans', 'Lentils');
+    expect(screen.getByRole('button', { name: 'Decisions 1' })).toBeInTheDocument();
+    expect(screen.getByRole('article', { name: 'Lentils' })).toBeInTheDocument();
+    expect(localStorage.getItem('pantrydb.cart-decisions.9')).toBe('{}');
+  });
+
+  it('ignores legacy stored decisions that lack a simpleId', async () => {
+    localStorage.setItem('pantrydb.cart-decisions.9', '{"1":{"status":"skipped"}}');
+    fakeApi({ grocery: [item(1, 'Rice')] });
+    render(<App />);
+    await screen.findByRole('article', { name: 'Rice' });
+    expect(screen.getByRole('button', { name: 'Decisions 1' })).toBeInTheDocument();
+    expect(localStorage.getItem('pantrydb.cart-decisions.9')).toBe('{}');
+  });
+
+  it('resets price and size drafts and the selected store match on rename', async () => {
+    fakeApi({ grocery: [item(1, 'Rice')], routes: {
+      'POST /products/search': success([product('short', 'Short Grain Rice', '2.00')]),
+      'POST /suggestions/items': success([]),
+    } });
+    render(<App />);
+    await screen.findByRole('article', { name: 'Rice' });
+    click('Find Store Matches');
+    await screen.findByText(/No AI recommendations/);
+    fireEvent.click(screen.getByRole('radio', { name: /Short Grain Rice/ }));
+    click('Enter price / size manually');
+    field('Manual price', '5.25');
+    field('Package size', '3 lb');
+    await renameGroceryItem('Rice', 'Beans');
+    expect(screen.queryByLabelText('Manual price')).not.toBeInTheDocument();
+    expect(screen.queryByRole('radio')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Approve for Cart' })).toBeDisabled();
+    click('Find Store Matches');
+    await screen.findByText(/No AI recommendations/);
+    expect(screen.getByRole('radio', { name: /Short Grain Rice/ })).not.toBeChecked();
+    click('Enter price / size manually');
+    expect(screen.getByLabelText('Manual price')).toHaveValue(null);
+    expect(screen.getByLabelText('Package size')).toHaveValue('');
+  });
 });
 
 const recipe: Recipe = {
@@ -271,6 +341,49 @@ const recipe: Recipe = {
 };
 
 describe('recipes and meal planner', () => {
+  it('warns about scheduled meals, honors cancellation, and reports the cascade on confirmation', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const plan: MealPlan = { id: 5, scheduled_date: '2026-12-30', recipe };
+    const api = fakeApi({ routes: {
+      'GET /recipes': success([recipe]),
+      'GET /meal-plans': success([plan, { ...plan, id: 6 }, { ...plan, id: 7, recipe: { ...recipe, id: 18 } }]),
+      'DELETE /recipes/17': () => [204],
+    } });
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Cart Decisions' });
+    selectPage('Recipes');
+    await screen.findByRole('article', { name: 'Rice Bowl' });
+    click('Delete recipe');
+    await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/Rice Bowl.*2 scheduled meals/)));
+    expect(api.request('/recipes/17', 'DELETE')).toBeUndefined();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Delete recipe' })).toBeEnabled());
+    click('Delete recipe');
+    expect(await screen.findByText('Removed Rice Bowl and 2 scheduled meals.')).toBeInTheDocument();
+    expect(api.request('/recipes/17', 'DELETE')).toBeDefined();
+    expect(screen.queryByRole('article', { name: 'Rice Bowl' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['no plans', success([]), 'Removed Rice Bowl.'],
+    ['lookup error', unavailable, 'Not configured'],
+  ] as const)('handles recipe deletion with %s', async (kind, handler, message) => {
+    const confirm = vi.spyOn(window, 'confirm');
+    const api = fakeApi({ routes: {
+      'GET /recipes': success([recipe]),
+      'GET /meal-plans': handler,
+      'DELETE /recipes/17': () => [204],
+    } });
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Cart Decisions' });
+    selectPage('Recipes');
+    await screen.findByRole('article', { name: 'Rice Bowl' });
+    click('Delete recipe');
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(confirm).not.toHaveBeenCalled();
+    if (kind === 'lookup error') expect(api.request('/recipes/17', 'DELETE')).toBeUndefined();
+    else expect(api.request('/recipes/17', 'DELETE')).toBeDefined();
+  });
+
   it('searches from a suggested term, shows coverage, adds ingredients, schedules and deletes a meal', async () => {
     const planner: MealPlan = { id: 5, scheduled_date: '2026-12-30', recipe };
     const api = fakeApi({ routes: {

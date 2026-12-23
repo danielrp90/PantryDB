@@ -77,7 +77,7 @@ function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
       summary={name === 'grocery' ? lists.data.summary : undefined}
       write={(suffix, method, body) => write('/' + name + suffix, method, body)}
       review={name === 'grocery' ? (item) => {
-        cart.setDecision(item.id, { status: 'review' });
+        cart.setDecision(item, { status: 'review' });
         changePage('Decisions');
         setReviewItem(item.id);
       } : undefined} />;

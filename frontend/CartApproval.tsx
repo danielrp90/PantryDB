@@ -7,10 +7,16 @@ import {
 type Decision =
   | { status: 'review' | 'skipped' }
   | { status: 'approved'; match?: Pick<Product, 'description' | 'provider'> };
-type Decisions = Record<number, Decision | undefined>;
+type StoredDecision = Decision & { simpleId: string };
+type Decisions = Record<number, StoredDecision | undefined>;
+
+function decisionFor(item: Item, decisions: Decisions) {
+  const decision = decisions[item.id];
+  return decision?.simpleId === item.simple_id ? decision : undefined;
+}
 
 export function needsDecision(item: Item, decisions: Decisions) {
-  const decision = decisions[item.id];
+  const decision = decisionFor(item, decisions);
   return decision ? decision.status === 'review' : item.price == null || item.product_id == null;
 }
 
@@ -22,9 +28,11 @@ export function useCartDecisions(account: number, items?: Item[]) {
   });
   useEffect(() => {
     if (!items) return;
-    const live = new Set(items.map(({ id }) => String(id)));
-    setDecisions((previous) => Object.keys(previous).every((id) => live.has(id))
-      ? previous : Object.fromEntries(Object.entries(previous).filter(([id]) => live.has(id))));
+    setDecisions((previous) => {
+      const live = items.filter((item) => decisionFor(item, previous));
+      return live.length === Object.keys(previous).length
+        ? previous : Object.fromEntries(live.map(({ id }) => [id, previous[id]]));
+    });
   }, [items]);
   useEffect(() => {
     try { localStorage.setItem(key, JSON.stringify(decisions)); }
@@ -32,10 +40,10 @@ export function useCartDecisions(account: number, items?: Item[]) {
   }, [decisions, key]);
   return {
     decisions,
-    setDecision: (id: number, decision?: Decision) => setDecisions((previous) => {
+    setDecision: (item: Item, decision?: Decision) => setDecisions((previous) => {
       const next = { ...previous };
-      if (decision) next[id] = decision;
-      else delete next[id];
+      if (decision) next[item.id] = { ...decision, simpleId: item.simple_id };
+      else delete next[item.id];
       return next;
     }),
   };
@@ -46,22 +54,24 @@ type MatchState = {
 };
 const emptyMatch: MatchState = { products: [], recommendations: [], pending: false, notice: '' };
 const candidateName = (product: Product) => product.description.trim().slice(0, 200);
+const itemKey = (item: Item) => `${item.id}:${item.simple_id}`;
 type Write = (suffix: string, method: string, body?: unknown, afterSave?: () => void) => Promise<boolean>;
 
 export function CartApproval({ items, decisions, setDecision, busy, reviewItem, write }: {
-  items: Item[]; decisions: Decisions; setDecision: (id: number, decision?: Decision) => void;
+  items: Item[]; decisions: Decisions; setDecision: (item: Item, decision?: Decision) => void;
   busy: boolean; reviewItem?: number; write: Write;
 }) {
-  const [matches, setMatches] = useState<Record<number, MatchState | undefined>>({});
+  const [matches, setMatches] = useState<Record<string, MatchState | undefined>>({});
   const queue = items.filter((item) => needsDecision(item, decisions));
-  const approved = items.filter((item) => decisions[item.id]?.status === 'approved');
+  const approved = items.filter((item) => decisionFor(item, decisions)?.status === 'approved');
   const subtotal = approved.reduce((sum, item) => sum + Number(item.price ?? 0) * Number(item.quantity), 0);
   useEffect(() => {
     if (reviewItem !== undefined) document.getElementById(`review-item-${reviewItem}`)?.focus();
   }, [reviewItem]);
 
   async function findMatches(item: Item) {
-    const update = (state: MatchState) => setMatches((current) => ({ ...current, [item.id]: state }));
+    const key = itemKey(item);
+    const update = (state: MatchState) => setMatches((current) => ({ ...current, [key]: state }));
     update({ ...emptyMatch, pending: true });
     let products: Product[];
     try { products = await api<Product[]>('/products/search', 'POST', { term: item.name }); }
@@ -91,10 +101,10 @@ export function CartApproval({ items, decisions, setDecision, busy, reviewItem, 
   }
 
   function finish(item: Item, decision?: Decision) {
-    setDecision(item.id, decision);
+    setDecision(item, decision);
     setMatches((current) => {
       const next = { ...current };
-      delete next[item.id];
+      delete next[itemKey(item)];
       return next;
     });
   }
@@ -108,11 +118,11 @@ export function CartApproval({ items, decisions, setDecision, busy, reviewItem, 
     <div className="decision-grid">
       <section aria-labelledby="pending-title">
         <div className="section-heading"><div><p className="eyebrow">YOUR CALL</p><h2 id="pending-title">Needs review</h2></div>
-          <button className="secondary" disabled={busy || !queue.length || queue.some(({ id }) => matches[id]?.pending)}
+          <button className="secondary" disabled={busy || !queue.length || queue.some((item) => matches[itemKey(item)]?.pending)}
             onClick={() => { void Promise.all(queue.map(findMatches)); }}>Review All</button>
         </div>
         {!queue.length && <p className="empty">You’re all caught up. Send an item here from the Grocery List whenever you’d like to review it.</p>}
-        {queue.map((item) => <DecisionCard key={item.id} item={item} result={matches[item.id] ?? emptyMatch}
+        {queue.map((item) => <DecisionCard key={itemKey(item)} item={item} result={matches[itemKey(item)] ?? emptyMatch}
           busy={busy} onFind={() => void findMatches(item)}
           onApprove={(fields, match) => write('/' + item.id, 'PATCH', fields, () => finish(item, { status: 'approved', match }))}
           onSkip={() => finish(item, { status: 'skipped' })}
@@ -124,7 +134,7 @@ export function CartApproval({ items, decisions, setDecision, busy, reviewItem, 
         {!approved.length && <p className="muted">No approved items yet.</p>}
         {approved.some(({ price }) => price == null) && <p className="muted">Subtotal excludes items without a price.</p>}
         {approved.map((item) => {
-          const decision = decisions[item.id];
+          const decision = decisionFor(item, decisions);
           const match = decision?.status === 'approved' && decision.match;
           return <article className="cart-row" key={item.id} aria-label={item.name}>
             <h3>{item.name}</h3>
