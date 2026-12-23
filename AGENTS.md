@@ -13,11 +13,11 @@ considered and rejected.
 
 This is the target design, not the current state of the repository.
 
-| Service | Responsibility |
-| --- | --- |
-| `frontend` | React, TypeScript, and Vite single-page app. Use a free `node` image for development and serve the built static assets from a lightweight image such as `nginx:alpine`. The browser calls the backend API. |
-| `backend` | FastAPI REST API on Python 3.11+. Owns authentication, application rules, database access, external integrations, and scheduled or on-demand sync. |
-| `db` | PostgreSQL using the official `postgres:16-alpine` image and a persistent volume. Replaces SQL Server and its legacy `pyodbc` / Windows `Trusted_Connection` setup. Manage schema changes with migrations, such as Alembic. |
+| Service | Owner | Responsibility |
+| --- | --- | --- |
+| `frontend` | Robin (Bot) | User workflow and React, TypeScript, and Vite single-page app. Use a free `node` image for development and serve the built static assets from a lightweight image such as `nginx:alpine`. The browser calls the backend API. |
+| `backend` | Product Engineer (Bot) | FastAPI REST API on Python 3.11+. Owns authentication, application rules, database access, external integrations, and scheduled or on-demand sync. |
+| `db` | Product Engineer (Bot) | PostgreSQL using the official `postgres:16-alpine` image and a persistent volume. Replaces SQL Server and its legacy `pyodbc` / Windows `Trusted_Connection` setup. Manage schema changes with migrations, such as Alembic. |
 
 Use `docker-compose.yml` to run the three services locally. Put local environment
 variables in `.env` and add that file to Git's ignore rules when setting up Compose.
@@ -32,10 +32,13 @@ Calendar; configure and authorize those integrations separately.
 
 ## Core Features & Workflows
 
-- **Pantry & Grocery Lists:** Manage quantities, categories, prices, package
-  sizes, and unit prices (price per size). Estimate the grocery total from
-  item prices and quantities.
-- **Google Keep Sync:** Sync `Grocery List`, `Pantry List`, and
+- **Pantry & Grocery Lists:** Being on the grocery list means an item is low
+  or out. Items become pantry inventory when checked off the grocery list or
+  purchased via Azure Standard, Kroger, or manually. Manage quantities,
+  categories, prices, package sizes, and unit prices (price per size), and
+  estimate the grocery total from item prices and quantities.
+- **Google Assistant / Google Keep Sync:** Daniel's grocery list lives in
+  Google Assistant / Google Keep. Sync `Grocery List`, `Pantry List`, and
   `MealPlannerMains` bidirectionally, using timestamps to detect changes.
   Checking off a grocery item moves it to the pantry; checking off a pantry
   item moves it to the grocery list. Group list entries by category. Alexa
@@ -53,8 +56,9 @@ Calendar; configure and authorize those integrations separately.
   canonical lowercase `simple_id`, and score against current pantry
   inventory as `found / total` (zero for recipes with no ingredients).
   Show found and missing ingredients alongside the score.
-- **Meal Picker & Planner:** Pick from scored recipe options, schedule meals
-  for the week, and add missing ingredients to the grocery list.
+- **Meal Picker & Planner:** Suggest meals from current pantry inventory,
+  pick from scored recipe options, schedule meals for the week, and add
+  missing ingredients to the grocery list.
 - **Google Calendar Export:** Export scheduled meals as events to the user's
   calendar through Google Calendar API v3. Use separately authorized OAuth
   or a service account with write access to the target calendar.
