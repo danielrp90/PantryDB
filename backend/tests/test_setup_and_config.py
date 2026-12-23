@@ -210,6 +210,14 @@ def test_setup_validates_existing_jwt_and_removes_old_database_url(wizard):
     assert "DATABASE_URL" not in env_lines(wizard)
 
 
+def test_setup_preserves_legacy_ollama_model(wizard):
+    (wizard / ".env").write_text("LLM_PROVIDER=ollama\nLLM_MODEL=mistral\n")
+    result = run_wizard(wizard, [""] * 11)
+    assert result.returncode == 0, result.stderr
+    assert "Ollama model [mistral]" in result.stdout
+    assert env_lines(wizard)["OLLAMA_MODEL"] == "mistral"
+
+
 @pytest.mark.parametrize("helper_output", [
     json.dumps({"email": "private@example.test", "master_token": "private-token"}),
     "KEEP_EMAIL=private@example.test\nKEEP_MASTER_TOKEN=private-token",
