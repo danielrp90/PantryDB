@@ -35,6 +35,13 @@ def test_demo_cookie_and_logout(client, monkeypatch):
     assert client.post("/api/auth/logout").status_code == 204
     assert client.get("/api/auth/me").status_code == 401
     client.post("/api/auth/dev-login").raise_for_status()
+    alice = client.post("/api/auth/dev-login", json={"account": "alice"}).json()
+    assert alice["email"] == "alice@pantrydb.local"
+    alice_item = client.post("/api/pantry", json={"name": "Oats"}).json()
+    bob = client.post("/api/auth/dev-login", json={"account": "bob"}).json()
+    assert bob["id"] != alice["id"]
+    assert client.get("/api/pantry").json() == []
+    assert client.delete(f"/api/pantry/{alice_item['id']}").status_code == 404
     monkeypatch.setattr(settings, "dev_auth_enabled", False)
     assert client.get("/api/auth/me").status_code == 401
     assert client.post("/api/auth/dev-login").status_code == 404

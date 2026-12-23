@@ -31,6 +31,18 @@ class GoogleLogin(BaseModel):
     credential: str = Field(min_length=1, max_length=10000)
 
 
+class DevLogin(BaseModel):
+    account: str = Field(
+        default="default",
+        min_length=1,
+        max_length=64,
+        pattern=r"^[A-Za-z0-9._-]+$",
+        description="Local demo account identifier; pass different values to test per-user isolation.",
+    )
+    email: str | None = Field(default=None, min_length=3, max_length=255)
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+
+
 class AuthConfig(BaseModel):
     google_client_id: str
     dev_auth_enabled: bool
@@ -76,7 +88,7 @@ def current_user(db: DB, token: Annotated[str | None, Depends(session_cookie)]) 
                 options={"require": ["sub", "iat", "exp"]},
             )
             user = db.get(User, int(claims["sub"]))
-            if user and (user.subject != "local-demo" or settings.dev_auth_enabled):
+            if user and (not user.subject.startswith("local-demo") or settings.dev_auth_enabled):
                 return user
         except (jwt.InvalidTokenError, ValueError):
             pass
@@ -115,12 +127,23 @@ def google_login(payload: GoogleLogin, response: Response, db: DB):
     return set_session(response, user)
 
 
-@router.post("/dev-login", response_model=UserOut, summary="Sign in as the local demo user",
+@router.post("/dev-login", response_model=UserOut, summary="Sign in as a local demo user",
              responses={404: {"description": "Demo sign-in is disabled"}})
-def dev_login(response: Response, db: DB):
+def dev_login(response: Response, db: DB, payload: DevLogin | None = None):
     if not settings.dev_auth_enabled:
         raise HTTPException(404, "Local demo authentication is disabled.")
-    return set_session(response, put_user(db, "local-demo", "demo@pantrydb.local", "Local Demo User"))
+    account = payload.account.lower() if payload else "default"
+    if account == "default":
+        subject = "local-demo"
+        default_email = "demo@pantrydb.local"
+        default_name = "Local Demo User"
+    else:
+        subject = f"local-demo:{account}"
+        default_email = f"{account}@pantrydb.local"
+        default_name = f"Local Demo ({account})"
+    email = payload.email if payload and payload.email else default_email
+    name = payload.name if payload and payload.name else default_name
+    return set_session(response, put_user(db, subject, email, name))
 
 
 @router.get("/me", response_model=UserOut, summary="Get the signed-in user",
