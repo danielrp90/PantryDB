@@ -1,8 +1,16 @@
 # PantryDB
 
-PantryDB is a local pantry, shopping-list, and meal-planning API. The Docker
-Compose stack runs FastAPI, PostgreSQL, and a lightweight nginx placeholder for
-the separately developed React frontend. It requires no paid services.
+PantryDB is a personal web app for tracking household pantry inventory,
+syncing grocery lists with Google Keep, finding recipes based on what you
+already have, and planning meals. The Docker Compose stack runs FastAPI,
+PostgreSQL, and the React frontend served via nginx. It requires no paid
+services.
+
+## Documentation
+
+- [AGENTS.md](AGENTS.md) — rebuild purpose, constraints, ownership, and legacy codebase map.
+- [System Design](docs/system-design.md) — architecture, data flow, and component design.
+- [Deployment & Configuration](docs/deployment.md) — environment variables, secrets, and local/cloud deployment guidance.
 
 ## Run locally
 
