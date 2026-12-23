@@ -27,7 +27,7 @@ for router in (auth.router, items.router, keep.router, recipes.router, planner.r
 async def reject_cross_origin_writes(request: Request, call_next):
     origin = request.headers.get("origin")
     if request.method in {"POST", "PUT", "PATCH", "DELETE"} and origin:
-        if origin != str(request.base_url).rstrip("/") and origin not in settings.allowed_origins:
+        if origin not in settings.allowed_origins:
             return JSONResponse({"detail": "Cross-origin writes are not allowed."}, status_code=403)
     return await call_next(request)
 
