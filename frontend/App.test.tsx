@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import type { Item, ItemInput, ListName, MealPlan, Product, Recipe } from './api';
@@ -13,9 +13,16 @@ const product = (id: string, description: string, price: string): Product => ({
   provider: 'azure_standard', provider_product_id: id, description, price, category: 'Grains',
   size: '16 oz', unit_price: '0.125', size_unit: 'oz', stock_status: 'IN_STOCK',
 });
-type Handler = (body: unknown) => [status: number, data?: unknown];
+type Reply = [status: number, data?: unknown];
+type Handler = (body: unknown) => Reply | Promise<Reply>;
 const success = (value: unknown): Handler => () => [200, value];
 const unavailable: Handler = () => [503, { detail: 'Not configured' }];
+
+function deferredReply() {
+  let respond!: (reply: Reply) => void;
+  const pending = new Promise<Reply>((resolve) => { respond = resolve; });
+  return { handler: vi.fn(() => pending), respond };
+}
 
 function fakeApi(options: { signedIn?: boolean; grocery?: Item[]; pantry?: Item[]; routes?: Record<string, Handler> } = {}) {
   let signedIn = options.signedIn ?? true;
@@ -28,7 +35,7 @@ function fakeApi(options: { signedIn?: boolean; grocery?: Item[]; pantry?: Item[
     const body = request.body ? JSON.parse(String(request.body)) : undefined;
     const reply = (status: number, data?: unknown) => new Response(data === undefined ? null : JSON.stringify(data), { status });
     const handler = options.routes?.[method + ' ' + path];
-    if (handler) return reply(...handler(body));
+    if (handler) return reply(...await handler(body));
     if (path === '/auth/me') return signedIn ? reply(200, user) : reply(401);
     if (path === '/auth/config') return reply(200, { google_client_id: '', dev_auth_enabled: true });
     if (path === '/auth/dev-login') { signedIn = true; return reply(200, user); }
@@ -197,6 +204,31 @@ describe('lists', () => {
 });
 
 describe('cart decisions', () => {
+  it('explains slow rankings and blocks repeat lookups from either cart button', async () => {
+    const ranking = deferredReply();
+    const catalog = vi.fn(success([product('short', 'Short Grain Rice', '2.00')]));
+    fakeApi({ grocery: [item(1, 'Rice')], routes: {
+      'POST /products/search': catalog,
+      'POST /suggestions/items': ranking.handler,
+    } });
+    render(<App />);
+    await screen.findByRole('article', { name: 'Rice' });
+    click('Review All');
+    const progress = await screen.findByText(/Ranking store matches.*local model can take a minute or two/);
+    expect(progress).toHaveAttribute('role', 'status');
+    expect(screen.getByRole('button', { name: 'Find Store Matches' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Review All' })).toBeDisabled();
+    click('Find Store Matches');
+    click('Review All');
+    expect(catalog).toHaveBeenCalledTimes(1);
+    expect(ranking.handler).toHaveBeenCalledTimes(1);
+    ranking.respond([200, [{ item: 'Short Grain Rice', source: 'azure_standard', reason: 'Lower price' }]]);
+    expect(await screen.findByText('AI Recommended')).toBeInTheDocument();
+    expect(progress).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Find Store Matches' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Review All' })).toBeEnabled();
+  });
+
   it('uses ranked matches, patches the chosen product and moves a purchase to the pantry', async () => {
     const api = fakeApi({ grocery: [item(1, 'Rice')], routes: {
       'POST /products/search': success([product('long', 'Long Grain Rice', '3.00'), product('short', 'Short Grain Rice', '2.00')]),
@@ -227,6 +259,46 @@ describe('cart decisions', () => {
     await waitFor(() => expect(cart.queryByRole('article', { name: 'Rice' })).not.toBeInTheDocument());
     selectPage('Pantry');
     expect(await screen.findByRole('article', { name: 'Rice' })).toBeInTheDocument();
+  });
+
+  it('lets the shopper approve a store match before AI ranking finishes', async () => {
+    const ranking = deferredReply();
+    const api = fakeApi({ grocery: [item(1, 'Rice')], routes: {
+      'POST /products/search': success([product('short', 'Short Grain Rice', '2.00')]),
+      'POST /suggestions/items': ranking.handler,
+    } });
+    render(<App />);
+    await screen.findByRole('article', { name: 'Rice' });
+    click('Find Store Matches');
+    const match = await screen.findByRole('radio', { name: /Short Grain Rice/ });
+    expect(ranking.handler).toHaveBeenCalledTimes(1);
+    for (const name of ['Enter price / size manually', 'Skip / Keep Manual', 'Remove']) {
+      expect(screen.getByRole('button', { name })).toBeEnabled();
+    }
+    click('Enter price / size manually');
+    expect(screen.getByRole('button', { name: 'Approve for Cart' })).toBeEnabled();
+    fireEvent.click(match);
+    expect(match).toBeChecked();
+    click('Approve for Cart');
+    expect(await screen.findByRole('button', { name: 'Mark Purchased → Move to Pantry' })).toBeVisible();
+    expect(api.request('/grocery/1', 'PATCH')?.body).toMatchObject({ price: '2.00' });
+    await act(async () => ranking.respond([200, []]));
+    expect(screen.queryByText(/No AI recommendations/)).not.toBeInTheDocument();
+  });
+
+  it('highlights the AI recommendation without overriding a shopper’s selection', async () => {
+    const ranking = deferredReply();
+    fakeApi({ grocery: [item(1, 'Rice')], routes: {
+      'POST /products/search': success([product('long', 'Long Grain Rice', '3.00'), product('short', 'Short Grain Rice', '2.00')]),
+      'POST /suggestions/items': ranking.handler,
+    } });
+    render(<App />);
+    await screen.findByRole('article', { name: 'Rice' });
+    click('Find Store Matches');
+    fireEvent.click(await screen.findByRole('radio', { name: /Long Grain Rice/ }));
+    ranking.respond([200, [{ item: 'Short Grain Rice', source: 'azure_standard', reason: 'Lower price' }]]);
+    expect(await screen.findByRole('radio', { name: /Short Grain Rice.*AI Recommended/ })).not.toBeChecked();
+    expect(screen.getByRole('radio', { name: /Long Grain Rice/ })).toBeChecked();
   });
 
   it.each([['503', unavailable, /store catalog is unavailable/], ['empty', success([]), /No store matches found/]] as const)(
@@ -368,6 +440,125 @@ const recipe: Recipe = {
 };
 
 describe('recipes and meal planner', () => {
+  it('refreshes the submitted recipe search after a pantry edit without interrupting AI suggestions', async () => {
+    const pending = deferredReply();
+    const updated = { ...recipe, score: 1, found_ingredients: ['rice', 'peas'], missing_ingredients: [] };
+    const search = vi.fn(success({ recipes: [updated], warning: null }))
+      .mockImplementationOnce(success({ recipes: [recipe], warning: null }));
+    fakeApi({ routes: {
+      'GET /recipes': success([]),
+      'GET /recipes/search?q=rice': search,
+      'POST /suggestions/searches': pending.handler,
+      'POST /suggestions/meals': success([{ name: 'Pea Soup', ingredients: [], reason: null }]),
+    } });
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Cart Decisions' });
+    selectPage('Recipes');
+    field('Search recipes', 'rice');
+    click('Search');
+    expect(await screen.findByText('50% on hand')).toBeVisible();
+    expect(row('Rice Bowl').getByText('Missing')).toBeVisible();
+    field('Search recipes', 'unsubmitted draft');
+    click('Suggest meals');
+    expect(await screen.findByText('Pea Soup')).toBeVisible();
+    click('Suggest search terms');
+    selectPage('Pantry');
+    field('Item name', 'Peas');
+    click('Add item');
+    await screen.findByRole('article', { name: 'Peas' });
+    selectPage('Recipes');
+    expect(await screen.findByText('100% on hand')).toBeVisible();
+    expect(row('Rice Bowl').getByText('peas')).toBeVisible();
+    expect(row('Rice Bowl').queryByText('Missing')).not.toBeInTheDocument();
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Pea Soup')).toBeVisible();
+    expect(screen.getByText(/Generating search suggestions/)).toBeVisible();
+    await act(async () => pending.respond([200, ['pea dinner']]));
+    expect(screen.getByRole('button', { name: 'pea dinner' })).toBeVisible();
+  });
+
+  it.each([
+    ['an empty query', '', success({ recipes: [recipe], warning: null })],
+    ['a refresh failure', 'rice', unavailable],
+  ] as const)('falls back to saved recipes on return after %s', async (_kind, query, refresh) => {
+    const search = vi.fn(refresh).mockImplementationOnce(success({ recipes: [recipe], warning: null }));
+    fakeApi({ routes: { 'GET /recipes': success([]), ['GET /recipes/search?q=' + query]: search } });
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Cart Decisions' });
+    selectPage('Recipes');
+    field('Search recipes', query);
+    click('Search');
+    await screen.findByRole('article', { name: 'Rice Bowl' });
+    selectPage('Pantry');
+    selectPage('Recipes');
+    expect(await screen.findByRole('heading', { name: 'Saved recipes' })).toBeVisible();
+    expect(screen.queryByRole('article', { name: 'Rice Bowl' })).not.toBeInTheDocument();
+    expect(search).toHaveBeenCalledTimes(query ? 2 : 1);
+    if (query) expect(screen.getByRole('alert')).toHaveTextContent('Not configured');
+  });
+
+  it.each([
+    ['meals', 'Suggest meals', [200, [{ name: 'Pea Soup', ingredients: [], reason: null }]], 'Pea Soup'],
+    ['searches', 'Suggest search terms', [200, ['rice bowl']], 'rice bowl'],
+    ['meals', 'Suggest meals', [200, []], /No meal suggestions were returned/],
+    ['searches', 'Suggest search terms', [503, { detail: 'Unavailable' }], /The local model is unavailable/],
+  ] satisfies [string, string, Reply, string | RegExp][])(
+    'keeps the %s response when it completes on another tab: %s (%j)',
+    async (kind, trigger, response, result) => {
+      const pending = deferredReply();
+      fakeApi({ routes: {
+        'GET /recipes': success([]),
+        ['POST /suggestions/' + kind]: pending.handler,
+      } });
+      render(<App />);
+      await screen.findByRole('heading', { name: 'Cart Decisions' });
+      selectPage('Recipes');
+      click(trigger);
+      expect(pending.handler).toHaveBeenCalledTimes(1);
+      selectPage('Pantry');
+      expect(screen.queryByRole('heading', { name: 'Recipes & Suggestions' })).not.toBeInTheDocument();
+      await act(async () => pending.respond(response));
+      selectPage('Recipes');
+      expect(await screen.findByText(result)).toBeVisible();
+      expect(screen.getByRole('button', { name: trigger })).toBeEnabled();
+    },
+  );
+
+  it.each([
+    ['meals', 'Suggest meals', /Generating meal suggestions/, [200, [{ name: 'Pea Soup', ingredients: [], reason: null }]], 'Pea Soup'],
+    ['searches', 'Suggest search terms', /Generating search suggestions/, [503, { detail: 'Unavailable' }], /local model is unavailable/],
+  ] satisfies [string, string, RegExp, Reply, string | RegExp][])(
+    'explains slow %s suggestions, prevents duplicates, and clears progress when the request settles',
+    async (kind, trigger, message, reply, result) => {
+      const pending = deferredReply();
+      const other = vi.fn(success([]));
+      fakeApi({ routes: {
+        'GET /recipes': success([]),
+        'POST /suggestions/meals': kind === 'meals' ? pending.handler : other,
+        'POST /suggestions/searches': kind === 'searches' ? pending.handler : other,
+      } });
+      render(<App />);
+      await screen.findByRole('heading', { name: 'Cart Decisions' });
+      selectPage('Recipes');
+      click(trigger);
+      const progress = screen.getByText(message);
+      expect(progress).toHaveAttribute('role', 'status');
+      expect(progress).toHaveTextContent('The local model can take a minute or two.');
+      selectPage('Pantry');
+      selectPage('Recipes');
+      for (const button of ['Suggest meals', 'Suggest search terms']) {
+        expect(screen.getByRole('button', { name: button })).toBeDisabled();
+        click(button);
+      }
+      expect(pending.handler).toHaveBeenCalledTimes(1);
+      expect(other).not.toHaveBeenCalled();
+      pending.respond(reply);
+      expect(await screen.findByText(result)).toBeInTheDocument();
+      expect(progress).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: trigger })).toBeEnabled();
+    },
+  );
+
   it('warns about scheduled meals, honors cancellation, and reports the cascade on confirmation', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
     const plan: MealPlan = { id: 5, scheduled_date: '2026-12-30', recipe };
