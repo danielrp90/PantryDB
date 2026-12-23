@@ -3,6 +3,7 @@ import {
   api, ApiError, storeNames, type KeepConfig, type KeepLists, type Provider,
   type ProviderCheck, type SetupProvider, type SetupStatus,
 } from './api';
+import { SetupGuide } from './SetupGuides';
 
 const setupProviders: SetupProvider[] = ['keep', 'azure_standard', 'kroger', 'themealdb', 'ollama'];
 const setupNames: Record<SetupProvider, string> = { ...storeNames, keep: 'Google Keep', themealdb: 'TheMealDB', ollama: 'Ollama' };
@@ -41,6 +42,7 @@ function GoogleSetup({ auth, busy, test }: { auth: SetupStatus['auth']; busy: bo
       <p className="muted">{auth.allowed_emails_configured ? 'Sign-in is limited to allowed emails.' : 'No email allowlist is configured.'}{' '}
         {auth.secure_cookies ? 'Secure session cookies are enabled.' : 'Secure cookies are off; enable them when serving PantryDB over HTTPS.'}</p>
       <p className="muted">This check reads your server’s sign-in settings; it doesn’t contact Google.</p>
+      <SetupGuide provider="google" />
     </div>
     <div className="actions"><button className="secondary" disabled={busy} onClick={test}>Test connection</button></div>
   </article>;
@@ -186,6 +188,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
               <p className="muted">{check.status !== 'ok' ? setupHints[name]
                 : check.latency_ms === null ? 'Settings are present; no connection timing was reported.' : 'The connection test passed.'}</p>
               {name === 'keep' && keep && !keep.configured && <p className="muted">{keepSyncUnavailable}</p>}
+              <SetupGuide provider={name} />
             </div>
             <div className="actions">
               <button className="secondary" disabled={busy} onClick={() => testProvider(name)}>Test connection</button>
