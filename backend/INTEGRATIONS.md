@@ -47,7 +47,40 @@ class LLMProvider(Protocol):
   include `azure_standard`, `kroger`, and `recipes`.
   `ItemRecommendation` contains `item`, optional `source`, and `reason`.
   The endpoints under `/api/suggestions` are `POST /meals`, `POST /searches`,
-  and `POST /items`. The default returns an empty result for each.
+  and `POST /items`. Meals and item recommendations are returned best first
+  with a reason for each pick. `POST /items` takes candidate names and returns
+  recommendations only; it never adds items to a list or cart.
+
+### Enable suggestions
+
+To enable local suggestions without API charges, set `LLM_PROVIDER=ollama`
+in the ignored `.env` file and run:
+
+```sh
+docker compose --profile llm up -d --build
+docker compose --profile llm logs -f ollama-init
+```
+
+The first run downloads `llama3.2` to the `ollama_data` volume. Wait for
+`ollama-init` to finish before requesting suggestions. Set `OLLAMA_MODEL` in
+the ignored `.env` file to use another local model. Ollama has no published
+port: the backend reaches it via `http://ollama:11434` on the Compose
+network by default. Without the profile, that internal service is not
+started. If `LLM_PROVIDER` is unset or empty, the backend uses the offline stub.
+
+Outside Compose, set `LLM_PROVIDER=ollama` to enable suggestions. Ollama
+settings fall back from `OLLAMA_BASE_URL` to `LLM_BASE_URL` to
+`http://localhost:11434`, and from `OLLAMA_MODEL` to `LLM_MODEL` to
+`llama3.2`. You can optionally set `LLM_TIMEOUT` (seconds, default 30) and
+`LLM_API_KEY`. To use `LLM_PROVIDER=openai_compatible`, use `LLM_BASE_URL`
+(including its API path, usually `/v1`) and `LLM_MODEL`. With no URL this
+mode targets Groq; hosted services receive the context you provide and can
+change their free-tier limits. Never commit API keys.
+
+The adapter lives in `app/llm_provider.py`. Legacy callers can also import
+`LlmRecommender` from `LlmApi.py`; those callers can use provider-specific
+helpers to rank already-fetched catalog or scored recipe results. The
+recommender does not fetch from those providers or modify pantry records.
 
 The exploratory live adapters and their tests are preserved on the
 [`devin/integrations-handoff` branch](https://github.com/danielrp90/PantryDB/tree/devin/integrations-handoff):

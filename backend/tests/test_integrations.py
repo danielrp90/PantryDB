@@ -8,6 +8,7 @@ from app.integrations import (
     KeepSyncResult, KeepSyncSnapshot, MealSuggestion, ProductMatch, get_grocery_providers,
     get_keep_client, get_llm_provider, get_recipe_provider,
 )
+from app.llm_provider import LlmClient, LlmProviderError
 from app.main import app
 
 
@@ -205,3 +206,23 @@ def test_suggestions_stub_and_all_llm_contract_methods(signed_in):
             {"item": "Black beans", "source": source, "reason": "Pairs with rice"},
         ]
     assert client.post(f"{base}/searches", json={"source": "offline", "preferences": "quick"}).status_code == 503
+
+
+def test_suggestions_enable_llm_by_configuration_and_hide_provider_errors(signed_in, monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    signed_in.post("/api/pantry", json={"name": "Rice"}).raise_for_status()
+    monkeypatch.setattr(
+        LlmClient, "chat_json",
+        lambda self, messages: {"suggestions": [{"name": "Rice bowl", "ingredients": ["rice"]}]},
+    )
+    assert signed_in.post("/api/suggestions/meals", json={}).json() == [
+        {"name": "Rice bowl", "ingredients": ["rice"], "reason": None},
+    ]
+
+    def unavailable(self, messages):
+        raise LlmProviderError("internal details")
+
+    monkeypatch.setattr(LlmClient, "chat_json", unavailable)
+    response = signed_in.post("/api/suggestions/searches", json={"source": "kroger"})
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Search suggestions are unavailable."}
