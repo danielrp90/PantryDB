@@ -13,7 +13,8 @@ type Decisions = Record<number, StoredDecision | undefined>;
 function decisionFor(item: Item, decisions: Decisions) {
   const decision = decisions[item.id];
   if (decision?.simpleId !== item.simple_id) return undefined;
-  if (decision.status === 'approved' && decision.productId !== undefined && decision.productId !== item.product_id) return undefined;
+  if (decision.status === 'approved' && (decision.match || decision.productId !== undefined)
+    && decision.productId !== item.product_id) return undefined;
   return decision;
 }
 

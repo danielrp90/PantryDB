@@ -418,6 +418,21 @@ describe('cart decisions', () => {
     await waitFor(() => expect(localStorage.getItem('pantrydb.cart-decisions.9')).toBe('{}'));
   });
 
+  it.each([null, 42])('rejects a legacy store approval without productId when the item product link is %s', async (product_id) => {
+    localStorage.setItem('pantrydb.cart-decisions.9', JSON.stringify({
+      1: { status: 'approved', simpleId: 'rice', match: { description: 'Short Grain Rice', provider: 'azure_standard' } },
+    }));
+    fakeApi({ grocery: [item(1, 'Rice', { product_id, price: '2.00' })] });
+    render(<App />);
+    const cart = within(await screen.findByRole('region', { name: 'Approved Cart' }));
+    expect(cart.getByText('No approved items yet.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: product_id === null ? 'Decisions 1' : 'Decisions 0' })).toBeInTheDocument();
+    if (product_id === null) {
+      expect(within(screen.getByRole('region', { name: 'Needs review' })).getByRole('article', { name: 'Rice' })).toBeInTheDocument();
+    }
+    await waitFor(() => expect(localStorage.getItem('pantrydb.cart-decisions.9')).toBe('{}'));
+  });
+
   it.each([
     { name: 'Beans', edits: {}, expected: { price: null, size: null, unit_price: null } },
     { name: 'Beans', edits: { Price: '4.50' }, expected: { price: '4.50', size: null, unit_price: null } },
