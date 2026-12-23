@@ -10,8 +10,8 @@ instead of provisioning paid resources.
 | Hosting | Oracle Cloud Always Free Ampere A1 ARM64 | Production Compose and systemd deployment merged ([#24](https://github.com/danielrp90/PantryDB/pull/24)). |
 | Private HTTPS | Tailscale free tier with MagicDNS and Serve | Tailnet-only Serve helper merged in #24. |
 | Sign-in | Google Cloud OAuth Web client in Testing mode | Google Sign-In and the setup wizard are available. |
-| Backup and recovery | Personal Google Drive free storage, rclone, and age | Scheduled encrypted PostgreSQL backups and manual restore merged in #24. |
-| Checks and deployments | GitHub Actions and optional code scanning for a public repository | CI merged ([#23](https://github.com/danielrp90/PantryDB/pull/23)); CD and CodeQL workflows not merged. Deployment is manual. |
+| Backup and recovery | Personal Google Drive free storage, rclone, and age | Scheduled encrypted database and configuration backups, freshness checks, and fresh-VM rebuild are on `main`. |
+| Checks and deployments | GitHub Actions and free security checks for a public repository | CI ([#23](https://github.com/danielrp90/PantryDB/pull/23)) and CodeQL are on `main`. Deployment is manual while GHCR CD is open. |
 | Grocery and recipe lookup | Azure Standard public catalog and TheMealDB development/test key | Both opt-in in Compose; enabled by default on a fresh wizard run. |
 | Suggestions | Local Ollama on the VM | Optional Compose profile; no paid inference API. |
 
@@ -55,7 +55,9 @@ Once the app is running, run `sudo ./deploy/tailscale-serve.sh` from
 `/opt/pantrydb`. The [script](../deploy/tailscale-serve.sh) uses Tailscale
 **Serve** to terminate HTTPS and proxy to loopback. Never use Funnel for
 PantryDB. Check that the printed URL works from an authorized tailnet device
-and isn't reachable off the tailnet.
+and isn't reachable off the tailnet. On a phone, use the same HTTPS URL
+while connected to Tailscale; the mobile layout from
+[#31](https://github.com/danielrp90/PantryDB/pull/31) is on `main`.
 
 ## 3. Configure Google OAuth in Testing mode
 
@@ -119,40 +121,55 @@ provider options and troubleshooting.
    you need to override the backup config path.
 3. Install [`deploy/pantrydb-backup.service`](../deploy/pantrydb-backup.service)
    and [`deploy/pantrydb-backup.timer`](../deploy/pantrydb-backup.timer).
-   Start the service once and confirm a non-empty `.dump.age` appears in
-   Drive before enabling the timer. The service runs
-   [`./deploy/backup.sh`](../deploy/backup.sh), which encrypts the
-   PostgreSQL dump with age before rclone uploads it. The timer runs daily
-   at 03:30 VM time with up to 15 minutes of jitter. Check backup freshness
-   and Drive quota, including Trash.
+   Start the service once and run
+   [`./deploy/verify-backup.sh`](../deploy/verify-backup.sh) before enabling
+   the timer. The service runs [`./deploy/backup.sh`](../deploy/backup.sh);
+   since [#30](https://github.com/danielrp90/PantryDB/pull/30) merged, it
+   encrypts and uploads a PostgreSQL `.dump.age` and a same-timestamp
+   `.config.tar.gz.age` containing `.env`, `backup.env`, and
+   `manifest.txt` (timestamp and Git revision when available).
+   Retention applies to both files. The timer runs daily at 03:30 VM time
+   with up to 15 minutes of jitter. Monitor Drive quota, including Trash.
 
-Keep private offline recovery copies of `.env` and `backup.env`, and
-make sure you can reauthorize Drive on a new VM. The archive contains
-PostgreSQL data only; it does not contain those files, your rclone tokens,
-tailnet settings, or browser data. Follow the
-[backup setup and restore drill](oracle-tailscale-runbook.md#3-enable-and-verify-encrypted-backups)
-before relying on the backups. Record the deployed Git revision when updating
-the app so you can select the revision that produced a dump.
+Run the freshness check regularly, ideally from a trusted machine off the
+VM. It checks for a recent non-empty pair with a shared, valid, non-future
+UTC timestamp. The default is 36 hours; set `BACKUP_MAX_AGE_HOURS` or pass
+`--max-age-hours N` to override it. This checks remote metadata, not
+restorability. Drill recovery before relying on the backups. Neither
+archive contains the age private key, rclone credentials, tailnet settings,
+or browser data. Keep the key and independent recovery copies of critical
+configuration offline and make sure you can reauthorize Drive on a new VM.
 
 ### Recover manually if OCI reclaims the VM
 
-1. Provision a replacement Always Free A1 VM and rejoin the tailnet. Check
-   out the PantryDB revision that produced the chosen backup, restore your
-   private configuration, reauthorize the Drive remote, and start the stack
-   with a fresh bundled PostgreSQL database. Do not open the replacement to
-   household traffic yet.
+1. Provision a replacement Always Free A1 VM, rejoin the tailnet, and clone
+   PantryDB into `/opt/pantrydb`. Do not run setup or start the app yet.
+   Reauthorize rclone for the same Drive account and recreate the remote.
+   For remote recovery, first create a mode-600 bootstrap file with
+   `BACKUP_RCLONE_REMOTE=gdrive:PantryDB-Backups` and, if needed,
+   `RCLONE_CONFIG`.
 2. From `/opt/pantrydb`, temporarily make the offline key available as a
-   private mode-600 file. Run the restore and confirm the prompt:
+   mode-600 file. Run [`deploy/rebuild.sh`](../deploy/rebuild.sh) and
+   confirm the selected backup pair:
 
    ```sh
-   BACKUP_AGE_IDENTITY=/path/to/private.key ./deploy/restore.sh --from-remote latest
+   BACKUP_ENV_FILE="$HOME/pantrydb-bootstrap.env" \
+   BACKUP_AGE_IDENTITY=/path/to/private.key \
+     ./deploy/rebuild.sh --from-remote latest
    ```
 
-   If restoring a particular backup, pass its name after `--from-remote`
-   or replace that option and argument with the local path to
-   `pantrydb-YYYYMMDDTHHMMSSZ.dump.age`. The
-   [restore script](../deploy/restore.sh) replaces backed-up database
-   objects and checks API health after restarting the backend.
+   This restores `.env` and the database by default, then starts the app
+   and checks its health. Add `--restore-backup-env PATH` to also restore
+   `backup.env`. To restore it to the standard location, first run
+   `sudo install -d -o ubuntu -g ubuntu -m 0755 /etc/pantrydb` on the fresh
+   VM, then append `--restore-backup-env /etc/pantrydb/backup.env` to the
+   rebuild command. If you skip that flag, recreate the backup config
+   from the template before re-enabling backups.
+   Use `--from-remote YYYYMMDDTHHMMSSZ` to choose an exact pair or
+   `--dump PATH --config PATH` for local archives. For a database-only
+   backup, use [`deploy/restore.sh`](../deploy/restore.sh) on an already
+   configured stack. See the [recovery runbook](oracle-tailscale-runbook.md#rebuild-after-vm-reclamation)
+   for details, including selecting a compatible app revision for older backups.
 3. If the hostname changed, update the Google client's Authorized
    JavaScript origin and the host's `CORS_ORIGINS` to match the new HTTPS
    origin, then rerun `./deploy/deploy.sh` to apply the app configuration.
@@ -169,18 +186,8 @@ the app so you can select the revision that produced a dump.
    sudo systemctl start pantrydb-backup.service
    ```
 
-   Verify that the fresh encrypted dump is in Drive, then run
+   Verify the fresh encrypted pair with `./deploy/verify-backup.sh`, then run
    `sudo systemctl enable --now pantrydb-backup.timer`.
-
-**Open [PR #30](https://github.com/danielrp90/PantryDB/pull/30) — not on
-`main`:** The proposed backup also uploads a same-timestamp encrypted
-`.config.tar.gz.age` bundle with `.env`, `backup.env`, and a Git revision
-manifest. It excludes the age private key and rclone credentials.
-`deploy/verify-backup.sh` checks the freshness of both archive types
-(`BACKUP_MAX_AGE_HOURS`, default 36 hours, or `--max-age-hours`).
-`deploy/rebuild.sh --from-remote latest` prefers a matching pair, restores
-the config and database on a fresh VM, and checks app health. Until that
-PR merges, use the database-only recovery steps above.
 
 ## 6. Use free GitHub Actions CI, code scanning, and manual deployments
 
@@ -196,13 +203,14 @@ pull requests to `main`, using GitHub-hosted runners for the public repo:
 Code scanning is free for public repositories. To enable GitHub's default
 CodeQL setup without a checked-in workflow, a repository administrator can
 use **Settings → Advanced Security → Code Security → CodeQL analysis →
-Set up → Default**. This is separate from the proposed checked-in workflow.
+Set up → Default**. PantryDB instead uses the checked-in workflow from
+[#26](https://github.com/danielrp90/PantryDB/pull/26), now on `main`:
 
-**Open [PR #26](https://github.com/danielrp90/PantryDB/pull/26) — not on
-`main`:** It proposes `.github/workflows/codeql.yml` for Python and
-JavaScript/TypeScript on pushes and PRs to `main` and weekly,
-`.github/workflows/secret-scan.yml` for redacted Gitleaks scans of incoming
-commits, and `.github/dependabot.yml` for weekly dependency updates.
+- [`codeql.yml`](../.github/workflows/codeql.yml) runs CodeQL v4 for Python
+  and JavaScript/TypeScript on pushes and PRs to `main` and weekly.
+- [`secret-scan.yml`](../.github/workflows/secret-scan.yml) verifies the
+  Gitleaks download checksum and scans incoming commits with redacted output.
+- [`dependabot.yml`](../.github/dependabot.yml) configures weekly dependency updates.
 
 **Open [PR #29](https://github.com/danielrp90/PantryDB/pull/29) — not on
 `main`:** It proposes `.github/workflows/cd.yml` to publish
@@ -212,8 +220,12 @@ to GHCR from `main`, tagged `latest` and `sha-<shortsha>`. The
 `PANTRYDB_IMAGE_TAG`, `PANTRYDB_BACKEND_IMAGE`, and
 `PANTRYDB_FRONTEND_IMAGE`. The VM would pull them with
 `deploy/rollout.sh` (optionally `--tag` for a pinned revision), with
-revision matching, health checks, and rollback on failed startup or health
-checks. The proposed `deploy/pantrydb-rollout.service` and
+revision matching and health checks. On failed startup or health checks,
+rollback requires both previous backend and frontend images. Without a
+complete previous pair, including on a first deployment, the script exits
+with an error without rolling back. Changes to Alembic heads require a
+backup and an explicit `--allow-migrations` rollout; image rollback does
+not undo database migrations. The proposed `deploy/pantrydb-rollout.service` and
 `deploy/pantrydb-rollout.timer` support opt-in, 15-minute polling for
 `latest` without opening a public port.
 
