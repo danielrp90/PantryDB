@@ -124,11 +124,12 @@ with a one-hour cache (including 404s) instead of paging `/categories`.
 
 ### External recipe search
 
-Daniel chose [TheMealDB](https://www.themealdb.com/) (free, public key `1`)
-in place of AllRecipes (blocked; paid API only).
+Daniel chose [TheMealDB](https://www.themealdb.com/) in place of AllRecipes
+(blocked; paid API only).
 The setup wizard enables it by default. Change `THEMEALDB_ENABLED` in `.env`
-and apply it with `docker compose up -d`. No key configuration is needed for
-personal use: set `THEMEALDB_API_KEY` in `.env` only to override the public key `1`.
+and apply it with `docker compose up -d`. PantryDB defaults to key `1` if
+`THEMEALDB_API_KEY` is unset. TheMealDB documents this as a
+[development and educational test key](https://www.themealdb.com/api.php).
 
 `GET /api/recipes/search?q=...` returns matching saved recipes. With TheMealDB
 enabled, it also searches TheMealDB for nonblank

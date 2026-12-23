@@ -109,8 +109,9 @@ to run bounded 5-second live probes against configured providers
   Azure Standard lookups (`AZURE_STANDARD_ENABLED=true`, no credentials)
   and optional Kroger lookups. See the
   [provider setup](docs/deployment.md#grocery-catalogs).
-- **Recipes:** Daniel chose [TheMealDB](https://www.themealdb.com/) (free,
-  public key `1`) to replace AllRecipes (blocked; paid API only).
+- **Recipes:** Daniel chose [TheMealDB](https://www.themealdb.com/) to replace
+  AllRecipes (blocked; paid API only). The default key `1` is for
+  development and education.
   Setup enables it by default. With
   [`THEMEALDB_ENABLED=true`](docs/deployment.md#external-recipe-search),
   `GET /api/recipes/search?q=...` combines matching saved recipes with

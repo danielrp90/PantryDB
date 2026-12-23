@@ -86,8 +86,9 @@ Calendar; configure and authorize those integrations separately.
   is opt-in via `AZURE_STANDARD_ENABLED=true`. The adapter ranks packs
   before trimming results and caches direct category lookups instead of
   paging the category catalog. Kroger remains optional.
-- **Recipe Finder:** [TheMealDB](https://www.themealdb.com/) (free, public key
-  `1`) is the chosen source in place of AllRecipes (blocked; paid API only).
+- **Recipe Finder:** [TheMealDB](https://www.themealdb.com/) is the chosen
+  source in place of AllRecipes (blocked; paid API only). Its default key
+  `1` is for development and education.
   [PR #7](https://github.com/danielrp90/PantryDB/pull/7) added the adapter.
   `GET /api/recipes/search?q=...` searches saved recipes by default and
   includes TheMealDB matches for nonblank queries with

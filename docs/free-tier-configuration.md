@@ -12,7 +12,7 @@ instead of provisioning paid resources.
 | Sign-in | Google Cloud OAuth Web client in Testing mode | Google Sign-In and the setup wizard are available. |
 | Backup and recovery | Personal Google Drive free storage, rclone, and age | Scheduled encrypted PostgreSQL backups and manual restore merged in #24. |
 | Checks and deployments | GitHub Actions and optional code scanning for a public repository | CI merged ([#23](https://github.com/danielrp90/PantryDB/pull/23)); CD and CodeQL workflows not merged. Deployment is manual. |
-| Grocery and recipe lookup | Azure Standard public catalog and TheMealDB public key | Both opt-in in Compose; enabled by default on a fresh wizard run. |
+| Grocery and recipe lookup | Azure Standard public catalog and TheMealDB development/test key | Both opt-in in Compose; enabled by default on a fresh wizard run. |
 | Suggestions | Local Ollama on the VM | Optional Compose profile; no paid inference API. |
 
 ## 1. Provision the Oracle Cloud Always Free VM
@@ -22,8 +22,17 @@ Keep the OCPU, memory, and boot volume allocations within your tenancy's
 Always Free limits. Follow the [VM provisioning steps](oracle-tailscale-runbook.md#1-provision-the-vm-and-private-access)
 to install Docker Engine and the Compose plugin, install Tailscale, and give
 the `ubuntu` user Docker access. Keep public inbound access closed after
-bootstrap. Clone the repository into `/opt/pantrydb` as `ubuntu`; the
-systemd units expect that user and path.
+bootstrap. The systemd units expect the `ubuntu` user and `/opt/pantrydb`.
+Create the directory and clone as `ubuntu`:
+
+```sh
+sudo install -d -o ubuntu -g ubuntu -m 0755 /opt/pantrydb
+git clone https://github.com/danielrp90/PantryDB.git /opt/pantrydb
+```
+
+Use the current Compose stack. The old SQL Server prototype was removed
+in [#28](https://github.com/danielrp90/PantryDB/pull/28); Compose does not
+import legacy data.
 
 After configuring sign-in and providers below, start the stack with
 [`./deploy/deploy.sh`](../deploy/deploy.sh). It builds with
@@ -52,6 +61,8 @@ and isn't reachable off the tailnet.
 
 1. In Google Cloud's Google Auth Platform, choose an **External** audience,
    leave the app in **Testing**, and add household members as **Test users**.
+   Google's test-user list does not restrict basic Sign in with Google scopes.
+   Enforce household-only sign-in with PantryDB's `ALLOWED_EMAILS`.
 2. Create a **Web application** OAuth Client ID. Under **Authorized JavaScript
    origins**, add the exact Tailscale HTTPS origin (scheme and hostname, no
    path or trailing slash). PantryDB does not use a callback URI or a client
@@ -74,7 +85,7 @@ not the app's OAuth client or sign-in token.
 | Provider | Configuration |
 | --- | --- |
 | Azure Standard | Answer Yes in the wizard or set `DEFAULT_GROCERY_PROVIDER=azure_standard` and `AZURE_STANDARD_ENABLED=true` for live public catalog lookup. No catalog credentials are required. |
-| TheMealDB | Answer Yes or set `THEMEALDB_ENABLED=true`. Leave `THEMEALDB_API_KEY` unset to use public key `1` for personal recipe searches. |
+| TheMealDB | Answer Yes or set `THEMEALDB_ENABLED=true`. If `THEMEALDB_API_KEY` is unset, PantryDB falls back to `1`, which [TheMealDB](https://www.themealdb.com/api.php) documents as a development/educational test key, not a production entitlement. Leave the integration off if your use requires a paid key. |
 | Local Ollama (optional) | Enable Ollama in the wizard or set `LLM_PROVIDER=ollama`. Add `COMPOSE_PROFILES=llm` to `.env` to keep the profile enabled across systemd restarts and reloads. Alternatively, run `./deploy/deploy.sh --with-llm` for one deployment. |
 
 For Ollama, `ollama-init` pulls the default model `llama3.2` if needed
@@ -96,8 +107,8 @@ provider options and troubleshooting.
 
 1. On a trusted workstation, generate an age key pair. Keep the private key
    offline and put only the public recipient on the VM. As `ubuntu`, use
-   `rclone config` to authorize a Drive remote named `gdrive` and create
-   a dedicated `PantryDB-Backups` folder.
+   `rclone config` to authorize a Drive remote named `gdrive`, then run
+   `rclone mkdir gdrive:PantryDB-Backups` to create a dedicated folder.
 2. Install [`deploy/backup.env.example`](../deploy/backup.env.example) as
    `/etc/pantrydb/backup.env`, owned by `ubuntu` with mode 600. Set
    `BACKUP_RCLONE_REMOTE=gdrive:PantryDB-Backups` and
@@ -147,8 +158,29 @@ the app so you can select the revision that produced a dump.
    origin, then rerun `./deploy/deploy.sh` to apply the app configuration.
    Configure Serve, sign in as a household member, and verify
    expected pantry items and planned meals before restoring household access.
-   Return the key to offline storage, run and verify a fresh backup, and
-   re-enable `pantrydb-backup.timer`.
+   Remove the key from the VM and return it to offline storage. Install the
+   units on the replacement VM before enabling the timer:
+
+   ```sh
+   sudo install -m 0644 deploy/pantrydb.service deploy/pantrydb-backup.service \
+     deploy/pantrydb-backup.timer /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now pantrydb.service
+   sudo systemctl start pantrydb-backup.service
+   ```
+
+   Verify that the fresh encrypted dump is in Drive, then run
+   `sudo systemctl enable --now pantrydb-backup.timer`.
+
+**Open [PR #30](https://github.com/danielrp90/PantryDB/pull/30) — not on
+`main`:** The proposed backup also uploads a same-timestamp encrypted
+`.config.tar.gz.age` bundle with `.env`, `backup.env`, and a Git revision
+manifest. It excludes the age private key and rclone credentials.
+`deploy/verify-backup.sh` checks the freshness of both archive types
+(`BACKUP_MAX_AGE_HOURS`, default 36 hours, or `--max-age-hours`).
+`deploy/rebuild.sh --from-remote latest` prefers a matching pair, restores
+the config and database on a fresh VM, and checks app health. Until that
+PR merges, use the database-only recovery steps above.
 
 ## 6. Use free GitHub Actions CI, code scanning, and manual deployments
 
@@ -161,10 +193,29 @@ pull requests to `main`, using GitHub-hosted runners for the public repo:
   `npm run build` in `frontend/`.
 - Compose: `docker compose --env-file .env.example config --quiet`.
 
-Automated CD and GitHub code-scanning (CodeQL) workflows are **not yet
-merged on `main`**. Code scanning is free for public repositories and can
-be enabled by a repository administrator under **Settings → Code security**;
-it is not part of the current CI workflow.
+Code scanning is free for public repositories. To enable GitHub's default
+CodeQL setup without a checked-in workflow, a repository administrator can
+use **Settings → Advanced Security → Code Security → CodeQL analysis →
+Set up → Default**. This is separate from the proposed checked-in workflow.
+
+**Open [PR #26](https://github.com/danielrp90/PantryDB/pull/26) — not on
+`main`:** It proposes `.github/workflows/codeql.yml` for Python and
+JavaScript/TypeScript on pushes and PRs to `main` and weekly,
+`.github/workflows/secret-scan.yml` for redacted Gitleaks scans of incoming
+commits, and `.github/dependabot.yml` for weekly dependency updates.
+
+**Open [PR #29](https://github.com/danielrp90/PantryDB/pull/29) — not on
+`main`:** It proposes `.github/workflows/cd.yml` to publish
+`pantrydb-backend` and `pantrydb-frontend` images for amd64 and arm64
+to GHCR from `main`, tagged `latest` and `sha-<shortsha>`. The
+`deploy/docker-compose.ghcr.yml` overlay selects images with
+`PANTRYDB_IMAGE_TAG`, `PANTRYDB_BACKEND_IMAGE`, and
+`PANTRYDB_FRONTEND_IMAGE`. The VM would pull them with
+`deploy/rollout.sh` (optionally `--tag` for a pinned revision), with
+revision matching, health checks, and rollback on failed startup or health
+checks. The proposed `deploy/pantrydb-rollout.service` and
+`deploy/pantrydb-rollout.timer` support opt-in, 15-minute polling for
+`latest` without opening a public port.
 
 After CI is green, deploy manually on the VM as `ubuntu`. From the
 `main` checkout in `/opt/pantrydb`, take a backup first, then pull and reload:
