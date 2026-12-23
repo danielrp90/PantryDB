@@ -79,7 +79,7 @@ class LlmClient:
         ollama = self.config.provider == "ollama"
         if ollama:
             endpoint = "/api/chat"
-            payload.update(stream=False, options={"temperature": temperature, "num_predict": 512})
+            payload.update(stream=False, options={"temperature": temperature, "num_predict": 1024})
             if response_format_json:
                 payload["format"] = "json"
         else:
