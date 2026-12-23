@@ -1,8 +1,9 @@
 # PantryDB
 
-PantryDB is a local pantry, shopping-list, and meal-planning API. The Docker
-Compose stack runs FastAPI, PostgreSQL, and a lightweight nginx placeholder for
-the separately developed React frontend. It requires no paid services.
+PantryDB is a local app for tracking pantry inventory, shopping, and planning
+meals. The Docker Compose stack runs React, FastAPI, and PostgreSQL. It requires
+no paid services. See the [system design](docs/system-design.md) and
+[deployment guide](docs/deployment.md) for details.
 
 ## Run locally
 
@@ -15,7 +16,7 @@ cp .env.example .env
 docker compose up -d --build --wait
 ```
 
-- Open [http://localhost:3000](http://localhost:3000) for the frontend placeholder
+- Open [http://localhost:3000/](http://localhost:3000/) for the React app
   and its [same-origin Swagger UI](http://localhost:3000/api/docs).
 - For separate frontend development, use
   [http://localhost:8000/docs](http://localhost:8000/docs) and
@@ -27,6 +28,26 @@ Both published ports are bound to loopback. PostgreSQL is only available
 inside Compose, and its `pgdata` volume persists across `docker compose down`.
 The root-level SQL Server prototype remains in the repository; Compose starts
 with a new PostgreSQL database and does not automatically import legacy data.
+
+## Review your cart
+
+The React, TypeScript, and Vite app ([PR #11](https://github.com/danielrp90/PantryDB/pull/11))
+is built with `node:22-alpine` and served by `nginx:alpine`, which proxies
+`/api/`. After signing in, use the **Decisions** (default), **Grocery**,
+**Pantry**, **Recipes**, **Meal Planner**, and **Settings** tabs.
+
+**Cart Decisions** queues items missing a price or product link and items
+sent via **Review for Cart**. It queries `POST /api/products/search` and
+`POST /api/suggestions/items`; enter the price and size manually if the
+integrations return nothing or are unavailable. Approval saves pricing and
+category via `PATCH /api/grocery/{id}`; approvals and skips are stored locally
+in the browser per account. **Mark Purchased** moves the item to Pantry via
+`POST /api/grocery/{id}/check`. No store orders are placed.
+
+[PR #12](https://github.com/danielrp90/PantryDB/pull/12) is in review. It
+narrows Vite's dev proxy to `/api/`, warns before deleting a recipe with
+scheduled meals, and clears stale cart decisions and quotes when an item's
+normalized name changes.
 
 ## Consume the API
 
@@ -68,13 +89,27 @@ The frontend can obtain its client ID from `GET /api/auth/config` and submit
 the Google Identity Services ID token as `{"credential":"…"}` to
 `POST /api/auth/google`. A PantryDB sign-in does not authorize Keep or Calendar.
 
-Azure Standard is the default grocery provider and Kroger is selectable in
-`PUT /api/settings/grocery-provider`. The backend currently ships empty
-catalog and external recipe adapters, and an unconfigured Keep adapter.
-Set `LLM_PROVIDER=ollama` and start Compose with the optional `llm` profile for
-[local Ollama suggestions](backend/INTEGRATIONS.md#enable-suggestions).
-Manual lists, saved recipes, meal planning, and iCalendar export work without
-them. See [integration contracts](backend/INTEGRATIONS.md) for the handoff.
+- **Grocery catalogs:** `DEFAULT_GROCERY_PROVIDER=azure_standard` selects the
+  default; accounts can select Kroger in **Settings** or via
+  `PUT /api/settings/grocery-provider`. Both catalogs are stubs on this branch.
+  [PR #4](https://github.com/danielrp90/PantryDB/pull/4) is in review and adds
+  opt-in live Azure Standard lookups (`AZURE_STANDARD_ENABLED=true`, no
+  credentials) and optional Kroger lookups. See the
+  [provider setup](docs/deployment.md#grocery-catalogs-in-review).
+- **Recipes:** Daniel chose [TheMealDB](https://www.themealdb.com/) (free,
+  public key `1`) to replace AllRecipes (blocked; paid API only). Ken is moving
+  [PR #7](https://github.com/danielrp90/PantryDB/pull/7) to TheMealDB. For now,
+  `GET /api/recipes/search?q=...` returns matching saved recipes because the
+  external recipe adapter is a stub.
+- **Suggestions:** [PR #5](https://github.com/danielrp90/PantryDB/pull/5) added
+  optional local Ollama. Set `LLM_PROVIDER=ollama` and run
+  `docker compose --profile llm up -d --build`. The one-shot `ollama-init`
+  downloads `llama3.2` if needed. A blank `LLM_PROVIDER` uses the offline stub
+  even if the profile is running. Authenticated
+  `POST /api/suggestions/{meals,searches,items}` calls do not change lists or
+  carts. See [Ollama setup](docs/deployment.md#optional-local-ollama-suggestions).
+- **Google Keep:** The adapter remains unconfigured. Manual lists, saved
+  recipes, meal planning, and iCalendar export work without external adapters.
 
 ## Tests
 
