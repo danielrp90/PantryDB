@@ -1,9 +1,14 @@
 # PantryDB
 
 PantryDB is a local app for tracking pantry inventory, shopping, and planning
-meals. The Docker Compose stack runs React, FastAPI, and PostgreSQL. It requires
-no paid services. See the [system design](docs/system-design.md) and
-[deployment guide](docs/deployment.md) for details.
+meals. The Docker Compose stack runs FastAPI, PostgreSQL, and the React
+frontend served via nginx. It requires no paid services.
+
+## Documentation
+
+- [AGENTS.md](AGENTS.md) — rebuild purpose, constraints, ownership, and legacy codebase map.
+- [System Design](docs/system-design.md) — architecture, data flow, and component design.
+- [Deployment & Configuration](docs/deployment.md) — environment variables, secrets, and local deployment guidance.
 
 ## Run locally
 
