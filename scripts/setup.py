@@ -38,7 +38,8 @@ def read_env(lines):
                 continue
         if raw.startswith('"'):
             try:
-                values[key], _ = json.JSONDecoder().raw_decode(raw)
+                value, _ = json.JSONDecoder().raw_decode(raw)
+                values[key] = value.replace("$$", "$")
                 continue
             except ValueError:
                 pass
@@ -49,22 +50,24 @@ def read_env(lines):
 def format_env(key, value):
     if re.fullmatch(r"[\w.,:/@%+-]*", value):
         return f"{key}={value}"
-    escaped = value.replace("'", "\\'")
-    return f"{key}='{escaped}'"
+    escaped = json.dumps(value.replace("$", "$$"), ensure_ascii=False)
+    return f"{key}={escaped}"
 
 
 def write_env(path, lines, updates):
+    existing = read_env(lines)
+    changes = {key: value for key, value in updates.items() if key not in existing or value != existing[key]}
     output = []
     written = set()
     for line in lines:
         match = ENTRY.fullmatch(line)
         key = match[1] if match else None
-        if key not in updates:
+        if key not in changes:
             output.append(line)
-        elif key not in written and updates[key] is not None:
-            output.append(format_env(key, updates[key]))
+        elif key not in written and changes[key] is not None:
+            output.append(format_env(key, changes[key]))
             written.add(key)
-    output.extend(format_env(key, value) for key, value in updates.items()
+    output.extend(format_env(key, value) for key, value in changes.items()
                   if key not in written and value is not None)
     fd, filename = tempfile.mkstemp(prefix=".env.", dir=path.parent)
     try:

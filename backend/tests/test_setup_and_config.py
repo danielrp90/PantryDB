@@ -3,6 +3,7 @@ import re
 import shutil
 import stat
 import subprocess
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
 import pytest
@@ -196,6 +197,64 @@ def test_setup_rejects_wildcard_without_modifying_env(wizard):
     assert rejected.returncode == 1
     assert "CORS_ORIGINS must contain explicit origins" in rejected.stderr
     assert env_path.read_text() == original
+
+
+def test_setup_preserves_unchanged_interpolation_and_comments(wizard):
+    env_path = wizard / ".env"
+    original = (
+        'PG_PASSWORD=example-password\n'
+        'POSTGRES_PASSWORD = "${PG_PASSWORD}" # retained interpolation\n'
+        'JWT_SECRET = "example-jwt-secret-long-enough-for-tests" # retained comment\n'
+    )
+    env_path.write_text(original)
+    result = run_wizard(wizard, [""] * 10)
+    assert result.returncode == 0, result.stderr
+    assert env_path.read_text().startswith(original)
+
+
+@pytest.fixture
+def wizard_module():
+    spec = spec_from_file_location("pantrydb_setup_wizard", ROOT / "scripts" / "setup.py")
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def dotenv_values():
+    return {
+        "WIZARD_TEST_QUOTE": "it's a quote",
+        "WIZARD_TEST_BACKSLASH": r"path\to\target",
+        "WIZARD_TEST_TRAILING": "it's a trailing backslash\\",
+        "WIZARD_TEST_LITERAL": r'${WIZARD_REFERENCE} € "quoted" $$',
+    }
+
+
+def test_setup_round_trips_new_env_values(wizard_module, tmp_path, dotenv_values):
+    path = tmp_path / ".env"
+    wizard_module.write_env(path, [], dotenv_values)
+    assert wizard_module.read_env(path.read_text().splitlines()) == dotenv_values
+
+
+def test_setup_env_values_are_compose_compatible(wizard_module, tmp_path, dotenv_values, monkeypatch):
+    if not shutil.which("docker") or subprocess.run(["docker", "compose", "version"], capture_output=True).returncode:
+        pytest.skip("Docker Compose is not available")
+    monkeypatch.setenv("WIZARD_REFERENCE", "substituted")
+    for key in dotenv_values:
+        monkeypatch.delenv(key, raising=False)
+    path = tmp_path / ".env"
+    lines = ['WIZARD_TEST_INTERPOLATED="${WIZARD_REFERENCE}"']
+    wizard_module.write_env(path, lines, {**dotenv_values, "WIZARD_TEST_INTERPOLATED": "${WIZARD_REFERENCE}"})
+    (tmp_path / "compose.yaml").write_text(
+        "services:\n  example:\n    image: nginx\n    environment:\n"
+        + "\n".join(f"      {key}: ${{{key}}}" for key in [*dotenv_values, "WIZARD_TEST_INTERPOLATED"])
+        + "\n"
+    )
+    subprocess.run(["docker", "compose", "config", "--quiet"], cwd=tmp_path, check=True)
+    result = subprocess.run(["docker", "compose", "config", "--environment"], cwd=tmp_path,
+                            capture_output=True, check=True, text=True)
+    values = dict(line.split("=", 1) for line in result.stdout.splitlines() if line.startswith("WIZARD_TEST_"))
+    assert values == {**dotenv_values, "WIZARD_TEST_INTERPOLATED": "substituted"}
 
 
 def test_setup_validates_existing_jwt_and_removes_old_database_url(wizard):
