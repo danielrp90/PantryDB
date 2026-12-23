@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, ApiError, errorMessage, type AuthConfig, type User } from './api';
+import { api, ApiError, errorMessage, type RuntimeConfig, type User } from './api';
 
 type GoogleIdentity = {
   initialize(config: { client_id: string; callback: (response: { credential: string }) => void }): void;
@@ -68,14 +68,14 @@ export function useSession() {
 }
 
 export function SignIn({ onLogin }: { onLogin: (user: User) => void }) {
-  const [config, setConfig] = useState<AuthConfig>();
+  const [config, setConfig] = useState<RuntimeConfig>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     let active = true;
-    api<AuthConfig>('/auth/config').then((value) => {
+    api<RuntimeConfig>('/config').then((value) => {
       if (active) setConfig(value);
-    }).catch((failure) => { if (active) setError(errorMessage(failure)); });
+    }).catch(() => { if (active) setError('Could not load sign-in settings. Check that the PantryDB server is running, then reload the page.'); });
     return () => { active = false; };
   }, []);
 
