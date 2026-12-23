@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL_URL = "http://localhost:3000"
-LOCAL_ORIGINS = f"{LOCAL_URL},http://localhost,http://localhost:5173,http://localhost:8000"
+LOCAL_ORIGINS = f"{LOCAL_URL},http://localhost,http://localhost:5173"
 TRUE = {"1", "true", "yes", "on"}
 ENTRY = re.compile(r"\s*(?:export\s+)?([A-Za-z_]\w*)\s*=\s*(.*)")
 SECRET_SIZES = {"POSTGRES_PASSWORD": 24, "JWT_SECRET": 32}

@@ -25,14 +25,14 @@ choices without changing your existing secrets.
 
 - Open [http://localhost:3000/](http://localhost:3000/) for the React app
   and its [same-origin Swagger UI](http://localhost:3000/api/docs).
-- For separate frontend development, use
-  [http://localhost:8000/docs](http://localhost:8000/docs) and
-  [http://localhost:8000/openapi.json](http://localhost:8000/openapi.json).
+- To run Vite alongside Compose, use `npm run dev -- --port 5173` from
+  `frontend/`. Vite proxies `/api/` through the Compose frontend on port 3000.
 - Check the database connection through [API health](http://localhost:3000/api/health).
   The backend applies Alembic migrations before it starts serving requests.
 
-Both published ports are bound to loopback. PostgreSQL is only available
-inside Compose, and its `pgdata` volume persists across `docker compose down`.
+Only the frontend proxy publishes a host port, bound to loopback. FastAPI
+and PostgreSQL are available only on the Compose network. The PostgreSQL
+`pgdata` volume persists across `docker compose down`.
 The root-level SQL Server prototype remains in the repository; Compose starts
 with a new PostgreSQL database and does not automatically import legacy data.
 
@@ -61,22 +61,18 @@ normalized name changes.
 `DEV_AUTH_ENABLED` defaults to `false` so deployments are safe by default. For
 local testing without Google OAuth, set `DEV_AUTH_ENABLED=true` in `.env`, then
 run `POST /api/auth/dev-login` in Swagger and call other endpoints in the same
-browser. For example, from a different allowed local frontend origin:
+browser. For example, from the Compose frontend:
 
 ```js
-await fetch('http://localhost:8000/api/auth/dev-login', {
-  method: 'POST', credentials: 'include',
-});
-const pantry = await fetch('http://localhost:8000/api/pantry', {
-  credentials: 'include',
-}).then(response => response.json());
+await fetch('/api/auth/dev-login', { method: 'POST' });
+const pantry = await fetch('/api/pantry').then(response => response.json());
 ```
 
 The API uses an HTTP-only session cookie, not a JavaScript token. Send
 `credentials: 'include'` for cross-origin requests. Use `localhost` consistently
 in both URLs so the browser considers them same-site. `CORS_ORIGINS` is a
-comma-separated list of explicit origins; the defaults allow ports 3000, 5173,
-and 8000 on localhost. If using the nginx frontend's `/api/` proxy, use relative URLs.
+comma-separated list of explicit origins; the defaults allow localhost on
+ports 80, 3000, and 5173. Use relative URLs with the frontend's `/api/` proxy.
 
 The OpenAPI schema documents pantry and grocery CRUD, bidirectional check-off
 transfers, grocery summaries, recipe search and scoring, meal planning, and

@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     google_client_id: str = ""
     allowed_emails: str = ""
     dev_auth_enabled: bool = False
-    cors_origins: str = "http://localhost:3000,http://localhost:5173,http://localhost:8000"
+    cors_origins: str = "http://localhost:3000,http://localhost,http://localhost:5173"
     default_grocery_provider: Literal["azure_standard", "kroger"] = "azure_standard"
 
     @model_validator(mode="after")

@@ -32,7 +32,8 @@ only applies `POSTGRES_PASSWORD` when initializing a new volume.
 
 Open [http://localhost:3000/](http://localhost:3000/) for the app or
 [http://localhost:3000/api/docs](http://localhost:3000/api/docs) for Swagger.
-The frontend and backend ports (3000 and 8000) bind to loopback. Verify
+Only the frontend proxy binds to host loopback at `127.0.0.1:3000`;
+FastAPI and PostgreSQL have no published ports. Verify
 [API health](http://localhost:3000/api/health), then follow
 [AT-1](acceptance-test-plan.md#at-1-local-stack-boot--postgres-persistence)
 to check that list data survives `docker compose restart`.
