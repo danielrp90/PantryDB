@@ -10,6 +10,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from . import auth, items, keep, planner, recipes, suggestions
 from .db import DB, settings
+from .grocery_providers import configured_grocery_providers
+from .integrations import get_grocery_providers
 
 app = FastAPI(
     title="PantryDB API", version="1.0.0",
@@ -19,6 +21,7 @@ app = FastAPI(
         "HTTP-only session cookie. Send credentials with subsequent requests."
     ),
 )
+app.dependency_overrides[get_grocery_providers] = configured_grocery_providers
 for router in (auth.router, items.router, keep.router, recipes.router, planner.router, suggestions.router):
     app.include_router(router, prefix="/api")
 
