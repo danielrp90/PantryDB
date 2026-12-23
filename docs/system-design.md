@@ -9,10 +9,14 @@ The budget is **$0**: use free/open-source images and dependencies and free serv
 ## Local architecture: three core containers
 
 The stack on `main` runs three core services by default, configured and started
-through `./setup.sh`. Grocery adapters, local suggestions, and TheMealDB search
-are opt-in; **Settings → Setup Checklist** reads `GET /api/setup/status` and
-runs 5-second live connectivity probes via `POST /api/setup/test/{provider}`,
-while the live Google Keep list-sync adapter is still pending.
+through `./setup.sh`. On a first run, `./setup.sh` defaults Azure Standard and
+TheMealDB prompts to **Yes** while keeping Kroger, local Ollama suggestions,
+and Google Keep opt-in (bare `docker-compose.yml` leaves all external
+integrations disabled by default). **Settings → Setup Checklist** reads
+`GET /api/setup/status` (which Google Sign-In's **Test connection** button also
+refreshes locally) and runs 5-second live connectivity probes for the five
+providers via `POST /api/setup/test/{provider}`, while the live Google Keep
+list-sync adapter is still pending.
 
 ```mermaid
 flowchart LR
@@ -35,8 +39,8 @@ flowchart LR
     browser -->|Sign in| google
     backend -->|Verify identity| google
     backend -.->|Pending sync adapter| keep
-    backend -->|Opt-in live catalogs| stores
-    backend -->|Opt-in recipe search| recipes
+    backend -->|Live catalogs| stores
+    backend -->|Recipe search| recipes
     backend -->|Opt-in suggestions| ollama
     backend -->|Download iCalendar file| browser
 ```

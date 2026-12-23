@@ -89,16 +89,17 @@ it with `POST /api/recipes`, then send its ID and date to `POST /api/meal-plans`
 ## Google Sign-In and integration status
 
 Run `./setup.sh` to configure Google Sign-In, optional email allowlists, and
-integrations. The frontend reads runtime settings from `GET /api/config` (or
-`GET /api/auth/config`) and submits the Google Identity Services ID token as
-`{"credential":"…"}` to `POST /api/auth/google`. A PantryDB sign-in does not
-authorize Keep or Calendar.
+integrations. The frontend reads runtime settings from `GET /api/config` (the
+backend also retains `GET /api/auth/config` as a two-field sign-in endpoint)
+and submits the Google Identity Services ID token as `{"credential":"…"}` to
+`POST /api/auth/google`. A PantryDB sign-in does not authorize Keep or Calendar.
 
 In **Settings → Setup Checklist**, `GET /api/setup/status` reports database,
-sign-in, and provider configuration locally, and each **Test connection**
-button calls `POST /api/setup/test/{provider}` to run a bounded 5-second live
-probe against configured providers (`azure_standard`, `kroger`, `themealdb`,
-`ollama`, and `keep`).
+sign-in, and provider configuration locally. Google Sign-In's **Test connection**
+button refreshes `GET /api/setup/status` without contacting Google, while the
+five provider **Test connection** buttons call `POST /api/setup/test/{provider}`
+to run bounded 5-second live probes against configured providers
+(`azure_standard`, `kroger`, `themealdb`, `ollama`, and `keep`).
 
 - **Grocery catalogs:** `DEFAULT_GROCERY_PROVIDER=azure_standard` selects the
   default; accounts can select Kroger in **Settings** or via
@@ -126,9 +127,11 @@ probe against configured providers (`azure_standard`, `kroger`, `themealdb`,
 - **Google Keep:** `./setup.sh` can invoke `scripts/keep_token_helper.py`
   interactively (requires `gpsoauth`) to exchange a short-lived `oauth2_4/...`
   OAuth token for `KEEP_MASTER_TOKEN`, and **Settings → Setup Checklist** can
-  test Keep authentication via `POST /api/setup/test/keep`. The bidirectional
-  Keep list-sync adapter itself remains unconfigured. Manual lists, saved
-  recipes, meal planning, and iCalendar export work without external adapters.
+  test Keep authentication via `POST /api/setup/test/keep` when `gkeepapi` is
+  installed in the backend environment (the default backend image omits
+  `gkeepapi`). The bidirectional Keep list-sync adapter itself remains
+  unconfigured. Manual lists, saved recipes, meal planning, and iCalendar
+  export work without external adapters.
 
 ## Tests and CI
 

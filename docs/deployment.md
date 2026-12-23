@@ -45,11 +45,15 @@ Only the frontend proxy binds to host loopback at `127.0.0.1:3000`;
 FastAPI and PostgreSQL have no published ports. Verify
 [API health](http://localhost:3000/api/health), then open
 **Settings → Setup Checklist** to inspect local database, sign-in, and provider
-readiness (`GET /api/setup/status`) and run 5-second live **Test connection**
-probes (`POST /api/setup/test/{provider}`) against configured integrations
-(`azure_standard`, `kroger`, `themealdb`, `ollama`, and `keep`; the Keep probe
-runs an isolated `gkeepapi` auth check without downloading notes and requires
-`gkeepapi` in the backend environment). Follow
+readiness (`GET /api/setup/status`). Google Sign-In's **Test connection**
+button refreshes `GET /api/setup/status` locally without contacting Google,
+while the five provider **Test connection** buttons call
+`POST /api/setup/test/{provider}` to run 5-second live probes against
+configured integrations (`azure_standard`, `kroger`, `themealdb`, `ollama`, and
+`keep`; the Keep probe runs an isolated `gkeepapi` auth check without
+downloading notes and requires `gkeepapi` to be installed in the backend
+environment, as the default backend image in `backend/Dockerfile` and
+`backend/requirements.txt` omits it). Follow
 [AT-1](acceptance-test-plan.md#at-1-local-stack-boot--postgres-persistence)
 to check that list data survives `docker compose restart`.
 
