@@ -1,0 +1,61 @@
+export type Decimal = string | number;
+export type ListName = 'grocery' | 'pantry';
+export type Provider = 'azure_standard' | 'kroger';
+export const storeNames: Record<Provider, string> = { azure_standard: 'Azure Standard', kroger: 'Kroger' };
+
+export type User = { id: number; name: string; email: string };
+export type AuthConfig = { google_client_id: string; dev_auth_enabled: boolean };
+export type ItemInput = {
+  name: string; category: string; quantity: Decimal; price: Decimal | null;
+  size: string | null; unit_price: Decimal | null;
+};
+export type Item = ItemInput & { id: number; simple_id: string; product_id: number | null };
+export type GrocerySummary = {
+  estimated_total: Decimal; categories: Record<string, Decimal>; unpriced_items: number;
+};
+export type Product = {
+  provider: Provider; provider_product_id: string; description: string; category: string;
+  price: Decimal | null; size: string | null; size_unit: string | null;
+  unit_price: Decimal | null; stock_status: string;
+};
+export type Recommendation = { item: string; source: string | null; reason: string };
+export type MealSuggestion = { name: string; ingredients: string[]; reason: string | null };
+export type RecipeInput = { name: string; source?: string; url?: string | null; ingredients: string[] };
+export type Recipe = Required<RecipeInput> & {
+  id: number | null; score: number; found_ingredients: string[]; missing_ingredients: string[];
+};
+export type MealPlan = { id: number; scheduled_date: string; recipe: Recipe };
+export type KeepLists = { pantry: string; grocery: string; mains: string };
+export type KeepConfig = { configured: boolean; lists: KeepLists; mains: string[]; last_synced_at: string | null };
+
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+export async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  const response = await fetch('/api' + path, {
+    method,
+    credentials: 'include',
+    ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => null);
+    const detail: unknown = error?.detail;
+    const message = typeof detail === 'string' ? detail
+      : Array.isArray(detail) ? detail.map(({ loc, msg }) => [loc?.at(-1), msg].filter(Boolean).join(': ')).join('; ')
+        : `Request failed (${response.status}).`;
+    throw new ApiError(response.status, message);
+  }
+  return response.status === 204 ? undefined as T : response.json();
+}
+
+export function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : 'Something went wrong. Please try again.';
+}
+
+const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+const unitCurrency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 6 });
+export const money = (value: Decimal) => currency.format(Number(value));
+export const unitMoney = (value: Decimal) => unitCurrency.format(Number(value));
