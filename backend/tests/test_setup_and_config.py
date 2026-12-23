@@ -218,10 +218,15 @@ def test_setup_preserves_legacy_ollama_model(wizard):
     assert env_lines(wizard)["OLLAMA_MODEL"] == "mistral"
 
 
-def test_setup_can_return_from_tailscale_to_local_demo(wizard):
+@pytest.mark.parametrize(("old_origins", "expected_origins"), [
+    ("http://localhost:3000, https://pantry.example.ts.net, https://OTHER.example.ts.net:443",
+     "http://localhost:3000"),
+    ("https://pantry.example.ts.net,", "http://localhost:3000,http://localhost,http://localhost:5173"),
+])
+def test_setup_can_return_from_tailscale_to_local_demo(wizard, old_origins, expected_origins):
     (wizard / ".env").write_text(
         "GOOGLE_CLIENT_ID=public-id\n"
-        "CORS_ORIGINS=http://localhost:3000,https://pantry.example.ts.net\n"
+        f"CORS_ORIGINS={old_origins}\n"
         "SECURE_COOKIES=true\n"
         "DEV_AUTH_ENABLED=false\n"
     )
@@ -233,6 +238,7 @@ def test_setup_can_return_from_tailscale_to_local_demo(wizard):
     assert values["GOOGLE_CLIENT_ID"] == ""
     assert values["SECURE_COOKIES"] == "false"
     assert values["DEV_AUTH_ENABLED"] == "true"
+    assert values["CORS_ORIGINS"] == expected_origins
 
 
 @pytest.mark.parametrize("helper_output", [

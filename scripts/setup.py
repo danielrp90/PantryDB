@@ -206,6 +206,11 @@ def configure(root, rotate_secrets):
         secure = True
     elif secure:
         secure = confirm("Keep HTTPS-only cookies (SECURE_COOKIES) enabled?", True)
+        if not secure:
+            origins = ",".join(
+                origin for origin in map(str.strip, origins.split(","))
+                if origin and not (urlsplit(origin).hostname or "").rstrip(".").endswith(".ts.net")
+            ) or LOCAL_ORIGINS
     updates["CORS_ORIGINS"] = origins
     updates["SECURE_COOKIES"] = str(secure).lower()
     demo = not updates["GOOGLE_CLIENT_ID"] and not secure and confirm(
