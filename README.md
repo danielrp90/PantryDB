@@ -67,7 +67,9 @@ the Google Identity Services ID token as `{"credential":"…"}` to
 
 Azure Standard is the default grocery provider and Kroger is selectable in
 `PUT /api/settings/grocery-provider`. The backend currently ships empty
-catalog, external recipe and LLM adapters, and an unconfigured Keep adapter.
+catalog and external recipe adapters, and an unconfigured Keep adapter.
+LLM suggestions are off by default; see the
+[local Ollama setup](backend/INTEGRATIONS.md#enable-suggestions) to enable them.
 Manual lists, saved recipes, meal planning, and iCalendar export work without
 them. See [integration contracts](backend/INTEGRATIONS.md) for the handoff.
 
@@ -80,6 +82,7 @@ python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r backend/requirements.txt -r backend/requirements-dev.txt
 (cd backend && python -m pytest)
+python -m unittest tests.test_LlmApi
 python -m pip install gkeepapi==0.17.1  # only for the unchanged prototype
 python3 -m unittest tests.test_GoogleKeepApi
 ```

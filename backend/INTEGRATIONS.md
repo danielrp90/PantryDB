@@ -49,6 +49,30 @@ class LLMProvider(Protocol):
   The endpoints under `/api/suggestions` are `POST /meals`, `POST /searches`,
   and `POST /items`. The default returns an empty result for each.
 
+### Enable suggestions
+
+For local suggestions without API charges, install Ollama and run
+`ollama pull llama3.2`. Set `LLM_PROVIDER=ollama` and, if necessary,
+`LLM_BASE_URL` to the Ollama address reachable from the backend.
+The standalone default is `http://localhost:11434`. With Compose, put these
+settings in the ignored `.env` file and restart the backend. Inside the
+container, `localhost` is the backend itself; use
+`http://host.docker.internal:11434` on Docker Desktop or a host/bridge address
+reachable from the container on Linux. Keep the Ollama listener local to your
+machine or private container network.
+
+Optional settings are `LLM_MODEL` (Ollama default: `llama3.2`),
+`LLM_TIMEOUT` (seconds, default 30), and `LLM_API_KEY`. You can opt in to
+`LLM_PROVIDER=openai_compatible` with a local server URL (include its API path,
+usually `/v1`) and its model name. With no URL this mode targets Groq; hosted
+services receive the context you provide and can change their free-tier
+limits. Never commit API keys. Leave `LLM_PROVIDER` unset for the empty stub.
+
+The adapter lives in `app/llm_provider.py`. Legacy callers can also import
+`LlmRecommender` from `LlmApi.py`; those callers can use provider-specific
+helpers to rank already-fetched catalog or scored recipe results. The
+recommender does not fetch from those providers or modify pantry records.
+
 The exploratory live adapters and their tests are preserved on the
 [`devin/integrations-handoff` branch](https://github.com/danielrp90/PantryDB/tree/devin/integrations-handoff):
 `backend/app/providers.py`, `backend/app/keep.py`, `backend/app/recipes.py`,

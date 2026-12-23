@@ -22,6 +22,11 @@ services:
       DEV_AUTH_ENABLED: ${DEV_AUTH_ENABLED:-false}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:5173}
       DEFAULT_GROCERY_PROVIDER: ${DEFAULT_GROCERY_PROVIDER:-azure_standard}
+      LLM_PROVIDER: ${LLM_PROVIDER:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_TIMEOUT: ${LLM_TIMEOUT:-30}
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
