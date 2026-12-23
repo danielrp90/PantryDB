@@ -12,25 +12,27 @@ frontend served via nginx. It requires no paid services.
 
 ## Run locally
 
-Install Docker Engine or Docker Desktop with the Docker Compose plugin, then run:
+Install Python 3.10+ and Docker Engine or Docker Desktop with the Docker
+Compose plugin, then run:
 
 ```sh
-cp .env.example .env
-# Replace CHANGE_ME placeholders in .env (e.g. JWT_SECRET=$(openssl rand -hex 32)).
-# For local development without Google OAuth, also set DEV_AUTH_ENABLED=true.
-docker compose up -d --build --wait
+./setup.sh
 ```
+
+Setup generates local secrets, walks you through sign-in and optional
+integrations, and offers to start the stack. Run it again to update your
+choices without changing your existing secrets.
 
 - Open [http://localhost:3000/](http://localhost:3000/) for the React app
   and its [same-origin Swagger UI](http://localhost:3000/api/docs).
-- For separate frontend development, use
-  [http://localhost:8000/docs](http://localhost:8000/docs) and
-  [http://localhost:8000/openapi.json](http://localhost:8000/openapi.json).
+- To run Vite alongside Compose, use `npm run dev -- --port 5173` from
+  `frontend/`. Vite proxies `/api/` through the Compose frontend on port 3000.
 - Check the database connection through [API health](http://localhost:3000/api/health).
   The backend applies Alembic migrations before it starts serving requests.
 
-Both published ports are bound to loopback. PostgreSQL is only available
-inside Compose, and its `pgdata` volume persists across `docker compose down`.
+Only the frontend proxy publishes a host port, bound to loopback. FastAPI
+and PostgreSQL are available only on the Compose network. The PostgreSQL
+`pgdata` volume persists across `docker compose down`.
 The root-level SQL Server prototype remains in the repository; Compose starts
 with a new PostgreSQL database and does not automatically import legacy data.
 
@@ -59,22 +61,18 @@ normalized name changes.
 `DEV_AUTH_ENABLED` defaults to `false` so deployments are safe by default. For
 local testing without Google OAuth, set `DEV_AUTH_ENABLED=true` in `.env`, then
 run `POST /api/auth/dev-login` in Swagger and call other endpoints in the same
-browser. For example, from a different allowed local frontend origin:
+browser. For example, from the Compose frontend:
 
 ```js
-await fetch('http://localhost:8000/api/auth/dev-login', {
-  method: 'POST', credentials: 'include',
-});
-const pantry = await fetch('http://localhost:8000/api/pantry', {
-  credentials: 'include',
-}).then(response => response.json());
+await fetch('/api/auth/dev-login', { method: 'POST' });
+const pantry = await fetch('/api/pantry').then(response => response.json());
 ```
 
 The API uses an HTTP-only session cookie, not a JavaScript token. Send
 `credentials: 'include'` for cross-origin requests. Use `localhost` consistently
 in both URLs so the browser considers them same-site. `CORS_ORIGINS` is a
-comma-separated list of explicit origins; the defaults allow ports 3000, 5173,
-and 8000 on localhost. If using the nginx frontend's `/api/` proxy, use relative URLs.
+comma-separated list of explicit origins; the defaults allow localhost on
+ports 80, 3000, and 5173. Use relative URLs with the frontend's `/api/` proxy.
 
 The OpenAPI schema documents pantry and grocery CRUD, bidirectional check-off
 transfers, grocery summaries, recipe search and scoring, meal planning, and
@@ -85,12 +83,9 @@ it with `POST /api/recipes`, then send its ID and date to `POST /api/meal-plans`
 
 ## Google Sign-In and integration status
 
-Create a Google OAuth web client and add your frontend's local origin(s)
-to Authorized JavaScript Origins. In the ignored `.env` file, set
-`GOOGLE_CLIENT_ID`, replace the example `JWT_SECRET` with the result of
-`openssl rand -hex 32`, and set `DEV_AUTH_ENABLED=false` if you don't want the
-shared demo account. Restart with `docker compose up -d`.
-The frontend can obtain its client ID from `GET /api/auth/config` and submit
+Run `./setup.sh` to configure Google Sign-In and optionally restrict access to
+specific email addresses. The frontend can obtain its client ID from
+`GET /api/config` (or the existing `GET /api/auth/config`) and submit
 the Google Identity Services ID token as `{"credential":"…"}` to
 `POST /api/auth/google`. A PantryDB sign-in does not authorize Keep or Calendar.
 
@@ -103,8 +98,7 @@ the Google Identity Services ID token as `{"credential":"…"}` to
   [provider setup](docs/deployment.md#grocery-catalogs).
 - **Recipes:** Daniel chose [TheMealDB](https://www.themealdb.com/) (free,
   public key `1`) to replace AllRecipes (blocked; paid API only).
-  [PR #7](https://github.com/danielrp90/PantryDB/pull/7) added the adapter,
-  but the stack searches saved recipes only by default. With
+  Setup enables it by default. With
   [`THEMEALDB_ENABLED=true`](docs/deployment.md#external-recipe-search),
   `GET /api/recipes/search?q=...` combines matching saved recipes with
   TheMealDB results for nonblank queries and falls back to saved recipes

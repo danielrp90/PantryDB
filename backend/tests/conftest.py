@@ -33,6 +33,8 @@ def client(monkeypatch):
     app.dependency_overrides[get_db] = session
     monkeypatch.setattr(settings, "dev_auth_enabled", True)
     monkeypatch.setattr(settings, "google_client_id", "")
+    monkeypatch.setattr(settings, "allowed_emails", "")
+    monkeypatch.setattr(settings, "secure_cookies", False)
     monkeypatch.setattr(settings, "default_grocery_provider", "azure_standard")
     monkeypatch.delenv("AZURE_STANDARD_ENABLED", raising=False)
     monkeypatch.delenv("KROGER_CLIENT_ID", raising=False)

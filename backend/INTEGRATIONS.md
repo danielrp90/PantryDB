@@ -55,6 +55,51 @@ class LLMProvider(Protocol):
   with a reason for each pick. `POST /items` takes candidate names and returns
   recommendations only; it never adds items to a list or cart.
 
+### Setup health checks
+
+Override `app.setup.get_provider_health_checker` with a FastAPI dependency
+that returns a `ProviderHealthChecker`. Both methods accept a
+`SetupProviderName` (`azure_standard`, `kroger`, `themealdb`, `ollama`,
+or `keep`) and return `ProviderCheckResult`.
+
+- `status(provider)` is used by public endpoints. Check local configuration
+  only; do not contact providers or include credentials in messages.
+- `test(provider)` is used by the signed-in check endpoint. A real checker
+  may probe the upstream service and should return a sanitized message.
+  The built-in checker only verifies configuration.
+
+```text
+GET /api/config
+{google_client_id: string, dev_auth_enabled: bool, secure_cookies: bool,
+ allowed_emails_configured: bool, default_grocery_provider: "azure_standard" | "kroger",
+ features: {azure_standard: bool, kroger: bool, themealdb: bool, ollama: bool, keep: bool}}
+
+GET /api/setup/status
+{ready: bool, database: "ok" | "error",
+ auth: {google_configured: bool, dev_auth_enabled: bool,
+        allowed_emails_configured: bool, secure_cookies: bool},
+ providers: {azure_standard: Check, kroger: Check, themealdb: Check,
+             ollama: Check, keep: Check}}
+
+POST /api/setup/test/{provider} (session required; no request body)
+Check = {provider: SetupProviderName, configured: bool,
+         status: "ok" | "not_configured" | "error", message: string,
+         latency_ms: integer | null}
+```
+
+`ready` means the database responds and Google or local demo sign-in is
+configured; optional integrations do not block readiness.
+
+The setup wizard runs `python3 scripts/keep_token_helper.py` from the repo
+root without arguments when stdin is a terminal and the helper is present
+and selected. The helper
+inherits stdin, should send prompts to stderr, and should write only one JSON
+object (`{"email": "...", "master_token": "..."}`) to stdout on success.
+`KEEP_EMAIL=...` and `KEEP_MASTER_TOKEN=...` lines also work. The wizard
+captures stdout without printing the token and falls back to manual entry if
+the helper fails or stdin is piped. Manual entry requires a master token,
+not a temporary `oauth2_4/...` OAuth token.
+
 ### Enable suggestions
 
 To enable local suggestions without API charges, set `LLM_PROVIDER=ollama`
