@@ -1,0 +1,15 @@
+x-production: &production
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  db: *production
+  backend: *production
+  frontend: *production
+  ollama:
+    <<: *production
+    profiles: ["llm"]

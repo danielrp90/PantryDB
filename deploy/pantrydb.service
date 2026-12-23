@@ -1,0 +1,17 @@
+[Unit]
+Description=PantryDB production Compose stack
+Requires=docker.service
+After=docker.service tailscaled.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=ubuntu
+WorkingDirectory=/opt/pantrydb
+ExecStartPre=/usr/bin/bash -c 'test -f .env && test ! -L .env && test -r .env && test "$(stat -c %%a -- .env)" = 600'
+ExecStart=/opt/pantrydb/deploy/deploy.sh
+ExecStop=/usr/bin/docker compose --env-file .env -f docker-compose.yml -f deploy/docker-compose.prod.yml --profile llm stop
+ExecReload=/opt/pantrydb/deploy/deploy.sh
+
+[Install]
+WantedBy=multi-user.target

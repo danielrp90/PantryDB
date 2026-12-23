@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up PantryDB to Google Drive with age encryption
+Requires=docker.service
+After=docker.service pantrydb.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/opt/pantrydb
+ExecStart=/opt/pantrydb/deploy/backup.sh
