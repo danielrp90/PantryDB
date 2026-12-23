@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { money, unitMoney, type GrocerySummary, type Item, type ItemInput, type ListName } from './api';
 
 export function ItemForm({ item, busy, onSave, onCancel }: {
-  item?: Item; busy: boolean; onSave: (item: ItemInput) => Promise<boolean>; onCancel?: () => void;
+  item?: Item; busy: boolean; onSave: (item: ItemInput & { product_id?: null }) => Promise<boolean>; onCancel?: () => void;
 }) {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -14,11 +14,16 @@ export function ItemForm({ item, busy, onSave, onCancel }: {
     const price = value('price');
     const size = value('size');
     const unitPrice = value('unit_price');
+    const priceChanged = (price ? Number(price) : null) !== (item?.price == null ? null : Number(item.price));
+    const sizeChanged = (size || null) !== (item?.size?.trim() || null);
+    const unitPriceChanged = (unitPrice ? Number(unitPrice) : null) !== (item?.unit_price == null ? null : Number(item.unit_price));
+    const unlink = item?.product_id != null && (renamed || priceChanged || sizeChanged || unitPriceChanged);
     if (await onSave({
       name, category: value('category') || 'Uncategorized', quantity: value('quantity'),
-      price: price && (!renamed || item.price == null || Number(price) !== Number(item.price)) ? price : null,
-      size: size && (!renamed || size !== item.size?.trim()) ? size : null,
-      unit_price: unitPrice && (!renamed || item.unit_price == null || Number(unitPrice) !== Number(item.unit_price)) ? unitPrice : null,
+      price: price && (!renamed || priceChanged) ? price : null,
+      size: size && (!renamed || sizeChanged) ? size : null,
+      unit_price: unitPrice && (!renamed || unitPriceChanged) ? unitPrice : null,
+      ...(unlink ? { product_id: null } : {}),
     })) form.reset();
   }
   return <form className="form-grid" onSubmit={submit}>
