@@ -53,6 +53,22 @@ class TestLlmConfig(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "LLM_TIMEOUT"):
                     LlmConfig.from_env(self.config_file)
 
+    def test_ollama_specific_settings_precede_generic_settings(self):
+        os.environ.update(LLM_PROVIDER="ollama", OLLAMA_BASE_URL="http://ollama:11434/",
+                          OLLAMA_MODEL="llama3.2:1b", LLM_BASE_URL="http://localhost:1234", LLM_MODEL="generic")
+        config = LlmConfig.from_env(self.config_file)
+        self.assertEqual((config.base_url, config.model), ("http://ollama:11434", "llama3.2:1b"))
+
+        os.environ.update(OLLAMA_BASE_URL="", OLLAMA_MODEL=" ")
+        config = LlmConfig.from_env(self.config_file)
+        self.assertEqual((config.base_url, config.model), ("http://localhost:1234", "generic"))
+
+    def test_openai_compatible_ignores_ollama_settings(self):
+        os.environ.update(LLM_PROVIDER="openai_compatible", OLLAMA_BASE_URL="http://ollama:11434",
+                          OLLAMA_MODEL="llama3.2:1b", LLM_BASE_URL="http://localhost:1234/v1", LLM_MODEL="local")
+        config = LlmConfig.from_env(self.config_file)
+        self.assertEqual((config.base_url, config.model), ("http://localhost:1234/v1", "local"))
+
 
 class TestLlmClient(unittest.TestCase):
     messages = [{"role": "user", "content": "JSON please"}]
@@ -175,6 +191,31 @@ class TestLlmRecommender(unittest.TestCase):
                 result = self.recommender.recommend_items(["rice"], [candidate])
                 self.assertEqual(result, [ItemRecommendation(item=candidate)])
                 self.assertEqual(self.prompt_data()["candidates"], [candidate])
+
+    def test_protocol_returns_ranked_items_and_meals_with_reasons(self):
+        self.client.chat_json.return_value = {"recommendations": [
+            {"item": "Rolled oats", "reason": "Works in overnight oats."},
+            {"item": "Steel-cut oats", "reason": "An alternative for cooked porridge."},
+        ]}
+        for source in ("azure_standard", "kroger", "recipes"):
+            with self.subTest(source=source):
+                result = self.recommender.recommend_items(
+                    ["milk"], ["Steel-cut oats", "Rolled oats"], source=source, preferences="quick breakfast",
+                )
+                self.assertEqual(result, [
+                    ItemRecommendation(item="Rolled oats", source=source, reason="Works in overnight oats."),
+                    ItemRecommendation(item="Steel-cut oats", source=source,
+                                       reason="An alternative for cooked porridge."),
+                ])
+        self.client.chat_json.return_value = {"suggestions": [
+            {"name": "Porridge", "ingredients": ["oats", "milk"], "reason": "Uses both pantry ingredients."},
+            {"name": "Pancakes", "ingredients": ["milk", "flour"], "reason": "Uses pantry milk but needs flour."},
+        ]}
+        meals = self.recommender.suggest_meals(["oats", "milk"])
+        self.assertEqual([(meal.name, meal.reason) for meal in meals], [
+            ("Porridge", "Uses both pantry ingredients."),
+            ("Pancakes", "Uses pantry milk but needs flour."),
+        ])
 
     def test_protocol_empty_and_invalid_runtime_config(self):
         self.assertEqual(self.recommender.suggest_searches([]), [])
@@ -318,6 +359,29 @@ class TestLlmRecommender(unittest.TestCase):
             with self.subTest(pantry=pantry):
                 result = self.recommender.recommend_recipes(pantry, recipes)
                 self.assertEqual(result["recommendations"][0]["substitutions"], expected)
+
+    def test_provider_specific_rankings_keep_model_order_and_reasons(self):
+        products = [{"Product ID": "1"}, {"Product ID": "2"}]
+        self.client.chat_json.return_value = {"recommendations": [
+            {"product_id": "2", "reason": "Matches the requested size."},
+            {"product_id": "1", "reason": "Alternative size."},
+        ]}
+        for recommend in (self.recommender.recommend_kroger_products,
+                          self.recommender.recommend_azure_standard_products):
+            with self.subTest(provider=recommend.__name__):
+                result = recommend("oats", products)["recommendations"]
+                self.assertEqual([(pick["product_id"], pick["reason"]) for pick in result], [
+                    ("2", "Matches the requested size."), ("1", "Alternative size."),
+                ])
+        self.client.chat_json.return_value = {"recommendations": [
+            {"title": "Porridge", "reason": "Uses both pantry ingredients."},
+            {"title": "Pancakes", "reason": "Uses pantry milk but needs flour."},
+        ]}
+        recipes = {"Pancakes": {"missing": ["flour"], "score": 0.5}, "Porridge": {"missing": [], "score": 1}}
+        result = self.recommender.recommend_recipes(["milk", "oats"], recipes)["recommendations"]
+        self.assertEqual([(pick["title"], pick["reason"]) for pick in result], [
+            ("Porridge", "Uses both pantry ingredients."), ("Pancakes", "Uses pantry milk but needs flour."),
+        ])
 
     def test_dispatcher_routes_all_pairs_and_rejects_unknown_names(self):
         routes = [

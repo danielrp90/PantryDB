@@ -68,8 +68,8 @@ the Google Identity Services ID token as `{"credential":"…"}` to
 Azure Standard is the default grocery provider and Kroger is selectable in
 `PUT /api/settings/grocery-provider`. The backend currently ships empty
 catalog and external recipe adapters, and an unconfigured Keep adapter.
-LLM suggestions are off by default; see the
-[local Ollama setup](backend/INTEGRATIONS.md#enable-suggestions) to enable them.
+Start Compose with the optional `llm` profile for
+[local Ollama suggestions](backend/INTEGRATIONS.md#enable-suggestions).
 Manual lists, saved recipes, meal planning, and iCalendar export work without
 them. See [integration contracts](backend/INTEGRATIONS.md) for the handoff.
 

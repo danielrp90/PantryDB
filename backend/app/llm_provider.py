@@ -48,10 +48,15 @@ class LlmConfig:
             timeout = float(setting("timeout", "30"))
         except ValueError:
             raise ValueError("LLM_TIMEOUT must be a positive, finite number.") from None
+        provider = setting("provider", "ollama").strip().lower()
+        base_url, model = setting("base_url"), setting("model")
+        if provider == "ollama":
+            base_url = os.getenv("OLLAMA_BASE_URL", "").strip() or base_url
+            model = os.getenv("OLLAMA_MODEL", "").strip() or model
         return cls(
-            provider=setting("provider", "ollama").strip().lower(),
-            base_url=setting("base_url"),
-            model=setting("model"),
+            provider=provider,
+            base_url=base_url,
+            model=model,
             api_key=setting("api_key") or None,
             timeout=timeout,
         )
@@ -205,9 +210,9 @@ class LlmRecommender:
         if not pantry:
             return []
         response = self._ask(
-            'Suggest up to five meals that use pantry items and fit dietary preferences. '
+            'Rank up to five meals by fit to pantry items and preferences, best first. '
             'Return {"suggestions":[{"name":"","ingredients":[],"reason":""}]}. '
-            'Include all needed ingredients and explain how each meal uses the pantry.',
+            'Include all needed ingredients and a brief, specific reason referencing pantry ingredients.',
             pantry_items=pantry, preferences=preferences,
         )
         suggestions = []
@@ -258,7 +263,8 @@ class LlmRecommender:
         if not names:
             return []
         response = self._ask(
-            'Recommend up to five items from the candidate names using the pantry, source, and preferences. '
+            'Rank up to five candidate items by fit to the pantry, source, and preferences, best first. '
+            'Give a brief, specific reason for each pick. Do not assume prices or stock from names. '
             'Use only candidate names. Return {"recommendations":[{"item":"","reason":""}]}.',
             pantry_items=_strings(pantry_items), candidates=list(names.values()), source=source,
             preferences=preferences,
@@ -342,8 +348,9 @@ class LlmRecommender:
             if product_id and status not in unavailable:
                 candidates.setdefault(product_id, product)
         rankings = self._rank(
-            f"Rank {provider} product candidates matching the item and preferences. "
+            f"Rank {provider} product candidates by fit to the item and preferences, best first. "
             'Prefer in-stock products and low nonzero unit prices (Price/Size or unit_price). '
+            'Give a brief reason for each pick using the provided product facts. '
             'Compare unit prices only when their units are comparable. '
             'Use only candidate IDs. Return {"recommendations":[{"product_id":"","reason":""}]}.',
             {product_id: _product_for_prompt(product) for product_id, product in candidates.items()},
@@ -364,7 +371,8 @@ class LlmRecommender:
 
     def recommend_recipes(self, pantry_items, scored_recipes, preferences=None, top_n=3) -> dict:
         rankings = self._rank(
-            'Rank the AllRecipes candidates by pantry score and preferences. Use only candidate '
+            'Rank the AllRecipes candidates by pantry score and preferences, best first. '
+            'Give a brief reason for each pick referencing the pantry match. Use only candidate '
             'titles and suggest pantry substitutes for missing ingredients when appropriate. '
             'Return {"recommendations":[{"title":"","reason":"","substitutions":{"missing":"substitute"}}]}.',
             scored_recipes, top_n, key="title", pantry_items=pantry_items, preferences=preferences,
