@@ -73,6 +73,8 @@ Azure Standard is the default grocery provider and Kroger is selectable in
 catalog and external recipe adapters, and an unconfigured Keep adapter.
 Set `LLM_PROVIDER=ollama` and start Compose with the optional `llm` profile for
 [local Ollama suggestions](backend/INTEGRATIONS.md#enable-suggestions).
+The backend waits up to 180 seconds by default for Ollama; set `LLM_TIMEOUT`
+in seconds to override this for your machine.
 Manual lists, saved recipes, meal planning, and iCalendar export work without
 them. See [integration contracts](backend/INTEGRATIONS.md) for the handoff.
 
