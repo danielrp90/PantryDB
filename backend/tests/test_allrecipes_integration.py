@@ -173,6 +173,11 @@ class TestNormalizeIngredients(unittest.TestCase):
     def test_preserves_compound_ingredient_names(self):
         self.assertEqual(normalize_ingredients(["1 package macaroni and cheese mix"]), ["macaroni and cheese mix"])
 
+    def test_splits_salt_and_freshly_ground_black_pepper(self):
+        self.assertEqual(normalize_ingredients(["salt and freshly ground black pepper to taste"]), [
+            "salt", "black pepper",
+        ])
+
     def test_does_not_treat_cloves_as_a_second_unit(self):
         self.assertEqual(normalize_ingredients(["1 teaspoon cloves"]), ["cloves"])
 

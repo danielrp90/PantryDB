@@ -33,6 +33,7 @@ _PREP_WORDS = {
     "seeded", "shredded", "sifted", "sliced", "softened", "trimmed",
 }
 _PREP_NOTE = re.compile(r"\b(?:to taste|as needed|for garnish|for serving)\s*[,.;]?\s*$")
+_SALT_AND_PEPPER = re.compile(r"salt and (?:freshly )?(?:ground |cracked )?((?:black |white )?pepper)")
 _RECIPE_TYPES = {"Recipe", "https://schema.org/Recipe", "http://schema.org/Recipe"}
 _INGREDIENT_CLASSES = {"mntl-structured-ingredients__list-item", "ingredients-item-name"}
 
@@ -50,8 +51,8 @@ def normalize_ingredients(ingredients: list[str]) -> list[str]:
             line = _UNITS.sub("", line[amount.end():])
         words = re.sub(r"[^\w\s]|_", " ", line).split()
         simple_id = " ".join(word for word in words if word not in _PREP_WORDS)
-        if simple_id in {"salt and pepper", "salt and black pepper", "salt and white pepper"}:
-            normalized.update(dict.fromkeys(simple_id.split(" and ")))
+        if pair := _SALT_AND_PEPPER.fullmatch(simple_id):
+            normalized.update(dict.fromkeys(("salt", pair[1])))
         elif simple_id and simple_id != "and":
             normalized[simple_id] = None
     return list(normalized)
