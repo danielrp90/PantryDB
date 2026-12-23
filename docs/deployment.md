@@ -90,8 +90,8 @@ The `llm` profile starts `ollama` and one-shot `ollama-init`. Wait for
 `ollama-init` to finish; it downloads `llama3.2` if absent into the
 `ollama_data` volume and preloads the model before the first suggestion.
 The Compose server retains the model in memory for 30 minutes by default
-(`OLLAMA_KEEP_ALIVE`), and the backend caps Ollama responses at 1024 generated
-tokens. Ollama has no host port; the backend uses
+(`OLLAMA_KEEP_ALIVE`). The backend leaves the generation limit to Ollama.
+Ollama has no host port; the backend uses
 `http://ollama:11434` on the Compose network. Use `OLLAMA_BASE_URL` or
 `OLLAMA_MODEL` to override the defaults; they fall back to `LLM_BASE_URL`
 or `LLM_MODEL` if set. [PR #14](https://github.com/danielrp90/PantryDB/pull/14)

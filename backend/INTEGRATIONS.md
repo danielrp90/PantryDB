@@ -122,8 +122,8 @@ docker compose --profile llm logs -f ollama-init
 The first run downloads `llama3.2` to the `ollama_data` volume.
 `ollama-init` preloads the model even if it is already downloaded; wait for
 it to finish before requesting suggestions. Ollama keeps the model in memory
-for 30 minutes by default in Compose (`OLLAMA_KEEP_ALIVE`), and the backend
-caps Ollama responses at 1024 generated tokens. Set `OLLAMA_MODEL` in
+for 30 minutes by default in Compose (`OLLAMA_KEEP_ALIVE`). The backend
+leaves the generation limit to Ollama. Set `OLLAMA_MODEL` in
 the ignored `.env` file to use another local model. Ollama has no published
 port: the backend reaches it via `http://ollama:11434` on the Compose
 network by default. Without the profile, that internal service is not
