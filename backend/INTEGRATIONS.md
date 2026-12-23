@@ -42,6 +42,10 @@ class LLMProvider(Protocol):
   The cursor is stored per account and must not contain credentials.
 - **Recipes:** Return external title, source, optional HTTP(S) URL and
   ingredients. The backend normalizes and scores them with the saved recipes.
+  To opt in to live AllRecipes search, register `app.allrecipes.AllRecipesProvider`
+  at application startup with
+  `app.dependency_overrides[get_recipe_provider] = lambda: AllRecipesProvider()`.
+  The default remains offline.
 - **Suggestions:** Only ingredient names, optional preferences, optional
   source, and candidate names are passed to the LLM. Suggested source labels
   include `azure_standard`, `kroger`, and `recipes`.
