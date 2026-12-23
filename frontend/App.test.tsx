@@ -359,6 +359,36 @@ describe('cart decisions', () => {
     expect(await screen.findByText('This list is empty.')).toBeInTheDocument();
   });
 
+  it('invalidates an approved store pack when a grocery package-size edit unlinks it', async () => {
+    const match = product('short', 'Short Grain Rice', '2.00');
+    fakeApi({ grocery: [item(1, 'Rice')], routes: {
+      'POST /products/search': success([match]),
+      'POST /suggestions/items': success([]),
+    } });
+    render(<App />);
+    await screen.findByRole('article', { name: 'Rice' });
+    click('Find Store Matches');
+    fireEvent.click(await screen.findByRole('radio', { name: /Short Grain Rice/ }));
+    click('Approve for Cart');
+    const cart = within(screen.getByRole('region', { name: 'Approved Cart' }));
+    expect(await cart.findByText(/Short Grain Rice/)).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem('pantrydb.cart-decisions.9') ?? '{}')[1]).toMatchObject({
+      status: 'approved', productId: match.product_id,
+    });
+
+    selectPage('Grocery');
+    click('Edit');
+    field('Package size', '8 oz', row('Rice'));
+    click('Save changes');
+    await screen.findByRole('button', { name: 'Edit' });
+    expect(row('Rice').getByText(/8 oz/)).toBeInTheDocument();
+    selectPage(/^Decisions/);
+    expect(cart.getByText('No approved items yet.')).toBeInTheDocument();
+    expect(within(screen.getByRole('region', { name: 'Needs review' })).getByRole('article', { name: 'Rice' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Decisions 1' })).toBeInTheDocument();
+    await waitFor(() => expect(localStorage.getItem('pantrydb.cart-decisions.9')).toBe('{}'));
+  });
+
   it('clears approved and skipped decisions when the grocery item is renamed', async () => {
     fakeApi({ grocery: [item(1, 'Rice')] });
     render(<App />);
@@ -367,7 +397,7 @@ describe('cart decisions', () => {
     field('Manual price', '3.00');
     click('Approve for Cart');
     await screen.findByRole('button', { name: 'Mark Purchased → Move to Pantry' });
-    expect(localStorage.getItem('pantrydb.cart-decisions.9')).toBe('{"1":{"status":"approved","simpleId":"rice"}}');
+    expect(localStorage.getItem('pantrydb.cart-decisions.9')).toBe('{"1":{"status":"approved","productId":null,"simpleId":"rice"}}');
     await renameGroceryItem('Rice', 'Beans');
     expect(screen.getByRole('button', { name: 'Decisions 1' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Mark Purchased → Move to Pantry' })).not.toBeInTheDocument();

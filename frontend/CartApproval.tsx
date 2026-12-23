@@ -6,13 +6,15 @@ import {
 
 type Decision =
   | { status: 'review' | 'skipped' }
-  | { status: 'approved'; match?: Pick<Product, 'description' | 'provider'> };
+  | { status: 'approved'; match?: Pick<Product, 'description' | 'provider'>; productId?: number | null };
 type StoredDecision = Decision & { simpleId: string };
 type Decisions = Record<number, StoredDecision | undefined>;
 
 function decisionFor(item: Item, decisions: Decisions) {
   const decision = decisions[item.id];
-  return decision?.simpleId === item.simple_id ? decision : undefined;
+  if (decision?.simpleId !== item.simple_id) return undefined;
+  if (decision.status === 'approved' && decision.productId !== undefined && decision.productId !== item.product_id) return undefined;
+  return decision;
 }
 
 export function needsDecision(item: Item, decisions: Decisions) {
@@ -135,9 +137,12 @@ export function CartApproval({ items, decisions, setDecision, busy, reviewItem, 
         {!queue.length && <p className="empty">You’re all caught up. Send an item here from the Grocery List whenever you’d like to review it.</p>}
         {queue.map((item) => <DecisionCard key={itemKey(item)} item={item} result={matches[itemKey(item)] ?? emptyMatch}
           busy={busy} onFind={() => void findMatches(item)}
-          onApprove={(fields, match) => write('/' + item.id, 'PATCH', {
-            ...fields, product_id: match?.product_id ?? null,
-          }, () => finish(item, { status: 'approved', match }))}
+          onApprove={(fields, match) => {
+            const productId = match?.product_id ?? null;
+            return write('/' + item.id, 'PATCH', {
+              ...fields, product_id: productId,
+            }, () => finish(item, { status: 'approved', match, productId }));
+          }}
           onSkip={() => finish(item, { status: 'skipped' })}
           onRemove={() => void write('/' + item.id, 'DELETE', undefined, () => finish(item))} />)}
       </section>
