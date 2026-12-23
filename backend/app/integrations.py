@@ -234,14 +234,14 @@ class GKeepSyncClient:
 
         local: dict[ListName, dict[str, KeepItem]] = {role: {} for role in _OTHER_KEEP_LIST}
         merged: dict[ListName, dict[str, KeepItem]] = {role: {} for role in _OTHER_KEEP_LIST}
-        unmatched_duplicates: dict[ListName, list[KeepItem]] = {role: [] for role in _OTHER_KEEP_LIST}
+        duplicates: dict[ListName, dict[str, list[KeepItem]]] = {role: {} for role in _OTHER_KEEP_LIST}
         for role, items in local.items():
             for item in getattr(snapshot, role):
                 key = normalize(item.name)
-                if key in items and role not in notes:
-                    unmatched_duplicates[role].append(item)
+                if key in items:
+                    duplicates[role].setdefault(key, []).append(item)
                 else:
-                    items.setdefault(key, item)
+                    items[key] = item
         cursor: dict[str, _KeepListCursor] = {}
         previous = snapshot.cursor.get("keep_lists")
         previous = previous if isinstance(previous, dict) else {}
@@ -272,6 +272,7 @@ class GKeepSyncClient:
         observed = {(_keep_destination(role, row), normalize(row.name)) for role, _, row, _ in remote}
         for destination, key in removed - observed:
             local[destination].pop(key, None)
+            duplicates[destination].pop(key, None)
 
         for role, item, row, prior in sorted(remote, key=lambda entry: entry[3] is None or entry[2] == entry[3]):
             destination = _keep_destination(role, row)
@@ -319,8 +320,8 @@ class GKeepSyncClient:
                 if not item.trashed and not item.checked and (name := item.text.strip()) and len(name) <= 200
             }.values())
         return KeepSyncSnapshot(
-            pantry=[*merged["pantry"].values(), *unmatched_duplicates["pantry"]],
-            grocery=[*merged["grocery"].values(), *unmatched_duplicates["grocery"]],
+            pantry=[*merged["pantry"].values(), *(item for group in duplicates["pantry"].values() for item in group)],
+            grocery=[*merged["grocery"].values(), *(item for group in duplicates["grocery"].values() for item in group)],
             mains=mains,
             cursor={"keep_lists": {role: state.model_dump() for role, state in cursor.items()}},
         ), changed

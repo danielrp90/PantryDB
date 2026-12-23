@@ -130,6 +130,30 @@ def test_checking_off_groceries_keeps_existing_pantry_stock(keep_user, keep_api)
     assert names(keep_user, "grocery") == set()
 
 
+@pytest.mark.parametrize("role", ["grocery", "pantry"])
+def test_same_name_items_keep_distinct_inventory_refs_until_deleted_in_keep(keep_user, keep_api, role):
+    keep, _ = keep_api
+    note = checklist(f"{role} list")
+    keep.all.return_value = [note]
+    path = f"/api/{role}"
+    original = {}
+    for quantity, size, price in [("1", "1 lb", "3.29"), ("2", "5 lb", "9.25")]:
+        item = keep_user.post(path, json={
+            "name": "Rice", "quantity": quantity, "size": size, "price": price,
+        }).raise_for_status().json()
+        original[item["id"]] = item
+
+    for _ in range(2):
+        keep_user.post(RUN).raise_for_status()
+        assert {item["id"]: item for item in keep_user.get(path).json()} == original
+        assert [item.text for item in note.items] == ["Rice"]
+    keep.sync.assert_called_once()
+
+    note.items[0].delete()
+    keep_user.post(RUN).raise_for_status()
+    assert keep_user.get(path).json() == []
+
+
 def test_custom_lists_merge_edits_additions_and_checkoffs(keep_user, keep_api):
     keep, _ = keep_api
     grocery = checklist("  SHOPPING  ")
