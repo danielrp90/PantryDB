@@ -2,7 +2,7 @@ import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
-import type { Item, ItemInput, ListName, MealPlan, Product, Recipe } from './api';
+import type { Item, ItemInput, ListName, MealPlan, Product, ProviderCheck, Recipe, RuntimeConfig, SetupProvider, SetupStatus } from './api';
 
 const user = { id: 9, name: 'Daniel', email: 'daniel@example.com' };
 const item = (id: number, name: string, fields: Partial<Item> = {}): Item => ({
@@ -13,6 +13,26 @@ const product = (id: string, description: string, price: string): Product => ({
   provider: 'azure_standard', provider_product_id: id, description, price, category: 'Grains',
   size: '16 oz', unit_price: '0.125', size_unit: 'oz', stock_status: 'IN_STOCK',
 });
+const runtimeConfig: RuntimeConfig = {
+  google_client_id: '', dev_auth_enabled: true, secure_cookies: false, allowed_emails_configured: false,
+  default_grocery_provider: 'azure_standard', features: { azure_standard: false, kroger: false, themealdb: false, ollama: false, keep: false },
+};
+const integrationCheck = (provider: SetupProvider, status: ProviderCheck['status'], latency_ms: number | null = null): ProviderCheck => ({
+  provider, status, configured: status !== 'not_configured', latency_ms, message: 'private diagnostic from adapter',
+});
+const setupStatus: SetupStatus = {
+  ready: true, database: 'ok', auth: {
+    google_configured: false, dev_auth_enabled: true, secure_cookies: false, allowed_emails_configured: false,
+  },
+  providers: {
+    keep: integrationCheck('keep', 'not_configured'),
+    azure_standard: integrationCheck('azure_standard', 'ok'),
+    kroger: integrationCheck('kroger', 'not_configured'),
+    themealdb: integrationCheck('themealdb', 'ok'),
+    ollama: integrationCheck('ollama', 'error'),
+  },
+};
+const keepConfig = { configured: false, lists: { pantry: 'Pantry List', grocery: 'Grocery List', mains: 'MealPlannerMains' }, mains: [], last_synced_at: null };
 type Reply = [status: number, data?: unknown];
 type Handler = (body: unknown) => Reply | Promise<Reply>;
 const success = (value: unknown): Handler => () => [200, value];
@@ -37,7 +57,7 @@ function fakeApi(options: { signedIn?: boolean; grocery?: Item[]; pantry?: Item[
     const handler = options.routes?.[method + ' ' + path];
     if (handler) return reply(...await handler(body));
     if (path === '/auth/me') return signedIn ? reply(200, user) : reply(401);
-    if (path === '/auth/config') return reply(200, { google_client_id: '', dev_auth_enabled: true });
+    if (path === '/config') return reply(200, runtimeConfig);
     if (path === '/auth/dev-login') { signedIn = true; return reply(200, user); }
     if (path === '/auth/logout') { signedIn = false; return reply(204); }
     if (path === '/grocery/summary') {
@@ -140,15 +160,29 @@ describe('sign-in gate', () => {
       },
     } } };
     const api = fakeApi({ signedIn: false, routes: {
-      'GET /auth/config': success({ google_client_id: 'example-client', dev_auth_enabled: false }),
+      'GET /config': success({ ...runtimeConfig, google_client_id: 'example-client', dev_auth_enabled: false }),
       'POST /auth/google': () => [401, { detail: 'Google sign-in failed.' }],
     } });
     render(<App />);
     await screen.findByRole('button', { name: 'Sign in with Google' });
+    expect(api.request('/config', 'GET')).toBeDefined();
     click('Sign in with Google');
     expect(await screen.findByRole('alert')).toHaveTextContent('Google sign-in failed.');
     expect(api.request('/auth/google', 'POST')?.body).toEqual({ credential: 'test-google-token' });
     expect(screen.queryByRole('button', { name: 'Local Demo Login' })).not.toBeInTheDocument();
+  });
+
+  it('shows no sign-in methods when runtime config leaves both disabled', async () => {
+    fakeApi({ signedIn: false, routes: { 'GET /config': success({ ...runtimeConfig, dev_auth_enabled: false }) } });
+    render(<App />);
+    expect(await screen.findByText('No sign-in method is configured.')).toBeInTheDocument();
+  });
+
+  it('explains when runtime sign-in settings cannot be loaded', async () => {
+    fakeApi({ signedIn: false, routes: { 'GET /config': unavailable } });
+    render(<App />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Check that the PantryDB server is running');
+    expect(screen.queryByText('Not configured')).not.toBeInTheDocument();
   });
 });
 
@@ -694,8 +728,9 @@ describe('recipes and meal planner', () => {
 
 describe('settings', () => {
   it('changes the provider, configures Keep lists, and shows the sync result', async () => {
-    const keep = { configured: false, lists: { pantry: 'Pantry List', grocery: 'Grocery List', mains: 'MealPlannerMains' }, mains: [], last_synced_at: null };
+    const keep = keepConfig;
     const api = fakeApi({ routes: {
+      'GET /setup/status': success(setupStatus),
       'GET /settings/grocery-provider': success({ provider: 'azure_standard' }),
       'PUT /settings/grocery-provider': (body) => [200, body],
       'GET /sync/keep/config': success(keep),
@@ -715,5 +750,123 @@ describe('settings', () => {
     expect(api.request('/sync/keep/config', 'PUT')?.body).toEqual({ pantry: 'My Pantry', grocery: 'Grocery List', mains: 'MealPlannerMains' });
     click('Sync now');
     expect(await screen.findByText('Keep is not configured.')).toBeInTheDocument();
+    expect(api.request('/sync/keep/run', 'POST')).toEqual({ body: undefined });
+  });
+
+  async function openChecklist(routes: Record<string, Handler>) {
+    const api = fakeApi({ routes: {
+      'GET /setup/status': success(setupStatus),
+      'GET /settings/grocery-provider': success({ provider: 'azure_standard' }),
+      'GET /sync/keep/config': success(keepConfig),
+      ...routes,
+    } });
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Cart Decisions' });
+    selectPage('Settings');
+    return { api, checklist: within(screen.getByRole('region', { name: 'Setup Checklist' })) };
+  }
+
+  it('shows all six integration statuses and refreshes the Google Sign-In configuration', async () => {
+    const status = vi.fn<Handler>().mockReturnValueOnce([200, setupStatus]).mockReturnValue([200, {
+      ...setupStatus, auth: {
+        google_configured: true, dev_auth_enabled: false, secure_cookies: true, allowed_emails_configured: true,
+      },
+      providers: { ...setupStatus.providers, keep: integrationCheck('keep', 'error') },
+    }]);
+    const { checklist } = await openChecklist({
+      'GET /setup/status': status,
+      'POST /setup/test/keep': success(integrationCheck('keep', 'ok', 30)),
+    });
+    await checklist.findByText('Local demo only');
+    expect(row('Google Keep').getByText('Not configured')).toBeInTheDocument();
+    expect(row('Azure Standard').getByText('Configured')).toBeInTheDocument();
+    expect(row('Kroger').getByText('Not configured')).toBeInTheDocument();
+    expect(row('TheMealDB').getByText('Configured')).toBeInTheDocument();
+    expect(row('Ollama').getByText('Needs attention')).toBeInTheDocument();
+    expect(row('Ollama').getByText(/--profile llm/)).toBeInTheDocument();
+    expect(checklist.queryByText(/private diagnostic/)).not.toBeInTheDocument();
+    const keep = row('Google Keep');
+    fireEvent.click(keep.getByRole('button', { name: 'Test connection' }));
+    expect(await keep.findByText('Connected')).toBeInTheDocument();
+    const google = row('Google Sign-In');
+    fireEvent.click(google.getByRole('button', { name: 'Test connection' }));
+    expect(await google.findByText('Configured')).toBeInTheDocument();
+    expect(google.getByText(/Sign-in is limited to allowed emails.*Secure session cookies are enabled/)).toBeInTheDocument();
+    expect(keep.getByText('Needs attention')).toBeInTheDocument();
+    expect(checklist.getByRole('alert')).toHaveTextContent('Reconnect Google Keep');
+    expect(status).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries setup status if the initial request fails', async () => {
+    const status = vi.fn<Handler>().mockReturnValueOnce([500, { detail: 'database driver error' }]).mockReturnValue([200, setupStatus]);
+    const { checklist } = await openChecklist({ 'GET /setup/status': status });
+    expect(await checklist.findByRole('alert')).toHaveTextContent('Could not load setup status');
+    expect(checklist.queryByText(/database driver error/)).not.toBeInTheDocument();
+    fireEvent.click(checklist.getByRole('button', { name: 'Retry setup status' }));
+    expect(await checklist.findByText('Local demo only')).toBeInTheDocument();
+  });
+
+  it('posts a bodyless provider test and updates that row with its result and timing', async () => {
+    const { api } = await openChecklist({
+      'POST /setup/test/ollama': success(integrationCheck('ollama', 'ok', 0)),
+      'POST /setup/test/themealdb': () => [502, { detail: 'adapter timed out' }],
+    });
+    const ollama = within(await screen.findByRole('article', { name: 'Ollama' }));
+    fireEvent.click(ollama.getByRole('button', { name: 'Test connection' }));
+    expect(await ollama.findByText('Connected')).toBeInTheDocument();
+    expect(ollama.getByText('0 ms')).toBeInTheDocument();
+    expect(api.request('/setup/test/ollama', 'POST')).toEqual({ body: undefined });
+    const themealdb = row('TheMealDB');
+    fireEvent.click(themealdb.getByRole('button', { name: 'Test connection' }));
+    expect(await themealdb.findByText('Needs attention')).toBeInTheDocument();
+    expect(themealdb.getByText(/THEMEALDB_ENABLED/)).toBeInTheDocument();
+    expect(themealdb.queryByText('adapter timed out')).not.toBeInTheDocument();
+  });
+
+  it('shows a Reconnect banner for Keep errors until a successful connection test', async () => {
+    const test = vi.fn<Handler>()
+      .mockReturnValueOnce([200, integrationCheck('keep', 'ok')])
+      .mockReturnValueOnce([200, integrationCheck('keep', 'error', 18)])
+      .mockReturnValue([200, integrationCheck('keep', 'ok', 15)]);
+    const { api, checklist } = await openChecklist({
+      'GET /setup/status': success({ ...setupStatus, providers: { ...setupStatus.providers, keep: integrationCheck('keep', 'error') } }),
+      'POST /setup/test/keep': test,
+    });
+    expect(await checklist.findByRole('alert')).toHaveTextContent('Reconnect Google Keep');
+    expect(checklist.getByRole('alert')).toHaveTextContent('./setup.sh');
+    fireEvent.click(checklist.getByRole('button', { name: 'Re-test connection' }));
+    expect(await row('Google Keep').findByText('Configured')).toBeInTheDocument();
+    expect(checklist.getByRole('alert')).toHaveTextContent('Reconnect Google Keep');
+    fireEvent.click(checklist.getByRole('button', { name: 'Re-test connection' }));
+    expect(await row('Google Keep').findByText('18 ms')).toBeInTheDocument();
+    expect(checklist.getByRole('alert')).toHaveTextContent('Reconnect Google Keep');
+    expect(checklist.queryByText(/private diagnostic/)).not.toBeInTheDocument();
+    fireEvent.click(checklist.getByRole('button', { name: 'Re-test connection' }));
+    expect(await row('Google Keep').findByText('Connected')).toBeInTheDocument();
+    expect(checklist.queryByRole('alert')).not.toBeInTheDocument();
+    expect(api.request('/setup/test/keep', 'POST')).toEqual({ body: undefined });
+  });
+
+  it('shows Reconnect after sync fails and refreshes the lists and Keep config after a successful sync', async () => {
+    let synced = false;
+    const { checklist } = await openChecklist({
+      'GET /sync/keep/config': () => [200, { ...keepConfig, configured: true, last_synced_at: synced ? '2026-01-01T12:00:00Z' : null }],
+      'GET /pantry': () => [200, synced ? [item(23, 'From Google Keep')] : []],
+      'POST /sync/keep/run': () => {
+        if (synced) return [200, { status: 'synced' }];
+        synced = true;
+        return [502, { detail: 'raw token expiration error' }];
+      },
+    });
+    const keep = within(await screen.findByRole('article', { name: 'Google Keep' }));
+    fireEvent.click(keep.getByRole('button', { name: 'Sync now' }));
+    expect(await checklist.findByRole('alert')).toHaveTextContent('Reconnect Google Keep');
+    expect(checklist.queryByText(/raw token expiration error/)).not.toBeInTheDocument();
+    fireEvent.click(keep.getByRole('button', { name: 'Sync now' }));
+    expect(await screen.findByText('Google Keep sync completed.')).toBeInTheDocument();
+    expect(await screen.findByText(/Last synced:/)).toBeInTheDocument();
+    expect(checklist.queryByRole('alert')).not.toBeInTheDocument();
+    selectPage('Pantry');
+    expect(await screen.findByRole('article', { name: 'From Google Keep' })).toBeInTheDocument();
   });
 });

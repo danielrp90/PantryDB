@@ -97,6 +97,15 @@ legend { margin-bottom: .55rem; font-weight: 650; }
 .muted { color: var(--muted); font-weight: 400; }
 .notice { margin: .65rem 0; padding: .65rem .8rem; border-radius: .45rem; background: #f2ead3; color: #514015; }
 .notice.error { background: #f4e5db; color: #753522; }
+.setup-row, .setup-reconnect { display: flex; align-items: center; justify-content: space-between; gap: .8rem 1.2rem; flex-wrap: wrap; }
+.setup-row { border-top: 1px solid var(--line); padding-top: .85rem; }
+.setup-row > .stack, .setup-reconnect > div:first-child { flex: 1 1 25rem; }
+.setup-row-heading { display: flex; align-items: center; gap: .4rem .65rem; flex-wrap: wrap; }
+.setup-badge { display: inline-flex; align-items: center; gap: .35rem; padding: .2rem .55rem; border-radius: 1rem; background: #f2ead3; color: #514015; font-size: .8rem; font-weight: 650; }
+.setup-badge::before { content: ''; width: .45rem; height: .45rem; border-radius: 50%; background: currentColor; }
+.setup-badge[data-status="ok"] { background: #dceace; color: #2b4e28; }
+.setup-badge[data-status="error"] { background: #f4e5db; color: #753522; }
+.setup-reconnect { border-left: .25rem solid var(--brick); }
 .recipe-tools, .recipe-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr)); gap: .8rem; margin: 1rem 0; }
 .recipe-tools { align-items: start; }
 .score { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; margin: .5rem 0; font-size: .9rem; color: var(--muted); }

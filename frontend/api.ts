@@ -4,7 +4,33 @@ export type Provider = 'azure_standard' | 'kroger';
 export const storeNames: Record<Provider, string> = { azure_standard: 'Azure Standard', kroger: 'Kroger' };
 
 export type User = { id: number; name: string; email: string };
-export type AuthConfig = { google_client_id: string; dev_auth_enabled: boolean };
+export type SetupProvider = Provider | 'themealdb' | 'ollama' | 'keep';
+export type RuntimeConfig = {
+  google_client_id: string;
+  dev_auth_enabled: boolean;
+  secure_cookies: boolean;
+  allowed_emails_configured: boolean;
+  default_grocery_provider: Provider;
+  features: Record<SetupProvider, boolean>;
+};
+export type ProviderCheck = {
+  provider: SetupProvider;
+  configured: boolean;
+  status: 'ok' | 'not_configured' | 'error';
+  message: string;
+  latency_ms: number | null;
+};
+export type SetupStatus = {
+  ready: boolean;
+  database: 'ok' | 'error';
+  auth: {
+    google_configured: boolean;
+    dev_auth_enabled: boolean;
+    allowed_emails_configured: boolean;
+    secure_cookies: boolean;
+  };
+  providers: Record<SetupProvider, ProviderCheck>;
+};
 export type ItemInput = {
   name: string; category: string; quantity: Decimal; price: Decimal | null;
   size: string | null; unit_price: Decimal | null;
