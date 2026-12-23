@@ -187,6 +187,46 @@ describe('sign-in gate', () => {
   });
 });
 
+describe('kitchen navigation', () => {
+  it('exposes all destinations, shows the pending count, and moves focus to the selected page', async () => {
+    fakeApi({ grocery: [item(1, 'Carrots')] });
+    render(<App />);
+    const nav = within(await screen.findByRole('navigation', { name: 'Kitchen' }));
+    expect(nav.getAllByRole('button')).toHaveLength(6);
+    for (const name of ['Grocery', 'Pantry', 'Recipes', 'Meal Planner', 'Settings']) {
+      expect(nav.getByRole('button', { name })).toBeInTheDocument();
+    }
+    expect(await nav.findByRole('button', { name: 'Decisions 1', current: 'page' })).toBeInTheDocument();
+    selectPage('Grocery');
+    expect(nav.getByRole('button', { name: 'Grocery', current: 'page' })).toBeInTheDocument();
+    expect(nav.getAllByRole('button', { current: 'page' })).toHaveLength(1);
+    expect(screen.getByRole('main')).toHaveFocus();
+  });
+
+  it('shows zero pending decisions for an empty grocery list', async () => {
+    fakeApi();
+    render(<App />);
+    expect(await screen.findByRole('button', { name: 'Decisions 0', current: 'page' })).toBeInTheDocument();
+  });
+
+  it('keeps navigation available when the list count cannot load', async () => {
+    fakeApi({ routes: { 'GET /grocery': unavailable } });
+    render(<App />);
+    expect(await screen.findByRole('button', { name: 'Retry lists' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Decisions', current: 'page' })).toBeInTheDocument();
+    selectPage('Grocery');
+    expect(screen.getByRole('button', { name: 'Grocery', current: 'page' })).toBeInTheDocument();
+  });
+
+  it('keeps the full count accessible when the badge reaches three digits', async () => {
+    fakeApi({ grocery: Array.from({ length: 100 }, (_, index) => item(index + 1, 'Carrots')) });
+    render(<App />);
+    const nav = within(await screen.findByRole('navigation', { name: 'Kitchen' }));
+    const decisions = await nav.findByRole('button', { name: 'Decisions 100', current: 'page' });
+    expect(within(decisions).getByText('99+')).toBeVisible();
+  });
+});
+
 describe('lists', () => {
   it('creates, edits, enriches, transfers, filters, and deletes grocery and pantry items', async () => {
     fakeApi();
