@@ -174,8 +174,9 @@ apply configuration changes when the images are unchanged. The rollout will not
 apply images from different commits; if a release is still publishing,
 retry once both images are available. If startup or the loopback health
 check fails, the script restores both previously running images when
-available, checks health again, and exits nonzero. This does not restore
-the database or undo migrations; keep a recent backup.
+available, checks health again, and exits nonzero. After a verified rollback,
+later runs skip the failed revision unless you pass `--force`. This does
+not restore the database or undo migrations; keep a recent backup.
 
 After the first successful GHCR rollout, retire the source-build unit if
 you enabled it in section 2. Run `sudo systemctl edit pantrydb.service`

@@ -7,6 +7,8 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
 usage='Usage: rollout.sh [--tag <tag>] [--with-llm] [--force]'
 tag=latest
 force=false
+state_dir=${PANTRYDB_ROLLOUT_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/pantrydb}
+failed_revision_file=$state_dir/failed-revision
 while (($#)); do
     case $1 in
         --tag)
@@ -69,6 +71,12 @@ read -r frontend frontend_revision <<< "$frontend_release"
 [[ $backend_revision =~ ^[a-f0-9]{40}$ && $backend_revision == "$frontend_revision" ]] ||
     die 'Pulled backend and frontend are not from the same commit. Retry when both images are published.'
 
+if [[ $force == false && -f $failed_revision_file &&
+    $(<"$failed_revision_file") == "$backend_revision" ]]; then
+    printf 'PantryDB revision %s previously failed and was rolled back; use --force to retry.\n' "$backend_revision"
+    exit 0
+fi
+
 if [[ $force == false && $backend == "$prev_backend" && $frontend == "$prev_frontend" &&
     $(curl --silent --max-time 2 --output /dev/null --write-out '%{http_code}' \
         http://127.0.0.1:3000/api/health) == 200 ]]; then
@@ -77,6 +85,7 @@ if [[ $force == false && $backend == "$prev_backend" && $frontend == "$prev_fron
 fi
 
 if apply_images "$backend" "$frontend" && (wait_for_health); then
+    rm -f -- "$failed_revision_file"
     exit 0
 fi
 
@@ -84,6 +93,8 @@ fi
     die 'PantryDB rollout failed; no complete previous image pair is available for rollback.'
 printf '%s\n' 'PantryDB rollout failed; restoring the previous images.' >&2
 if apply_images "$prev_backend" "$prev_frontend" && (wait_for_health); then
+    mkdir -p -- "$state_dir"
+    printf '%s\n' "$backend_revision" > "$failed_revision_file"
     die 'PantryDB rollback succeeded.'
 fi
 die 'PantryDB rollback failed; check Docker Compose logs and the database.'
