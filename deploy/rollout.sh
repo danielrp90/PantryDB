@@ -33,7 +33,7 @@ compose_ghcr() {
 
 running_image() {
     local container
-    container=$(compose_ghcr ps -q "$1") || return 1
+    container=$(compose_ghcr ps -a -q "$1") || return 1
     if [[ -n $container ]]; then
         docker inspect --format '{{.Image}}' "$container"
     fi
@@ -91,7 +91,7 @@ fi
 
 if [[ -n $prev_backend && $prev_backend != "$backend" ]]; then
     prev_heads=$(image_alembic_heads "$prev_backend") ||
-        die 'Could not inspect Alembic heads in the running backend image; refusing rollout.'
+        die 'Could not inspect Alembic heads in the existing backend image; refusing rollout.'
     next_heads=$(image_alembic_heads "$backend") ||
         die 'Could not inspect Alembic heads in the target backend image; refusing rollout.'
 

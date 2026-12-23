@@ -178,7 +178,7 @@ available, checks health again, and exits nonzero. After a verified rollback,
 later runs skip the failed revision unless you pass `--force`. This does
 not restore the database or undo migrations; keep a recent backup.
 
-The timer will not roll out a release that changes the running backend's
+The timer will not roll out a release that changes the deployed backend's
 Alembic heads. For these releases, take and verify a fresh backup before
 running the rollout manually with the release's SHA tag:
 
