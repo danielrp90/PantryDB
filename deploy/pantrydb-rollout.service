@@ -1,0 +1,10 @@
+[Unit]
+Description=Roll out PantryDB images from GHCR
+Requires=docker.service
+After=docker.service pantrydb.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/opt/pantrydb
+ExecStart=/opt/pantrydb/deploy/rollout.sh

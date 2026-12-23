@@ -1,0 +1,10 @@
+[Unit]
+Description=Check GHCR for PantryDB image updates
+
+[Timer]
+OnCalendar=*:0/15
+RandomizedDelaySec=2m
+Persistent=false
+
+[Install]
+WantedBy=timers.target

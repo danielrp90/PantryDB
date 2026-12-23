@@ -1,0 +1,5 @@
+services:
+  backend:
+    image: ${PANTRYDB_BACKEND_IMAGE:-ghcr.io/danielrp90/pantrydb-backend:${PANTRYDB_IMAGE_TAG:-latest}}
+  frontend:
+    image: ${PANTRYDB_FRONTEND_IMAGE:-ghcr.io/danielrp90/pantrydb-frontend:${PANTRYDB_IMAGE_TAG:-latest}}

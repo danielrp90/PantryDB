@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# shellcheck source=deploy/common.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
+
+usage='Usage: rollout.sh [--tag <tag>] [--with-llm] [--force]'
+tag=latest
+force=false
+while (($#)); do
+    case $1 in
+        --tag)
+            [[ ${2:-} =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]] || die "$usage"
+            tag=$2
+            shift
+            ;;
+        --with-llm) compose_profile=(--profile llm) ;;
+        --force) force=true ;;
+        *) die "$usage" ;;
+    esac
+    shift
+done
+
+compose_ghcr() {
+    docker compose --env-file "$env_file" -f "$root/docker-compose.yml" \
+        -f "$root/deploy/docker-compose.prod.yml" -f "$root/deploy/docker-compose.ghcr.yml" \
+        "${compose_profile[@]}" "$@"
+}
+
+running_image() {
+    local container
+    container=$(compose_ghcr ps -q "$1") || return 1
+    if [[ -n $container ]]; then
+        docker inspect --format '{{.Image}}' "$container"
+    fi
+}
+
+release_image() {
+    docker image inspect --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$1"
+}
+
+apply_images() {
+    PANTRYDB_BACKEND_IMAGE=$1 PANTRYDB_FRONTEND_IMAGE=$2 \
+        compose_ghcr up -d --no-build --remove-orphans
+}
+
+require_private_file "$env_file"
+exec 9<"$root"
+flock -n 9 || die 'Another PantryDB rollout is in progress.'
+export PANTRYDB_IMAGE_TAG=$tag
+
+prev_backend=$(running_image backend)
+prev_frontend=$(running_image frontend)
+
+refs=$(compose_ghcr config --format json | python3 -c '
+import json
+import sys
+
+services = json.load(sys.stdin)["services"]
+print(services["backend"]["image"], services["frontend"]["image"])
+')
+read -r backend_ref frontend_ref <<< "$refs"
+compose_ghcr pull backend frontend
+backend_release=$(release_image "$backend_ref")
+frontend_release=$(release_image "$frontend_ref")
+read -r backend backend_revision <<< "$backend_release"
+read -r frontend frontend_revision <<< "$frontend_release"
+
+[[ $backend_revision =~ ^[a-f0-9]{40}$ && $backend_revision == "$frontend_revision" ]] ||
+    die 'Pulled backend and frontend are not from the same commit. Retry when both images are published.'
+
+if [[ $force == false && $backend == "$prev_backend" && $frontend == "$prev_frontend" &&
+    $(curl --silent --max-time 2 --output /dev/null --write-out '%{http_code}' \
+        http://127.0.0.1:3000/api/health) == 200 ]]; then
+    printf '%s\n' 'PantryDB images are already up to date.'
+    exit 0
+fi
+
+if apply_images "$backend" "$frontend" && (wait_for_health); then
+    exit 0
+fi
+
+[[ -n $prev_backend && -n $prev_frontend ]] ||
+    die 'PantryDB rollout failed; no complete previous image pair is available for rollback.'
+printf '%s\n' 'PantryDB rollout failed; restoring the previous images.' >&2
+if apply_images "$prev_backend" "$prev_frontend" && (wait_for_health); then
+    die 'PantryDB rollback succeeded.'
+fi
+die 'PantryDB rollback failed; check Docker Compose logs and the database.'
