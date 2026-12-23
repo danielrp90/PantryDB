@@ -179,7 +179,7 @@ describe('sign-in gate', () => {
     fakeApi({ signedIn: false, routes: { 'GET /config': success({ ...runtimeConfig, dev_auth_enabled: false }) } });
     render(<App />);
     const guide = within(await screen.findByRole('region', { name: 'Set up Google Sign-In' }));
-    expect(guide.getByText(window.location.origin)).toBeInTheDocument();
+    expect(guide.getByText(window.location.origin, { selector: '.setup-origin code' })).toBeInTheDocument();
     const credentials = guide.getByRole('link', { name: /Google Cloud Console Credentials/ });
     expect(credentials).toHaveAttribute('href', 'https://console.cloud.google.com/apis/credentials');
     expect(credentials).toHaveAttribute('target', '_blank');
@@ -190,7 +190,13 @@ describe('sign-in gate', () => {
     expect(guide.getByText('./setup.sh')).toBeInTheDocument();
     expect(guide.getAllByText('GOOGLE_CLIENT_ID')).toHaveLength(2);
     expect(guide.getByText('/opt/pantrydb/.env')).toBeInTheDocument();
-    expect(guide.getByText('CORS_ORIGINS')).toBeInTheDocument();
+    const wizard = guide.getByText('./setup.sh').closest('li')!;
+    expect(wizard).toHaveTextContent(/not http:\/\/127\.0\.0\.1:3000.*Open PantryDB at http:\/\/localhost:3000.*authorize that origin in Google.*CORS_ORIGINS/);
+    const manual = guide.getByText('/opt/pantrydb/.env').closest('li')!;
+    expect(within(manual).getByText('CORS_ORIGINS')).toBeInTheDocument();
+    expect(within(manual).getByText('0600')).toBeInTheDocument();
+    expect(within(manual).getByText('./deploy/deploy.sh')).toBeInTheDocument();
+    expect(within(manual).getByText('./deploy/rollout.sh --force')).toBeInTheDocument();
     expect(guide.getByText('SECURE_COOKIES=true')).toBeInTheDocument();
     expect(guide.getByText('docker compose up -d')).toBeInTheDocument();
     fireEvent.click(guide.getByRole('button', { name: 'Copy origin' }));
@@ -204,7 +210,7 @@ describe('sign-in gate', () => {
     render(<App />);
     fireEvent.click(await screen.findByRole('button', { name: 'Copy origin' }));
     expect(await screen.findByText(/Select and copy the origin/)).toBeInTheDocument();
-    expect(screen.getByText(window.location.origin)).toBeInTheDocument();
+    expect(screen.getByText(window.location.origin, { selector: '.setup-origin code' })).toBeInTheDocument();
   });
 
   it.each([
@@ -224,8 +230,11 @@ describe('sign-in gate', () => {
       .mockReturnValue([200, config]);
     fakeApi({ signedIn: false, routes: { 'GET /config': getConfig } });
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Recheck configuration' }));
+    const recheck = await screen.findByRole('button', { name: 'Recheck configuration' });
+    recheck.focus();
+    fireEvent.click(recheck);
     expect(await screen.findByRole('button', { name: button })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1 })).toHaveFocus();
     expect(getConfig).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole('region', { name: 'Set up Google Sign-In' })).not.toBeInTheDocument();
   });
@@ -244,6 +253,29 @@ describe('sign-in gate', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Recheck configuration' }));
     expect(await screen.findByText('Google Sign-In is still not configured.')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it.each([false, true])('does not steal or lose keyboard focus during a recheck (focus moved: %s)', async (moveFocus) => {
+    const disabled = { ...runtimeConfig, dev_auth_enabled: false };
+    const rechecking = deferredReply();
+    const getConfig = vi.fn<Handler>()
+      .mockReturnValueOnce([200, disabled])
+      .mockImplementation(rechecking.handler);
+    fakeApi({ signedIn: false, routes: { 'GET /config': getConfig } });
+    render(<App />);
+    const recheck = await screen.findByRole('button', { name: 'Recheck configuration' });
+    recheck.focus();
+    fireEvent.click(recheck);
+    expect(recheck).toHaveFocus();
+    expect(recheck).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(recheck);
+    expect(getConfig).toHaveBeenCalledTimes(2);
+    const copy = screen.getByRole('button', { name: 'Copy origin' });
+    if (moveFocus) copy.focus();
+    rechecking.respond([200, disabled]);
+    expect(await screen.findByText('Google Sign-In is still not configured.')).toBeInTheDocument();
+    expect(recheck).toHaveAttribute('aria-disabled', 'false');
+    expect(moveFocus ? copy : recheck).toHaveFocus();
   });
 
   it('explains when runtime sign-in settings cannot be loaded', async () => {
@@ -981,6 +1013,10 @@ describe('settings', () => {
       fireEvent.click(summary);
       expect(details).toHaveAttribute('open');
       expect(within(details!).getByRole('list', { hidden: true })).toHaveTextContent(setting);
+      if (provider === 'Google Keep') {
+        expect(details).toHaveTextContent(/verify Keep authentication only.*Sync now stays disabled in production/);
+        expect(entry.getByRole('button', { name: 'Sync now' })).toBeDisabled();
+      }
       fireEvent.click(summary);
       expect(details).not.toHaveAttribute('open');
     }

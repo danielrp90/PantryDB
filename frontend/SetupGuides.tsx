@@ -50,12 +50,16 @@ export function GoogleSetupSteps() {
     </li>
     <li>On the PantryDB host, run <code>./setup.sh</code> from the PantryDB directory. Paste the client ID at the
       {' '}<strong>Google OAuth client ID</strong> prompt to set <code>GOOGLE_CLIENT_ID</code>. To restrict PantryDB sign-in to your household,
-      set <code>ALLOWED_EMAILS</code>; Google’s Testing mode is not a PantryDB allowlist. Let the wizard start Compose for a local install.
-      On the VM, enter your Tailscale HTTPS origin when prompted, decline the wizard’s Compose launch, and run <code>./deploy/deploy.sh</code>.</li>
+      set <code>ALLOWED_EMAILS</code>; Google’s Testing mode is not a PantryDB allowlist.
+      The wizard defaults to localhost origins (plus any Tailscale origin you enter), not <code>http://127.0.0.1:3000</code>.
+      Open PantryDB at <code>http://localhost:3000</code> locally and authorize that origin in Google, or add the detected origin above
+      to <code>CORS_ORIGINS</code> in <code>.env</code> before applying the settings to avoid a 403 on sign-in.
+      Let the wizard start Compose for a local install if no edits are needed. On the VM, enter your Tailscale HTTPS origin when prompted,
+      decline the wizard’s Compose launch, and apply the settings as shown below.</li>
     <li>To apply settings manually instead, set <code>GOOGLE_CLIENT_ID</code> to the client ID and <code>DEV_AUTH_ENABLED=false</code> in
-      {' '}<code>/opt/pantrydb/.env</code> for the VM deployment (or the local PantryDB directory’s <code>.env</code>).
+      {' '}<code>/opt/pantrydb/.env</code> for the VM deployment (keep mode <code>0600</code>, owner read/write only) or the local PantryDB directory’s <code>.env</code>.
       Add the origin copied above to the comma-separated <code>CORS_ORIGINS</code> list. For HTTPS, set <code>SECURE_COOKIES=true</code>.
-      From that directory, run <code>./deploy/deploy.sh</code> on the VM or <code>docker compose up -d</code> for local Compose.</li>
+      From that directory, run <code>docker compose up -d</code> locally. <ApplyVmSettings /></li>
   </ol>;
 }
 
@@ -65,7 +69,8 @@ const providerSteps: Record<SetupProvider, ReactNode> = {
       {' '}Google Sign-In does not authorize Keep.</li>
     <li>Accept the Google Keep token helper prompt and follow its instructions, or enter an existing Keep email and master token.
       The wizard saves <code>KEEP_EMAIL</code> and <code>KEEP_MASTER_TOKEN</code> in <code>.env</code>.</li>
-    <li><ApplyProviderSettings /> Test the connection, then set your Keep list titles below.</li>
+    <li><ApplyProviderSettings /> Use <strong>Test connection</strong> to verify Keep authentication only; it does not sync lists.
+      {' '}<strong>Sync now</strong> stays disabled in production until a live Keep sync adapter is enabled.</li>
   </>,
   azure_standard: <>
     <li>Run <code>./setup.sh</code> and enable Azure Standard, or set <code>AZURE_STANDARD_ENABLED=true</code> in <code>.env</code>.
@@ -90,14 +95,19 @@ const providerSteps: Record<SetupProvider, ReactNode> = {
     <li>Run <code>./setup.sh</code> and enable local Ollama, or set <code>LLM_PROVIDER=ollama</code> in <code>.env</code>.
       No API key is needed. <code>OLLAMA_MODEL</code> defaults to <code>llama3.2</code>.</li>
     <li>For a local install, let the wizard start Compose. To apply manually or on the VM, set <code>COMPOSE_PROFILES=llm</code> in
-      {' '}<code>.env</code>, then run <code>docker compose up -d</code> locally or <code>./deploy/deploy.sh</code> on the VM.</li>
+      {' '}<code>.env</code>, then run <code>docker compose up -d</code> locally. <ApplyVmSettings /></li>
     <li>Wait for the model download to finish, then test the connection.</li>
   </>,
 };
 
+function ApplyVmSettings() {
+  return <>On the VM, run <code>./deploy/deploy.sh</code> for source builds or <code>./deploy/rollout.sh --force</code> for GHCR images
+    (include <code>--tag</code> if you pinned a release).</>;
+}
+
 function ApplyProviderSettings() {
   return <>Let the wizard start Compose for a local install, or run <code>docker compose up -d</code> locally to apply manual edits.
-    On the VM, use <code>./deploy/deploy.sh</code> instead of launching Compose from the wizard.</>;
+    Skip the wizard’s Compose launch on the VM. <ApplyVmSettings /></>;
 }
 
 export function SetupGuide({ provider }: { provider: SetupProvider | 'google' }) {
