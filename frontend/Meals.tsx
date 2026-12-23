@@ -4,6 +4,10 @@ import { api, ApiError, errorMessage, type MealPlan, type MealSuggestion, type R
 type RefreshLists = () => Promise<void>;
 type Added = { added: string[] };
 
+function findRecipes(query: string) {
+  return api<{ recipes: Recipe[]; warning: string | null }>('/recipes/search?q=' + encodeURIComponent(query));
+}
+
 function showAdded({ added }: Added) {
   return added.length ? `Added to grocery: ${added.join(', ')}.` : 'No new ingredients to add to grocery.';
 }
@@ -56,6 +60,9 @@ export function Recipes({ refreshLists, onSchedule, isActive }: {
   const [loadError, setLoadError] = useState('');
   const [search, setSearch] = useState('');
   const [results, setResults] = useState<Recipe[]>();
+  const submittedSearch = useRef<{ query: string } | undefined>(undefined);
+  const [searchRefreshError, setSearchRefreshError] = useState('');
+  const [searchWarning, setSearchWarning] = useState('');
   const [preferences, setPreferences] = useState('');
   const [suggestions, setSuggestions] = useState<MealSuggestion[]>([]);
   const [terms, setTerms] = useState<string[]>([]);
@@ -68,6 +75,26 @@ export function Recipes({ refreshLists, onSchedule, isActive }: {
       if (active) { setSaved(recipes); setLoadError(''); }
     })
       .catch((error) => { if (active) setLoadError(errorMessage(error)); });
+    const submitted = submittedSearch.current;
+    setSearchRefreshError('');
+    setSearchWarning('');
+    if (!submitted?.query) {
+      submittedSearch.current = undefined;
+      setResults(undefined);
+    } else {
+      findRecipes(submitted.query).then((found) => {
+        if (active && submittedSearch.current === submitted) {
+          setResults(found.recipes);
+          setSearchWarning(found.warning ?? '');
+        }
+      }).catch((error) => {
+        if (active && submittedSearch.current === submitted) {
+          submittedSearch.current = undefined;
+          setResults(undefined);
+          setSearchRefreshError(errorMessage(error));
+        }
+      });
+    }
     return () => { active = false; };
   }, [isActive]);
 
@@ -104,10 +131,15 @@ export function Recipes({ refreshLists, onSchedule, isActive }: {
   function searchRecipes(term: string) {
     setSearch(term);
     void action.run(async () => {
+      setSearchRefreshError('');
+      setSearchWarning('');
+      submittedSearch.current = undefined;
       setResults(undefined);
-      const found = await api<{ recipes: Recipe[]; warning: string | null }>('/recipes/search?q=' + encodeURIComponent(term.trim()));
+      const query = term.trim();
+      const found = await findRecipes(query);
+      submittedSearch.current = { query };
       setResults(found.recipes);
-      if (found.warning) action.setNotice(found.warning);
+      setSearchWarning(found.warning ?? '');
     });
   }
 
@@ -159,6 +191,7 @@ export function Recipes({ refreshLists, onSchedule, isActive }: {
     <div className="page-heading"><p className="eyebrow">COOK WITH WHAT YOU HAVE</p><h1>Recipes &amp; Suggestions</h1>
       <p>Find a dinner idea, see what the pantry already covers, and shop only for what’s missing.</p></div>
     <Feedback error={action.error || loadError} notice={action.notice} />
+    <Feedback error={searchRefreshError} notice={searchWarning} />
     <section className="panel"><h2>AI Meal Suggestions</h2>
       <label>Preferences <input value={preferences} maxLength={1000} placeholder="e.g. quick vegetarian dinners" onChange={(event) => setPreferences(event.target.value)} /></label>
       <div className="actions">
@@ -183,7 +216,12 @@ export function Recipes({ refreshLists, onSchedule, isActive }: {
         <h2>Recipe search</h2>
         <label>Search recipes<input type="search" value={search} maxLength={200} onChange={(event) => setSearch(event.target.value)} /></label>
         <div className="actions"><button disabled={action.busy}>Search</button>
-          {results && <button type="button" className="quiet" onClick={() => { setResults(undefined); setSearch(''); }}>Show saved</button>}</div>
+          {results && <button type="button" className="quiet" onClick={() => {
+            submittedSearch.current = undefined;
+            setResults(undefined);
+            setSearchWarning('');
+            setSearch('');
+          }}>Show saved</button>}</div>
       </form>
       <form className="panel stack" onSubmit={customRecipe}>
         <h2>Create a recipe</h2>

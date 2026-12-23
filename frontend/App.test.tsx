@@ -400,6 +400,63 @@ const recipe: Recipe = {
 };
 
 describe('recipes and meal planner', () => {
+  it('refreshes the submitted recipe search after a pantry edit without interrupting AI suggestions', async () => {
+    const pending = deferredReply();
+    const updated = { ...recipe, score: 1, found_ingredients: ['rice', 'peas'], missing_ingredients: [] };
+    const search = vi.fn(success({ recipes: [updated], warning: null }))
+      .mockImplementationOnce(success({ recipes: [recipe], warning: null }));
+    fakeApi({ routes: {
+      'GET /recipes': success([]),
+      'GET /recipes/search?q=rice': search,
+      'POST /suggestions/searches': pending.handler,
+      'POST /suggestions/meals': success([{ name: 'Pea Soup', ingredients: [], reason: null }]),
+    } });
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Cart Decisions' });
+    selectPage('Recipes');
+    field('Search recipes', 'rice');
+    click('Search');
+    expect(await screen.findByText('50% on hand')).toBeVisible();
+    expect(row('Rice Bowl').getByText('Missing')).toBeVisible();
+    field('Search recipes', 'unsubmitted draft');
+    click('Suggest meals');
+    expect(await screen.findByText('Pea Soup')).toBeVisible();
+    click('Suggest search terms');
+    selectPage('Pantry');
+    field('Item name', 'Peas');
+    click('Add item');
+    await screen.findByRole('article', { name: 'Peas' });
+    selectPage('Recipes');
+    expect(await screen.findByText('100% on hand')).toBeVisible();
+    expect(row('Rice Bowl').getByText('peas')).toBeVisible();
+    expect(row('Rice Bowl').queryByText('Missing')).not.toBeInTheDocument();
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Pea Soup')).toBeVisible();
+    expect(screen.getByText(/Generating search suggestions/)).toBeVisible();
+    await act(async () => pending.respond([200, ['pea dinner']]));
+    expect(screen.getByRole('button', { name: 'pea dinner' })).toBeVisible();
+  });
+
+  it.each([
+    ['an empty query', '', success({ recipes: [recipe], warning: null })],
+    ['a refresh failure', 'rice', unavailable],
+  ] as const)('falls back to saved recipes on return after %s', async (_kind, query, refresh) => {
+    const search = vi.fn(refresh).mockImplementationOnce(success({ recipes: [recipe], warning: null }));
+    fakeApi({ routes: { 'GET /recipes': success([]), ['GET /recipes/search?q=' + query]: search } });
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Cart Decisions' });
+    selectPage('Recipes');
+    field('Search recipes', query);
+    click('Search');
+    await screen.findByRole('article', { name: 'Rice Bowl' });
+    selectPage('Pantry');
+    selectPage('Recipes');
+    expect(await screen.findByRole('heading', { name: 'Saved recipes' })).toBeVisible();
+    expect(screen.queryByRole('article', { name: 'Rice Bowl' })).not.toBeInTheDocument();
+    expect(search).toHaveBeenCalledTimes(query ? 2 : 1);
+    if (query) expect(screen.getByRole('alert')).toHaveTextContent('Not configured');
+  });
+
   it.each([
     ['meals', 'Suggest meals', [200, [{ name: 'Pea Soup', ingredients: [], reason: null }]], 'Pea Soup'],
     ['searches', 'Suggest search terms', [200, ['rice bowl']], 'rice bowl'],
