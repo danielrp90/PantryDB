@@ -181,6 +181,13 @@ class TestNormalizeIngredients(unittest.TestCase):
     def test_does_not_treat_cloves_as_a_second_unit(self):
         self.assertEqual(normalize_ingredients(["1 teaspoon cloves"]), ["cloves"])
 
+    def test_strips_a_container_unit_after_a_measurement(self):
+        self.assertEqual(normalize_ingredients([
+            "1 8-ounce package cream cheese",
+            "1 12-ounce can of tomatoes",
+            "1 8-ounce package",
+        ]), ["cream cheese", "tomatoes", "package"])
+
     def test_strips_ranges_with_whitespace_before_the_dash(self):
         for dash in ("-", "–", "—"):
             with self.subTest(dash=dash):

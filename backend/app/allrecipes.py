@@ -21,12 +21,17 @@ _RECIPE_SLUG = re.compile(r"/[^/]+-recipe-([0-9]+)/?")
 _PARENTHETICAL = re.compile(r"\([^()]*\)")
 _NUMBER = r"(?:\d+(?:[./⁄]\d+)*|\.\d+)"
 _AMOUNT = re.compile(rf"^(?:{_NUMBER}(?:\s*[-–—]\s*{_NUMBER})?(?:\s+|-?(?=[^\W\d_])|$))+")
-_UNITS = re.compile(
-    r"^(?:(?:fluid\s+ounces?|fl\.?\s*oz|cups?|tablespoons?|tbsp|tbs|teaspoons?|tsp|"
+_MEASURE_UNITS = (
+    r"fluid\s+ounces?|fl\.?\s*oz|cups?|tablespoons?|tbsp|tbs|teaspoons?|tsp|"
     r"ounces?|oz|pounds?|lbs?|grams?|g|kilograms?|kg|milliliters?|ml|liters?|l|"
-    r"pints?|quarts?|gallons?|pinch(?:es)?|dash(?:es)?|cans?|packages?|packets?|"
-    r"bunch(?:es)?|cloves?|heads?|sprigs?|sticks?|slices?)\b\.?\s*)(?:of\s+)?"
+    r"pints?|quarts?|gallons?"
 )
+_CONTAINER_UNITS = r"packages?|cans?|jars?|bags?|box(?:es)?|packets?|cartons?|bottles?|sticks?|tubs?"
+_UNITS = re.compile(
+    rf"^(?:(?P<measurement>{_MEASURE_UNITS})|{_CONTAINER_UNITS}|"
+    r"pinch(?:es)?|dash(?:es)?|bunch(?:es)?|cloves?|heads?|sprigs?|slices?)\b\.?\s*(?:of\s+)?"
+)
+_TRAILING_CONTAINER = re.compile(rf"^(?:{_CONTAINER_UNITS})\b\.?\s*(?:of\b\s*)?")
 _PREP_WORDS = {
     "chopped", "coarsely", "crushed", "cubed", "diced", "divided", "drained", "finely",
     "grated", "halved", "minced", "optional", "peeled", "quartered", "rinsed",
@@ -48,7 +53,13 @@ def normalize_ingredients(ingredients: list[str]) -> list[str]:
         line = _PREP_NOTE.sub("", line)
         amount = _AMOUNT.match(line)
         if amount:
-            line = _UNITS.sub("", line[amount.end():])
+            line = line[amount.end():]
+            if unit := _UNITS.match(line):
+                line = line[unit.end():]
+                if unit["measurement"] and (container := _TRAILING_CONTAINER.match(line)):
+                    ingredient = line[container.end():]
+                    if re.search(r"[^\W_]", ingredient):
+                        line = ingredient
         words = re.sub(r"[^\w\s]|_", " ", line).split()
         simple_id = " ".join(word for word in words if word not in _PREP_WORDS)
         if pair := _SALT_AND_PEPPER.fullmatch(simple_id):
