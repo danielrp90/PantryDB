@@ -19,9 +19,11 @@ class Settings(BaseSettings):
     default_grocery_provider: Literal["azure_standard", "kroger"] = "azure_standard"
 
     @model_validator(mode="after")
-    def avoid_demo_secret_for_google(self):
-        if self.google_client_id and self.jwt_secret == "pantrydb-local-demo-only-change-before-google-sign-in":
-            raise ValueError("Set a new JWT_SECRET before enabling Google Sign-In.")
+    def validate_auth_safety(self):
+        if self.jwt_secret.startswith("CHANGE_ME") or self.jwt_secret == "pantrydb-local-demo-only-change-before-google-sign-in":
+            raise ValueError("Set a unique JWT_SECRET (e.g. `openssl rand -hex 32`) instead of a placeholder.")
+        if self.dev_auth_enabled and (self.google_client_id or self.secure_cookies):
+            raise ValueError("DEV_AUTH_ENABLED cannot be combined with GOOGLE_CLIENT_ID or SECURE_COOKIES.")
         return self
 
     @property
