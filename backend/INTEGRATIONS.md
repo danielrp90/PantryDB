@@ -53,7 +53,8 @@ class LLMProvider(Protocol):
 
 ### Enable suggestions
 
-To enable local suggestions without API charges, run:
+To enable local suggestions without API charges, set `LLM_PROVIDER=ollama`
+in the ignored `.env` file and run:
 
 ```sh
 docker compose --profile llm up -d --build
@@ -65,7 +66,7 @@ The first run downloads `llama3.2` to the `ollama_data` volume. Wait for
 the ignored `.env` file to use another local model. Ollama has no published
 port: the backend reaches it via `http://ollama:11434` on the Compose
 network by default. Without the profile, that internal service is not
-started. Set `LLM_PROVIDER=` to use the stub with Compose instead.
+started. If `LLM_PROVIDER` is unset or empty, the backend uses the offline stub.
 
 Outside Compose, set `LLM_PROVIDER=ollama` to enable suggestions. Ollama
 settings fall back from `OLLAMA_BASE_URL` to `LLM_BASE_URL` to
