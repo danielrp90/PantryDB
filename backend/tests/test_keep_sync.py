@@ -521,9 +521,9 @@ def test_keep_errors_are_sanitized_and_return_502(keep_user, keep_api, caplog, f
     assert ENV_TOKEN not in caplog.text and EMAIL not in caplog.text
 
 
-def test_checklists_are_filtered_trimmed_sorted_and_deduplicated(keep_user, keep_api):
+def test_checklists_are_filtered_trimmed_and_sorted(keep_user, keep_api):
     keep, _ = keep_api
-    zebra, apples, upper, lower = map(checklist, ["zebra", "  apples  ", "Bakery", " bakery "])
+    zebra, apples, bakery = map(checklist, ["zebra", "  apples  ", "Bakery"])
     archived, trashed, deleted = map(checklist, ["Archived", "Trashed", "Deleted"])
     archived.archived = True
     trashed.trash()
@@ -531,19 +531,28 @@ def test_checklists_are_filtered_trimmed_sorted_and_deduplicated(keep_user, keep
     plain_note = Note()
     plain_note.title = "Plain note"
     keep.all.return_value = [
-        zebra, archived, lower, trashed, plain_note, apples, deleted, upper, checklist("  "), checklist("a" * 201),
+        zebra, archived, trashed, plain_note, apples, deleted, bakery, checklist("  "), checklist("a" * 201),
     ]
 
     response = keep_user.get(LISTS)
     assert response.status_code == 200
-    bakery = min(upper, lower, key=lambda note: note.id)
     assert response.json() == {"lists": [
         {"id": apples.id, "title": "apples"},
-        {"id": bakery.id, "title": bakery.title.strip()},
+        {"id": bakery.id, "title": "Bakery"},
         {"id": zebra.id, "title": "zebra"},
     ]}
     keep.authenticate.assert_called_once_with(EMAIL, ENV_TOKEN)
     keep.sync.assert_not_called()
+
+
+def test_checklists_omit_titles_that_sync_rejects_as_ambiguous(keep_user, keep_api):
+    keep, _ = keep_api
+    grocery, pantry, archived = map(checklist, ["Grocery List", "Pantry List", "pantry list"])
+    archived.archived = True
+    keep.all.return_value = [grocery, checklist(" grocery list "), checklist("GROCERY LIST"), pantry, archived]
+
+    assert keep_user.get(LISTS).raise_for_status().json() == {"lists": [{"id": pantry.id, "title": "Pantry List"}]}
+    assert keep_user.post(RUN).status_code == 502
 
 
 def test_checklists_use_runtime_settings_without_an_open_transaction(keep_user, keep_api, monkeypatch):

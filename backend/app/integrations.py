@@ -7,6 +7,7 @@ user-facing error. FastAPI's dependency hooks are also usable in tests.
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import TYPE_CHECKING, Annotated, Literal, Protocol
@@ -245,20 +246,18 @@ class GKeepSyncClient:
 
         keep = gkeepapi.Keep()
         keep.authenticate(email, master_token)
-        found = sorted(
-            (
-                KeepChecklist(id=note.id, title=title)
-                for note in keep.all()
-                if isinstance(note, gkeepapi.node.List)
-                and not (note.trashed or note.deleted or note.archived)
-                and 0 < len(title := note.title.strip()) <= 200
-            ),
-            key=lambda entry: (entry.title.casefold(), entry.id),
+        found = [
+            KeepChecklist(id=note.id, title=title)
+            for note in keep.all()
+            if isinstance(note, gkeepapi.node.List)
+            and not (note.trashed or note.deleted or note.archived)
+            and 0 < len(title := note.title.strip()) <= 200
+        ]
+        counts = Counter(entry.title.casefold() for entry in found)
+        return sorted(
+            (entry for entry in found if counts[entry.title.casefold()] == 1),
+            key=lambda entry: entry.title.casefold(),
         )
-        unique: dict[str, KeepChecklist] = {}
-        for entry in found:
-            unique.setdefault(entry.title.casefold(), entry)
-        return list(unique.values())
 
     @classmethod
     def _sync(cls, email: str, master_token: str, lists: KeepLists, snapshot: KeepSyncSnapshot) -> KeepSyncSnapshot:

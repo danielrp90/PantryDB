@@ -43,8 +43,10 @@ class LLMProvider(Protocol):
   The cursor is stored per account and must not contain credentials.
   `GET /api/sync/keep/lists` returns
   `{"lists": [{"id": "...", "title": "..."}]}` for the title picker: checklists
-  that are not trashed or archived, sorted and deduplicated by title ignoring
-  case. It returns 502 if Keep is not configured or cannot be reached.
+  that are not trashed or archived, sorted by title ignoring case. Titles
+  shared by two or more such checklists (ignoring case and surrounding spaces)
+  are omitted because sync rejects them as ambiguous; rename one in Keep to
+  list it. It returns 502 if Keep is not configured or cannot be reached.
 - **Recipes:** Return external title, source, optional HTTP(S) URL and
   ingredients. The backend normalizes and scores them with the saved recipes.
   To opt in to live TheMealDB search, set `THEMEALDB_ENABLED=true` in the
