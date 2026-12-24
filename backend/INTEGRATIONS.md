@@ -14,6 +14,7 @@ class GroceryProvider(Protocol):
 
 class KeepSyncClient(Protocol):
     def is_configured(self, user_email: str) -> bool: ...
+    def checklists(self, user_email: str) -> list[KeepChecklist]: ...
     def sync(self, user_email: str, lists: KeepLists,
              snapshot: KeepSyncSnapshot) -> KeepSyncResult: ...
 
@@ -40,6 +41,12 @@ class LLMProvider(Protocol):
   assigned local IDs on the next run. Omit deleted entries and never repeat a
   `ref`. Return `status="synced"` and the fully merged snapshot on success.
   The cursor is stored per account and must not contain credentials.
+  `GET /api/sync/keep/lists` returns
+  `{"lists": [{"id": "...", "title": "..."}]}` for the title picker: checklists
+  that are not trashed or archived, sorted by title ignoring case. Titles
+  shared by two or more such checklists (ignoring case and surrounding spaces)
+  are omitted because sync rejects them as ambiguous; rename one in Keep to
+  list it. It returns 502 if Keep is not configured or cannot be reached.
 - **Recipes:** Return external title, source, optional HTTP(S) URL and
   ingredients. The backend normalizes and scores them with the saved recipes.
   To opt in to live TheMealDB search, set `THEMEALDB_ENABLED=true` in the

@@ -24,8 +24,10 @@ from app.models import GroceryItem, PantryItem, SyncState, User
 EMAIL = "keeper@example.test"
 TOKEN = "synthetic-db-token"
 ENV_TOKEN = "synthetic-env-token"
+keep_worker_run_checklists = keep_worker.run_keep_checklists
 CONFIG = "/api/sync/keep/config"
 RUN = "/api/sync/keep/run"
+LISTS = "/api/sync/keep/lists"
 
 
 def checklist(title):
@@ -41,6 +43,7 @@ def keep_api(monkeypatch):
     factory = Mock(return_value=keep)
     monkeypatch.setattr(gkeepapi, "Keep", factory)
     monkeypatch.setattr(keep_worker, "run_keep_sync", GKeepSyncClient._sync)
+    monkeypatch.setattr(keep_worker, "run_keep_checklists", GKeepSyncClient._checklists)
     return keep, factory
 
 
@@ -516,3 +519,113 @@ def test_keep_errors_are_sanitized_and_return_502(keep_user, keep_api, caplog, f
     assert keep_user.get(CONFIG).json()["last_synced_at"] is None
     assert names(keep_user, "grocery") == {"Apples"}
     assert ENV_TOKEN not in caplog.text and EMAIL not in caplog.text
+
+
+def test_checklists_are_filtered_trimmed_and_sorted(keep_user, keep_api):
+    keep, _ = keep_api
+    zebra, apples, bakery = map(checklist, ["zebra", "  apples  ", "Bakery"])
+    archived, trashed, deleted = map(checklist, ["Archived", "Trashed", "Deleted"])
+    archived.archived = True
+    trashed.trash()
+    deleted.delete()
+    plain_note = Note()
+    plain_note.title = "Plain note"
+    keep.all.return_value = [
+        zebra, archived, trashed, plain_note, apples, deleted, bakery, checklist("  "), checklist("a" * 201),
+    ]
+
+    response = keep_user.get(LISTS)
+    assert response.status_code == 200
+    assert response.json() == {"lists": [
+        {"id": apples.id, "title": "apples"},
+        {"id": bakery.id, "title": "Bakery"},
+        {"id": zebra.id, "title": "zebra"},
+    ]}
+    keep.authenticate.assert_called_once_with(EMAIL, ENV_TOKEN)
+    keep.sync.assert_not_called()
+
+
+def test_checklists_omit_titles_that_sync_rejects_as_ambiguous(keep_user, keep_api):
+    keep, _ = keep_api
+    grocery, pantry, archived = map(checklist, ["Grocery List", "Pantry List", "pantry list"])
+    archived.archived = True
+    keep.all.return_value = [grocery, checklist(" grocery list "), checklist("GROCERY LIST"), pantry, archived]
+
+    assert keep_user.get(LISTS).raise_for_status().json() == {"lists": [{"id": pantry.id, "title": "Pantry List"}]}
+    assert keep_user.post(RUN).status_code == 502
+
+
+def test_checklists_use_runtime_settings_without_an_open_transaction(keep_user, keep_api, monkeypatch):
+    keep, _ = keep_api
+    keep_user.put("/api/setup/credentials", json={"keep_master_token": TOKEN}).raise_for_status()
+    sessions = []
+    override = app.dependency_overrides[get_db]
+
+    def tracked_db():
+        for db in override():
+            sessions.append(db)
+            yield db
+
+    app.dependency_overrides[get_db] = tracked_db
+    keep.all.side_effect = lambda: [] if not sessions[-1].in_transaction() else pytest.fail("DB transaction open")
+
+    assert keep_user.get(LISTS).raise_for_status().json() == {"lists": []}
+    keep.authenticate.assert_called_once_with(EMAIL, TOKEN)
+
+
+def test_checklists_require_a_session(client, keep_api):
+    _, factory = keep_api
+    assert client.get(LISTS).status_code == 401
+    factory.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", ["disabled", "other_account"])
+def test_checklists_return_502_when_not_configured(keep_user, keep_api, reason):
+    _, factory = keep_api
+    if reason == "disabled":
+        keep_user.put("/api/setup/credentials", json={"keep_enabled": False}).raise_for_status()
+    else:
+        keep_user.post("/api/auth/google", json={"credential": "other"}).raise_for_status()
+
+    response = keep_user.get(LISTS)
+    assert response.status_code == 502
+    assert response.json() == {"detail": "Google Keep is not configured for this account."}
+    factory.assert_not_called()
+    with pytest.raises(IntegrationUnavailable, match="not configured"):
+        get_keep_client().checklists("other@example.test")
+
+
+@pytest.mark.parametrize("failure_stage", ["authenticate", "all"])
+def test_checklist_errors_are_sanitized_and_return_502(keep_user, keep_api, caplog, failure_stage):
+    keep, _ = keep_api
+    getattr(keep, failure_stage).side_effect = RuntimeError(f"private: {EMAIL} {ENV_TOKEN}")
+
+    with pytest.raises(IntegrationUnavailable, match=r"^Google Keep lists could not be loaded\.$") as exc:
+        get_keep_client().checklists(EMAIL)
+    assert exc.value.__suppress_context__
+
+    response = keep_user.get(LISTS)
+    assert response.status_code == 502
+    assert response.json() == {
+        "detail": "Could not load Google Keep lists. Try again or check the adapter configuration.",
+    }
+    assert ENV_TOKEN not in caplog.text and EMAIL not in caplog.text
+
+
+def test_checklists_run_in_the_bounded_keep_worker(keep_api, monkeypatch, capsys):
+    keep, _ = keep_api
+    note = checklist("Groceries")
+    keep.all.return_value = [note]
+    monkeypatch.setattr(requests.Session, "request", requests.Session.request)
+
+    def run(command, *, input, timeout, check, env, **_kwargs):
+        assert command[-2:] == ["-m", "app.keep_worker"]
+        assert timeout == keep_worker.SYNC_TIMEOUT and check
+        assert "KEEP_MASTER_TOKEN" not in env and TOKEN not in command
+        monkeypatch.setattr(keep_worker.sys, "stdin", StringIO(input.decode()))
+        keep_worker.main()
+        return subprocess.CompletedProcess(command, 0, stdout=capsys.readouterr().out.encode())
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert [entry.model_dump() for entry in keep_worker_run_checklists(EMAIL, TOKEN)] == [{"id": note.id, "title": "Groceries"}]
+    keep.authenticate.assert_called_once_with(EMAIL, TOKEN)

@@ -6,7 +6,9 @@ from functools import wraps
 from pathlib import Path
 from time import monotonic, sleep
 
-from .integrations import GKeepSyncClient, KeepLists, KeepSyncSnapshot
+from pydantic import TypeAdapter
+
+from .integrations import GKeepSyncClient, KeepChecklist, KeepLists, KeepSyncSnapshot
 
 SYNC_TIMEOUT = 20.0
 REQUEST_TIMEOUT = 5.0
@@ -15,25 +17,36 @@ _WORKER_ENV = (
     "PATH", "HOME", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
 )
+_CHECKLISTS = TypeAdapter(list[KeepChecklist])
 
 
-def run_keep_sync(email: str, master_token: str, lists: KeepLists, snapshot: KeepSyncSnapshot) -> KeepSyncSnapshot:
+def _run_worker(payload: dict) -> bytes:
     result = subprocess.run(
         [sys.executable, "-m", "app.keep_worker"],
         cwd=Path(__file__).resolve().parents[1],
-        input=json.dumps({
-            "email": email,
-            "master_token": master_token,
-            "lists": lists.model_dump(mode="json"),
-            "snapshot": snapshot.model_dump(mode="json"),
-        }).encode(),
+        input=json.dumps(payload).encode(),
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         timeout=SYNC_TIMEOUT,
         check=True,
         env={name: os.environ[name] for name in _WORKER_ENV if name in os.environ},
     )
-    return KeepSyncSnapshot.model_validate_json(result.stdout)
+    return result.stdout
+
+
+def run_keep_sync(email: str, master_token: str, lists: KeepLists, snapshot: KeepSyncSnapshot) -> KeepSyncSnapshot:
+    return KeepSyncSnapshot.model_validate_json(_run_worker({
+        "email": email,
+        "master_token": master_token,
+        "lists": lists.model_dump(mode="json"),
+        "snapshot": snapshot.model_dump(mode="json"),
+    }))
+
+
+def run_keep_checklists(email: str, master_token: str) -> list[KeepChecklist]:
+    return _CHECKLISTS.validate_json(_run_worker({
+        "action": "checklists", "email": email, "master_token": master_token,
+    }))
 
 
 def _is_rate_limited(response, oauth_request: bool) -> bool:
@@ -75,6 +88,10 @@ def main():
     payload = json.load(sys.stdin)
     # Both libraries create their own Sessions. Limit them only in this isolated worker.
     requests.Session.request = _bounded_request(requests.Session.request, monotonic() + SYNC_TIMEOUT, gpsoauth.AUTH_URL)
+    if payload.get("action") == "checklists":
+        checklists = GKeepSyncClient._checklists(payload["email"], payload["master_token"])
+        sys.stdout.write(_CHECKLISTS.dump_json(checklists).decode())
+        return
     snapshot = GKeepSyncClient._sync(
         payload["email"], payload["master_token"],
         KeepLists.model_validate(payload["lists"]), KeepSyncSnapshot.model_validate(payload["snapshot"]),
