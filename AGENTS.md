@@ -27,8 +27,8 @@ recipe adapters use [typed contracts](backend/INTEGRATIONS.md). TheMealDB is
 registered in `backend/app/main.py` and controlled by `THEMEALDB_ENABLED`.
 Google Keep credentials (`KEEP_EMAIL`, `KEEP_MASTER_TOKEN`) can be configured
 via `./setup.sh` (using `scripts/keep_token_helper.py` interactively) and
-probed via `POST /api/setup/test/keep`, while the bidirectional Keep list-sync
-adapter itself remains unconfigured. Local Ollama suggestions are
+probed via `POST /api/setup/test/keep`. The matching Google account can
+run live list sync from Settings. Local Ollama suggestions are
 implemented ([PR #5](https://github.com/danielrp90/PantryDB/pull/5)) but off by
 default. Direct Google Calendar export remains a target;
 the implemented calendar export is an iCalendar download.
@@ -72,11 +72,12 @@ Calendar; configure and authorize those integrations separately.
   a normalized name change.
 - **Google Assistant / Google Keep Sync:** Daniel's grocery list lives in
   Google Assistant / Google Keep. Sync `Grocery List`, `Pantry List`, and
-  `MealPlannerMains` bidirectionally, using timestamps to detect changes.
+  `MealPlannerMains` from Settings. Keep item IDs and the last synced state
+  detect inventory changes.
   Checking off a grocery item moves it to the pantry; checking off a pantry
   item moves it to the grocery list. Group list entries by category. Alexa
-  lists are not needed. PantryDB sign-in does not grant Keep access; verify
-  supported access for personal Keep accounts before implementing sync.
+  lists are not needed. PantryDB sign-in does not grant Keep access; the
+  adapter authenticates separately with the configured master token.
 - **Product Enrichment:** Use a pluggable `GroceryProvider` interface to
   look up product ID, category, description, price, package size, unit price,
   and stock status. Filter out low-stock and out-of-stock matches and prefer

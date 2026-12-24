@@ -2,14 +2,15 @@ from datetime import datetime, timezone
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 
+from .app_settings import get_merged_config
 from .auth import CurrentUser
 from .db import DB
 from .integrations import (
-    IntegrationUnavailable, KeepItem, KeepItemRef, KeepLists, KeepSyncClient,
-    KeepSyncSnapshot, Name, get_keep_client,
+    GKeepSyncClient, IntegrationUnavailable, KeepItem, KeepItemRef, KeepLists, KeepListTitles,
+    KeepSyncClient, KeepSyncSnapshot, Name, get_keep_client,
 )
 from .items import normalize, owned_items, transfer
 from .models import GroceryItem, PantryItem, SyncState, User
@@ -19,13 +20,17 @@ KeepAdapter = Annotated[KeepSyncClient, Depends(get_keep_client)]
 LIST_TYPES = {"pantry": PantryItem, "grocery": GroceryItem}
 
 
+def configured_keep_client(db: DB) -> KeepSyncClient:
+    return GKeepSyncClient(get_merged_config(db, allow_unavailable=True))
+
+
 class MainsIn(BaseModel):
     names: list[Name] = Field(max_length=100)
 
 
 class KeepConfig(BaseModel):
     configured: bool
-    lists: KeepLists
+    lists: KeepListTitles
     mains: list[str]
     last_synced_at: datetime | None
 
@@ -39,7 +44,7 @@ class KeepRunOut(BaseModel):
 def configuration(user: User, state: SyncState | None, adapter: KeepAdapter):
     return KeepConfig(
         configured=adapter.is_configured(user.email),
-        lists=KeepLists.model_validate(state.lists) if state else KeepLists(),
+        lists=KeepListTitles.model_validate(state.lists) if state else KeepListTitles(),
         mains=state.mains if state else [],
         last_synced_at=state.last_synced_at if state else None,
     )
@@ -54,12 +59,25 @@ def get_state(db: DB, user_id: int):
     return state
 
 
-def get_local_items(db: DB, user_id: int):
+def get_local_items(db: DB, user_id: int, *, lock: bool = False):
+    queries = {role: owned_items(model, user_id).order_by(model.id) for role, model in LIST_TYPES.items()}
     return {
         (list_name, item.id): item
-        for list_name, model in LIST_TYPES.items()
-        for item in db.scalars(owned_items(model, user_id).order_by(model.id).with_for_update())
+        for list_name, query in queries.items()
+        for item in db.scalars(query.with_for_update() if lock else query)
     }
+
+
+def local_snapshot(state: SyncState | None, items: dict) -> KeepSyncSnapshot:
+    snapshot = KeepSyncSnapshot(
+        mains=state.mains, cursor=state.snapshot, last_synced_at=state.last_synced_at,
+    ) if state else KeepSyncSnapshot()
+    for (list_name, item_id), item in items.items():
+        getattr(snapshot, list_name).append(KeepItem(
+            ref=KeepItemRef(list_name=list_name, id=item_id), name=item.name, category=item.category,
+            updated_at=item.updated_at,
+        ))
+    return snapshot
 
 
 def apply_snapshot(db: DB, user_id: int, items: dict, snapshot: KeepSyncSnapshot):
@@ -110,24 +128,38 @@ def set_mains(payload: MainsIn, db: DB, user: CurrentUser, adapter: KeepAdapter)
 
 
 @router.post("/run", response_model=KeepRunOut, summary="Run bidirectional Google Keep sync",
-             responses={502: {"description": "Google Keep sync failed"}})
+             responses={409: {"description": "Local Keep data changed or has conflicting titles"},
+                        502: {"description": "Google Keep sync failed"}})
 def run_sync(db: DB, user: CurrentUser, adapter: KeepAdapter):
     if not adapter.is_configured(user.email):
         return KeepRunOut(status="not_configured", message="Google Keep sync is not configured for this account.")
 
-    state = get_state(db, user.id)
-    items = get_local_items(db, user.id)
-    snapshot = KeepSyncSnapshot(mains=state.mains, cursor=state.snapshot, last_synced_at=state.last_synced_at)
-    for (list_name, item_id), item in items.items():
-        getattr(snapshot, list_name).append(KeepItem(
-            ref=KeepItemRef(list_name=list_name, id=item_id), name=item.name, category=item.category,
-            updated_at=item.updated_at,
-        ))
+    user_id, email = user.id, user.email
+    state = db.get(SyncState, user_id)
     try:
-        result = adapter.sync(user.email, KeepLists.model_validate(state.lists), snapshot)
+        lists = KeepLists.model_validate(state.lists) if state else KeepLists()
+    except ValidationError:
+        raise HTTPException(409, "Set distinct Google Keep list titles in Settings before syncing.") from None
+    snapshot = local_snapshot(state, get_local_items(db, user_id))
+    db.rollback()
+
+    try:
+        result = adapter.sync(email, lists, snapshot.model_copy(deep=True))
         if result.snapshot is None:
             return KeepRunOut(status=result.status, message=result.message)
-        apply_snapshot(db, user.id, items, result.snapshot)
+        state = get_state(db, user_id)
+        items = get_local_items(db, user_id, lock=True)
+        same_cursor = (
+            state.lists == lists.model_dump()
+            and state.snapshot == snapshot.cursor
+            and state.last_synced_at == snapshot.last_synced_at
+        )
+        if not same_cursor or local_snapshot(state, items) != snapshot:
+            if same_cursor and result.snapshot.retry_cursor is not None:
+                state.snapshot = result.snapshot.retry_cursor
+                db.commit()
+            raise HTTPException(409, "Local lists changed during Google Keep sync. Try syncing again.")
+        apply_snapshot(db, user_id, items, result.snapshot)
     except IntegrationUnavailable as exc:
         raise HTTPException(502, "Google Keep sync failed. Try again or check the adapter configuration.") from exc
 

@@ -1238,7 +1238,7 @@ describe('settings', () => {
       expect(details).toHaveAttribute('open');
       expect(within(details!).getByRole('list', { hidden: true })).toHaveTextContent(setting);
       if (provider === 'Google Keep') {
-        expect(details).toHaveTextContent(/verify Keep authentication only.*Sync now stays disabled in production/);
+        expect(details).toHaveTextContent(/verify Keep authentication only.*matching the configured Keep email to use Sync now/);
         expect(entry.getByRole('button', { name: 'Sync now' })).toBeDisabled();
       }
       fireEvent.click(summary);
