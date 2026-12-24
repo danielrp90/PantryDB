@@ -4,7 +4,7 @@ export type Provider = 'azure_standard' | 'kroger';
 export const storeNames: Record<Provider, string> = { azure_standard: 'Azure Standard', kroger: 'Kroger' };
 
 export type User = { id: number; name: string; email: string };
-export type SetupProvider = Provider | 'themealdb' | 'ollama' | 'keep';
+export type SetupProvider = Provider | 'themealdb' | 'ollama' | 'keep' | 'google_tasks';
 export type RuntimeConfig = {
   google_client_id: string;
   bootstrap_available?: boolean;
@@ -20,6 +20,7 @@ export type BootstrapResponse = Pick<RuntimeConfig, 'google_client_id' | 'allowe
 export type SecretFieldState = { configured: boolean; hint: string | null };
 export type SetupCredentials = Pick<RuntimeConfig, 'google_client_id' | 'allowed_emails_configured'> & {
   allowed_emails_count: number;
+  google_client_secret: SecretFieldState;
   kroger_location_id: string;
   kroger_client_id: SecretFieldState;
   kroger_client_secret: SecretFieldState;
@@ -29,6 +30,7 @@ export type SetupCredentials = Pick<RuntimeConfig, 'google_client_id' | 'allowed
 };
 export type SetupCredentialsUpdate = Partial<{
   google_client_id: string;
+  google_client_secret: string;
   allowed_emails: string;
   kroger_client_id: string;
   kroger_client_secret: string;
@@ -78,6 +80,18 @@ export type KeepLists = { pantry: string; grocery: string; mains: string };
 export type KeepConfig = { configured: boolean; lists: KeepLists; mains: string[]; last_synced_at: string | null };
 export type KeepRemoteList = { id: string; title: string };
 export type KeepRemoteListsResponse = { lists: KeepRemoteList[] };
+export type GoogleTasksConfig = {
+  configured: boolean;
+  connected: boolean;
+  tasklist_id: string | null;
+  tasklist_title: string | null;
+  last_synced_at: string | null;
+  redirect_uri: string;
+};
+export type GoogleTasksOAuthStart = { auth_url: string; redirect_uri: string };
+export type GoogleTasksRemoteList = { id: string; title: string };
+export type GoogleTasksRemoteListsResponse = { lists: GoogleTasksRemoteList[] };
+export type GoogleTasksSyncResult = { status: 'synced' | 'not_configured'; message: string; last_synced_at: string | null };
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
