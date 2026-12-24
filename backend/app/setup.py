@@ -5,8 +5,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, StringConstraints, field_validator
+from pydantic import BaseModel, Field, SecretStr, StringConstraints, field_validator
 from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 
 from .app_settings import (
     MergedConfig, SetupProviderName, claim_bootstrap, get_merged_config, is_bootstrap_available,
@@ -14,7 +15,8 @@ from .app_settings import (
 )
 from .auth import CurrentUser, is_demo_user
 from .db import DB, database_available, settings
-from .integrations import ProviderName
+from .integrations import IntegrationUnavailable, ProviderName
+from .keep_worker import run_keep_exchange
 from .models import User
 
 router = APIRouter(tags=["Setup"])
@@ -148,6 +150,19 @@ class CredentialsIn(BaseModel):
         return BootstrapIn.validate_google_client_id(value) if value else value
 
 
+class KeepExchangeIn(BaseModel):
+    email: SettingText = Field(min_length=1)
+    oauth_token: SecretStr = Field(max_length=8192)
+
+    @field_validator("oauth_token")
+    @classmethod
+    def validate_oauth_token(cls, value: SecretStr) -> SecretStr:
+        token = value.get_secret_value().rstrip()
+        if not token.startswith("oauth2_4/") or token == "oauth2_4/":
+            raise ValueError("Enter a complete oauth2_4/ sign-in token.")
+        return SecretStr(token)
+
+
 class CredentialStatus(BaseModel):
     configured: bool
     hint: str | None = None
@@ -240,10 +255,7 @@ def read_credentials(db: DB, user: CurrentUser):
     return credentials_status(get_merged_config(db))
 
 
-@credentials_router.put("/setup/credentials", response_model=CredentialsOut, summary="Update credentials")
-def update_credentials(payload: CredentialsIn, db: DB, user: CurrentUser):
-    updates = payload.model_dump(exclude_unset=True)
-    lock_credential_writes(db)
+def require_credential_writer(db: Session, user: User, updates: dict[str, str | bool | None]) -> None:
     config = get_merged_config(db)
     if is_demo_user(user):
         if not config.dev_auth_enabled or {"google_client_id", "allowed_emails"}.intersection(updates):
@@ -258,6 +270,36 @@ def update_credentials(payload: CredentialsIn, db: DB, user: CurrentUser):
         )
         if not can_write:
             raise HTTPException(403, "This account cannot manage installation credentials.")
+
+
+@credentials_router.put("/setup/credentials", response_model=CredentialsOut, summary="Update credentials")
+def update_credentials(payload: CredentialsIn, db: DB, user: CurrentUser):
+    updates = payload.model_dump(exclude_unset=True)
+    lock_credential_writes(db)
+    require_credential_writer(db, user, updates)
+    save_settings(db, updates)
+    db.commit()
+    return credentials_status(get_merged_config(db))
+
+
+@credentials_router.post(
+    "/setup/keep/exchange", response_model=CredentialsOut, summary="Exchange a Google Keep OAuth token",
+    responses={
+        401: {"description": "No valid session"},
+        403: {"description": "Cannot manage installation credentials"},
+        502: {"description": "Google Keep token exchange failed"},
+    },
+)
+def exchange_keep_token(payload: KeepExchangeIn, db: DB, user: CurrentUser):
+    updates: dict[str, str | bool | None] = {"keep_email": payload.email, "keep_enabled": True}
+    require_credential_writer(db, user, updates)
+    db.rollback()
+    try:
+        updates["keep_master_token"] = run_keep_exchange(payload.email, payload.oauth_token.get_secret_value())
+    except IntegrationUnavailable as exc:
+        raise HTTPException(502, str(exc)) from None
+    lock_credential_writes(db)
+    require_credential_writer(db, user, updates)
     save_settings(db, updates)
     db.commit()
     return credentials_status(get_merged_config(db))
