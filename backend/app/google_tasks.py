@@ -176,6 +176,25 @@ def plan_sync(tasks: list[dict], prior: dict, grocery: dict, pantry: dict):
                     del names[ref]
                     local.append(("drop", ref))
 
+    # Rows still claimed by an open task under its own title: another task's rename must not take them.
+    held = set()
+    for task in readable:
+        old = prior.get(task["id"])
+        if task.get("status") != "completed" and old and old["status"] == "needsAction" and old["title"] == task["title"]:
+            held.update([ref for ref in old["item_ids"] if ref in names][:1])
+
+    def retitle(old, title):
+        """Carry a Google rename over to the task's rows, returning the main one unless another task holds it."""
+        refs = [ref for ref in old["item_ids"] if ref in names]
+        if not refs or refs[0] in held:
+            return None
+        held.add(refs[0])
+        for ref in [refs[0], *(ref for ref in refs[1:] if normalize(names[ref]) == normalize(old["name"]))]:
+            if names[ref] != title:
+                names[ref] = title
+                local.append(("rename", ref, title))
+        return refs[0]
+
     for task in (task for task in readable if task.get("status") == "completed"):
         task_id, title = task["id"], task["title"]
         key, old = normalize(title), prior.get(task_id)
@@ -221,11 +240,8 @@ def plan_sync(tasks: list[dict], prior: dict, grocery: dict, pantry: dict):
                 remote.append(("delete", task_id, title, []))
                 entries[task_id] = old
                 continue
-        elif old and old["status"] == "needsAction" and item is not None:
-            ref = item
-            if names[item] != title:
-                names[item] = title
-                local.append(("rename", item, title))
+        elif old and old["status"] == "needsAction" and (renamed := retitle(old, title)) is not None:
+            ref = renamed
         elif matches:
             ref = matches[0]
         elif old and old["status"] == "completed" and pantry_refs.get(key) is not None:

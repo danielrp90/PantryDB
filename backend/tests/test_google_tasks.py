@@ -477,6 +477,31 @@ def test_row_added_after_the_last_sync_survives_a_task_deletion(connected, googl
     assert google.titles() == ["milk"]
 
 
+@pytest.mark.parametrize("renamed", ["a", "b"])
+def test_renaming_one_of_two_tasks_sharing_a_row_leaves_the_other_alone(connected, google, renamed):
+    google.add("a", "Milk")
+    google.add("b", "Milk")
+    sync(connected)
+    google.tasks[renamed]["title"] = "Oat milk"
+    for _ in range(2):
+        sync(connected)
+        assert names(connected, "grocery") == ["Milk", "Oat milk"]
+        assert google.titles() == ["Milk", "Oat milk"]
+    assert google.writes == []
+
+
+def test_renaming_both_tasks_sharing_a_row_keeps_both_names(connected, google):
+    google.add("a", "Milk")
+    google.add("b", "Milk")
+    sync(connected)
+    google.tasks["a"]["title"] = "Oat milk"
+    google.tasks["b"]["title"] = "Soy milk"
+    for _ in range(2):
+        sync(connected)
+        assert names(connected, "grocery") == ["Oat milk", "Soy milk"]
+    assert google.writes == []
+
+
 def test_connections_are_per_user(connected):
     sign_in(connected, "other@example.test")
     config = connected.get(f"{BASE}/config").json()
