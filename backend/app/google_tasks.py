@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import hmac
+from threading import Lock
 from typing import Annotated, Literal
 from urllib.parse import quote, urlencode
 
@@ -33,6 +34,22 @@ STATE_AGE = timedelta(minutes=10)
 
 router = APIRouter(prefix="/sync/tasks", tags=["Google Tasks"], responses={401: {"description": "No valid session"}})
 UNAVAILABLE = {502: {"description": "Google Tasks is not connected or could not be reached"}}
+# Per process: the backend runs a single Uvicorn worker.
+SYNCING: set[int] = set()
+SYNCING_LOCK = Lock()
+
+
+@contextmanager
+def exclusive_sync(user_id: int) -> Iterator[None]:
+    with SYNCING_LOCK:
+        if user_id in SYNCING:
+            raise HTTPException(409, "A Google Tasks sync is already running. Try again shortly.")
+        SYNCING.add(user_id)
+    try:
+        yield
+    finally:
+        with SYNCING_LOCK:
+            SYNCING.discard(user_id)
 
 
 @contextmanager
@@ -464,9 +481,14 @@ def read_lists(db: DB, user: CurrentUser):
 
 
 @router.post("/run", response_model=TasksRunOut, summary="Sync the selected Google Tasks list",
-             responses={409: {"description": "No list selected, or local data changed during sync"}, **UNAVAILABLE})
+             responses={409: {"description": "No list selected, sync already running, or local data changed during sync"},
+                        **UNAVAILABLE})
 def run_sync(db: DB, user: CurrentUser):
-    user_id = user.id
+    with exclusive_sync(user.id):
+        return sync_tasks(db, user.id)
+
+
+def sync_tasks(db: DB, user_id: int) -> TasksRunOut:
     config = get_merged_config(db)
     connection = db.get(GoogleTasksConnection, user_id)
     refresh_token = stored_token(connection)

@@ -437,6 +437,21 @@ def test_price_edit_does_not_undo_a_google_check_off(connected, google):
     assert google.writes == []
 
 
+def test_overlapping_sync_is_rejected_without_duplicating_tasks(connected, google):
+    add(connected, "grocery", "Apples")
+    statuses = []
+
+    def overlap():
+        google.during_fetch = lambda: None
+        statuses.append(connected.post(f"{BASE}/run").status_code)
+
+    google.during_fetch = overlap
+    sync(connected)
+    assert statuses == [409]
+    assert google.titles() == ["Apples"]
+    sync(connected)
+
+
 def test_connections_are_per_user(connected):
     sign_in(connected, "other@example.test")
     config = connected.get(f"{BASE}/config").json()

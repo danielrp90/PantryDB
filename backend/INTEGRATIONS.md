@@ -92,7 +92,8 @@ GET /api/sync/tasks/lists -> {lists: [{id: string, title: string}]}
 POST /api/sync/tasks/run (no body)
   -> {status: "synced" | "not_configured", message: string,
       last_synced_at: datetime | null}
-  409 when no list is selected or local data changed during sync; 502
+  409 when no list is selected, a sync for the account is already running, or
+  local data changed during sync; 502
 Config = {configured: bool, connected: bool, tasklist_id: string | null,
           tasklist_title: string | null, last_synced_at: datetime | null,
           redirect_uri: string}
