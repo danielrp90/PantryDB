@@ -157,6 +157,13 @@ def plan_sync(tasks: list[dict], prior: dict, grocery: dict, pantry: dict):
         local.append(("add_grocery", ref, title))
         return ref
 
+    def stocked_as(key, old):
+        """The pantry name a reopened task's stock is under, allowing for a rename since it was completed."""
+        for name in (key, normalize(old["name"])):
+            if pantry_refs.get(name) is not None and (name == key or name not in active):
+                return name
+        return None
+
     present, readable = set(), []
     for task in tasks:
         if task.get("deleted"):
@@ -201,6 +208,8 @@ def plan_sync(tasks: list[dict], prior: dict, grocery: dict, pantry: dict):
         entries[task_id] = {"title": title, "name": title, "status": "completed", "item_ids": []}
         if key in active or (old and old["status"] == "completed"):
             continue
+        renamed = bool(old) and old["title"] != title
+        main = retitle(old, title) if renamed else None
         targets = matching(key)
         if old is None:
             # A completion older than the local entry must not check off a new need.
@@ -209,7 +218,8 @@ def plan_sync(tasks: list[dict], prior: dict, grocery: dict, pantry: dict):
             if needed and not targets:
                 continue
         else:
-            targets += [ref for ref in old["item_ids"][:1] if ref in names and ref not in targets]
+            refs = [main] if renamed else old["item_ids"][:1]
+            targets += [ref for ref in refs if ref in names and ref not in targets]
         for ref in targets:
             bought = normalize(names.pop(ref))
             local.append(("drop" if bought in pantry_refs else "to_pantry", ref))
@@ -244,10 +254,13 @@ def plan_sync(tasks: list[dict], prior: dict, grocery: dict, pantry: dict):
             ref = renamed
         elif matches:
             ref = matches[0]
-        elif old and old["status"] == "completed" and pantry_refs.get(key) is not None:
+        elif old and old["status"] == "completed" and (stocked := stocked_as(key, old)) is not None:
             ref = f"new:{len(local)}"
-            names[ref] = pantry[pantry_refs[key]]
-            local.append(("to_grocery", ref, pantry_refs.pop(key)))
+            names[ref] = pantry[pantry_refs[stocked]]
+            local.append(("to_grocery", ref, pantry_refs.pop(stocked)))
+            if stocked != key:
+                names[ref] = title
+                local.append(("rename", ref, title))
         else:
             ref = add(title)
         linked[task_id] = ref
@@ -303,8 +316,8 @@ def apply_changes(db: DB, user_id: int, items: dict, changes: list[tuple], entri
         elif action == "drop":
             db.delete(items["grocery", args[0]])
         else:
-            item_id, name = args
-            item = items["grocery", item_id]
+            ref, name = args
+            item = created[ref] if ref in created else items["grocery", ref]
             if item.simple_id != normalize(name):
                 item.product_id = item.price = item.size = item.unit_price = None
             item.name, item.simple_id = name, normalize(name)

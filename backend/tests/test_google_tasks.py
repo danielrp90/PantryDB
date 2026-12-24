@@ -502,6 +502,30 @@ def test_renaming_both_tasks_sharing_a_row_keeps_both_names(connected, google):
     assert google.writes == []
 
 
+def test_rename_with_completion_stocks_the_new_name(connected, google):
+    google.add("a", "Milk")
+    add(connected, "grocery", "Milk")
+    add(connected, "grocery", "milk")
+    sync(connected)
+    google.tasks["a"]["title"] = "Oat milk"
+    google.complete("a")
+    sync(connected)
+    assert (names(connected, "grocery"), names(connected, "pantry")) == ([], ["Oat milk"])
+    assert google.writes == []
+
+
+def test_rename_with_reopening_moves_the_old_stock_back(connected, google):
+    google.add("a", "Milk")
+    sync(connected)
+    google.complete("a")
+    sync(connected)
+    google.tasks["a"].update(title="Oat milk", status="needsAction", completed=None)
+    for _ in range(2):
+        sync(connected)
+        assert (names(connected, "grocery"), names(connected, "pantry")) == (["Oat milk"], [])
+    assert google.writes == []
+
+
 def test_connections_are_per_user(connected):
     sign_in(connected, "other@example.test")
     config = connected.get(f"{BASE}/config").json()
