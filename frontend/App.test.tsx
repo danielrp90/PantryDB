@@ -1064,11 +1064,11 @@ describe('settings', () => {
     click('Save list titles');
     expect(await screen.findByText('Google Keep list titles saved.')).toBeInTheDocument();
     expect(api.request('/sync/keep/config', 'PUT')?.body).toEqual({ pantry: 'My Pantry', grocery: 'Grocery List', mains: 'MealPlannerMains' });
-    click('Sync now');
+    click('Sync Google Keep now');
     expect(await screen.findByText('No lists were synced. Keep sync is not enabled on the server for this account.')).toBeInTheDocument();
     expect(api.request('/sync/keep/run', 'POST')).toEqual({ body: undefined });
     expect(row('Google Keep').getByText('Connected')).toBeInTheDocument();
-    expect(row('Google Keep').getByRole('button', { name: 'Sync now' })).toBeDisabled();
+    expect(row('Google Keep').getByRole('button', { name: 'Sync Google Keep now' })).toBeDisabled();
   });
 
   async function openChecklist(routes: Record<string, Handler>) {
@@ -1132,6 +1132,14 @@ describe('settings', () => {
     expect(within(steps.closest('details')!).getAllByRole('listitem')).toHaveLength(3);
     expect(entry.getByRole('link', { name: 'Google Tasks API' })).toHaveAttribute('href', 'https://console.cloud.google.com/apis/library/tasks.googleapis.com');
     expect(entry.getByRole('link', { name: 'Google Cloud Credentials' })).toHaveAttribute('href', 'https://console.cloud.google.com/apis/credentials');
+    expect(entry.getByText('Google Auth Platform → Data Access')).toBeInTheDocument();
+    expect(entry.getByText('https://www.googleapis.com/auth/tasks')).toBeInTheDocument();
+    expect(entry.getByText(/Google only shows the full value when it’s created/)).toBeInTheDocument();
+    expect(entry.getByText(/For External apps in Testing mode, Google Tasks refresh tokens expire after 7 days/))
+      .toHaveTextContent('Reconnect Google Tasks');
+    const signInGuide = row('Google Sign-In').getByText('Setup guide');
+    fireEvent.click(signInGuide);
+    expect(signInGuide.closest('details')).toHaveTextContent('Google Sign-In alone does not need a redirect URI or client secret. Set them up only if you also enable Google Tasks sync.');
     fireEvent.click(entry.getByRole('button', { name: 'Copy redirect URI' }));
     expect(await entry.findByText('Redirect URI copied.')).toBeInTheDocument();
     expect(writeText).toHaveBeenCalledWith(tasksConfig.redirect_uri);
@@ -1153,11 +1161,11 @@ describe('settings', () => {
   it('starts OAuth for a connected Tasks account without disconnecting or clearing its saved list', async () => {
     const { api } = await openChecklist({
       'GET /sync/tasks/config': success({ ...connectedTasks, tasklist_id: tasksList.id, tasklist_title: tasksList.title }),
-      'GET /sync/tasks/oauth/start': success({ auth_url: '#mock-google-consent', redirect_uri: tasksConfig.redirect_uri }),
+      'GET /sync/tasks/oauth/start': unavailable,
     });
     const panel = tasksPanel();
     fireEvent.click(await panel.findByRole('button', { name: 'Reconnect Google Tasks' }));
-    await waitFor(() => expect(window.location.hash).toBe('#mock-google-consent'));
+    expect(await panel.findByRole('alert')).toHaveTextContent('Not configured');
     expect(api.request('/sync/tasks/oauth/start', 'GET')).toBeDefined();
     expect(api.request('/sync/tasks/connection', 'DELETE')).toBeUndefined();
     expect(panel.getByText('Grocery list: Household groceries')).toBeInTheDocument();
@@ -1185,7 +1193,7 @@ describe('settings', () => {
       },
     });
     const panel = tasksPanel();
-    expect(panel.queryByRole('button', { name: 'Sync now' })).not.toBeInTheDocument();
+    expect(panel.queryByRole('button', { name: 'Sync Google Tasks now' })).not.toBeInTheDocument();
     fireEvent.click(await panel.findByRole('button', { name: 'Load Tasks lists' }));
     const picker = await panel.findByRole('combobox', { name: 'Google Tasks grocery list' });
     expect(panel.getByRole('button', { name: 'Save grocery list' })).toBeDisabled();
@@ -1198,17 +1206,20 @@ describe('settings', () => {
     expect(await panel.findByText('Google Tasks grocery list saved.')).toBeInTheDocument();
     expect(api.request('/sync/tasks/config', 'PUT')?.body).toEqual({ tasklist_id: 'weekend', tasklist_title: tasksList.title });
     expect(panel.getByText('Grocery list: Household groceries')).toBeInTheDocument();
-    expect(panel.getByRole('button', { name: 'Sync now' })).toBeEnabled();
-    fireEvent.click(row('Google Tasks').getByRole('button', { name: 'Sync now' }));
+    expect(screen.getByRole('button', { name: 'Sync Google Tasks now' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Sync Google Keep now' })).toBeInTheDocument();
+    const checklistSync = screen.getByRole('button', { name: 'Sync Google Tasks now (Setup Checklist)' });
+    expect(row('Google Tasks').getByRole('button', { name: 'Sync Google Tasks now (Setup Checklist)' })).toBe(checklistSync);
+    fireEvent.click(checklistSync);
     expect(await panel.findByText(message)).toBeInTheDocument();
     expect(api.request('/sync/tasks/run', 'POST')).toBeDefined();
     expect(await panel.findByText(/^Last synced:/)).toBeInTheDocument();
     const disconnect = panel.getByRole('button', { name: 'Disconnect' });
-    await waitFor(() => expect(disconnect).toBeEnabled());
+    await waitFor(() => expect(disconnect).toHaveAttribute('aria-disabled', 'false'));
     fireEvent.click(disconnect);
     expect(await panel.findByText('Google Tasks disconnected.')).toBeInTheDocument();
     expect(api.request('/sync/tasks/connection', 'DELETE')).toBeDefined();
-    await waitFor(() => expect(panel.getByRole('button', { name: 'Connect Google Tasks' })).toBeEnabled());
+    await waitFor(() => expect(panel.getByRole('button', { name: 'Connect Google Tasks' })).toHaveAttribute('aria-disabled', 'false'));
     expect(panel.queryByRole('combobox')).not.toBeInTheDocument();
     expect(panel.queryByText(/^Last synced:/)).not.toBeInTheDocument();
     expect(getSetup).toHaveBeenCalledTimes(2);
@@ -1243,6 +1254,102 @@ describe('settings', () => {
     expect(await panel.findByText(/No lists found in Google Tasks/)).toBeInTheDocument();
     expect(panel.queryByRole('combobox')).not.toBeInTheDocument();
     expect(panel.getByRole('button', { name: 'Refresh Tasks lists' })).toBeEnabled();
+  });
+
+  it('keeps the focused Tasks action reachable while busy and moves focus when Disconnect is removed', async () => {
+    const load = deferredReply();
+    const save = deferredReply();
+    const sync = deferredReply();
+    const disconnect = deferredReply();
+    const selected = { ...connectedTasks, tasklist_id: tasksList.id, tasklist_title: tasksList.title };
+    const getConfig = vi.fn<Handler>()
+      .mockImplementationOnce(success(connectedTasks))
+      .mockImplementationOnce(success(selected))
+      .mockImplementationOnce(success({ ...tasksConfig, configured: true }));
+    await openChecklist({
+      'GET /sync/tasks/config': getConfig,
+      'GET /sync/tasks/lists': load.handler,
+      'PUT /sync/tasks/config': save.handler,
+      'POST /sync/tasks/run': sync.handler,
+      'DELETE /sync/tasks/connection': disconnect.handler,
+    });
+    const panel = tasksPanel();
+    function startAction(button: HTMLElement, handler: ReturnType<typeof deferredReply>['handler']) {
+      button.focus();
+      fireEvent.click(button);
+      expect(button).toHaveAttribute('aria-disabled', 'true');
+      expect(button).toHaveFocus();
+      fireEvent.click(button);
+      expect(handler).toHaveBeenCalledTimes(1);
+    }
+    const loadButton = await panel.findByRole('button', { name: 'Load Tasks lists' });
+    startAction(loadButton, load.handler);
+    load.respond([200, { lists: [tasksList] }]);
+    await panel.findByRole('button', { name: 'Refresh Tasks lists' });
+    expect(loadButton).toHaveFocus();
+
+    field('Google Tasks grocery list', tasksList.id, panel);
+    const saveButton = panel.getByRole('button', { name: 'Save grocery list' });
+    startAction(saveButton, save.handler);
+    save.respond([200, selected]);
+    const syncButton = await panel.findByRole('button', { name: 'Sync Google Tasks now' });
+    expect(saveButton).toHaveFocus();
+
+    startAction(syncButton, sync.handler);
+    sync.respond([200, { status: 'synced', last_synced_at: null, message: 'Google Tasks sync completed.' }]);
+    await waitFor(() => expect(syncButton).toHaveAttribute('aria-disabled', 'false'));
+    expect(syncButton).toHaveFocus();
+
+    const disconnectButton = panel.getByRole('button', { name: 'Disconnect' });
+    startAction(disconnectButton, disconnect.handler);
+    disconnect.respond([204]);
+    await panel.findByRole('button', { name: 'Connect Google Tasks' });
+    expect(disconnectButton).not.toBeInTheDocument();
+    expect(panel.getByRole('heading', { name: 'Google Tasks' })).toHaveFocus();
+  });
+
+  it('keeps retry focused until Tasks settings load, then focuses the heading', async () => {
+    const pending = deferredReply();
+    const getConfig = vi.fn<Handler>().mockImplementationOnce(unavailable).mockImplementation(pending.handler);
+    await openChecklist({ 'GET /sync/tasks/config': getConfig });
+    const panel = tasksPanel();
+    const retry = await panel.findByRole('button', { name: 'Retry Google Tasks settings' });
+    retry.focus();
+    fireEvent.click(retry);
+    expect(retry).toHaveAttribute('aria-disabled', 'true');
+    expect(retry).toHaveFocus();
+    fireEvent.click(retry);
+    expect(pending.handler).toHaveBeenCalledTimes(1);
+    pending.respond([200, tasksConfig]);
+    await panel.findByRole('button', { name: 'Connect Google Tasks' });
+    expect(panel.getByRole('heading', { name: 'Google Tasks' })).toHaveFocus();
+  });
+
+  it.each([
+    '#untrusted-redirect',
+    'http://accounts.google.com/o/oauth2/v2/auth',
+    'https://accounts.google.com.example.com/o/oauth2/v2/auth',
+    'https://accounts.google.com@example.com/o/oauth2/v2/auth',
+  ])('rejects an invalid Google OAuth destination: %s', async (auth_url) => {
+    const oauth = deferredReply();
+    await openChecklist({
+      'GET /sync/tasks/config': success({ ...tasksConfig, configured: true }),
+      'GET /sync/tasks/oauth/start': oauth.handler,
+    });
+    const panel = tasksPanel();
+    const button = await panel.findByRole('button', { name: 'Connect Google Tasks' });
+    const initialLocation = window.location.href;
+    button.focus();
+    fireEvent.click(button);
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toHaveFocus();
+    fireEvent.click(button);
+    expect(oauth.handler).toHaveBeenCalledTimes(1);
+    oauth.respond([200, { auth_url, redirect_uri: tasksConfig.redirect_uri }]);
+    expect(await panel.findByRole('alert')).toHaveTextContent('Could not open Google authorization.');
+    expect(window.location.href).toBe(initialLocation);
+    expect(button).toHaveFocus();
+    expect(button).toHaveAttribute('aria-disabled', 'false');
   });
 
   it.each([
@@ -1282,7 +1389,7 @@ describe('settings', () => {
     fireEvent.click(panel.getByRole('button', { name: 'Save grocery list' }));
     expect(await panel.findByRole('alert')).toHaveTextContent('tasklist_id: Invalid list ID.');
     expect(list).toHaveValue(tasksList.id);
-    fireEvent.click(panel.getByRole('button', { name: 'Sync now' }));
+    fireEvent.click(panel.getByRole('button', { name: 'Sync Google Tasks now' }));
     expect(await panel.findByRole('alert')).toHaveTextContent('Local lists changed during Google Tasks sync. Try syncing again.');
     expect(panel.getByText('Grocery list: Saved list')).toBeInTheDocument();
   });
@@ -1297,7 +1404,7 @@ describe('settings', () => {
       }),
     });
     const panel = tasksPanel();
-    fireEvent.click(await panel.findByRole('button', { name: 'Sync now' }));
+    fireEvent.click(await panel.findByRole('button', { name: 'Sync Google Tasks now' }));
     expect(await panel.findByRole('alert')).toHaveTextContent('Google Tasks is not connected for this account.');
     expect(await panel.findByRole('button', { name: 'Connect Google Tasks' })).toBeDisabled();
   });
@@ -1562,7 +1669,7 @@ describe('settings', () => {
     await openChecklist({ 'GET /setup/credentials': success(credentialStatus), 'PUT /setup/credentials': update, 'GET /sync/keep/config': keep });
     const entry = within(await screen.findByRole('article', { name: 'Google Keep' }));
     expect(await entry.findByText('••••.com')).toBeInTheDocument();
-    expect(entry.getByRole('button', { name: 'Sync now' })).toBeDisabled();
+    expect(entry.getByRole('button', { name: 'Sync Google Keep now' })).toBeDisabled();
     field('Keep master token', 'example-master-token-1234', entry);
     fireEvent.click(entry.getByRole('button', { name: 'Save credentials' }));
     expect(await entry.findByRole('alert')).toHaveTextContent('The server rejected these credential values.');
@@ -1572,7 +1679,7 @@ describe('settings', () => {
     expect(await entry.findByText('••••1234')).toBeInTheDocument();
     expect(update).toHaveBeenNthCalledWith(2, { keep_master_token: 'example-master-token-1234' });
     expect(entry.getByLabelText('Keep master token')).toHaveValue('');
-    expect(entry.getByRole('button', { name: 'Sync now' })).toBeEnabled();
+    expect(entry.getByRole('button', { name: 'Sync Google Keep now' })).toBeEnabled();
     expect(keep).toHaveBeenCalledTimes(2);
   });
 
@@ -1608,7 +1715,7 @@ describe('settings', () => {
       expect(within(details!).getByRole('list', { hidden: true })).toHaveTextContent(setting);
       if (provider === 'Google Keep') {
         expect(details).toHaveTextContent(/verify Keep authentication only.*matching the configured Keep email to use Sync now/);
-        expect(entry.getByRole('button', { name: 'Sync now' })).toBeDisabled();
+        expect(entry.getByRole('button', { name: 'Sync Google Keep now' })).toBeDisabled();
       }
       fireEvent.click(summary);
       expect(details).not.toHaveAttribute('open');
@@ -1703,7 +1810,7 @@ describe('settings', () => {
     const keep = within(await screen.findByRole('article', { name: 'Google Keep' }));
     expect(await keep.findByText('Keep sync is not enabled on the server for this account.')).toBeInTheDocument();
     expect(keep.getByText('Configured')).toBeInTheDocument();
-    const sync = keep.getByRole('button', { name: 'Sync now' });
+    const sync = keep.getByRole('button', { name: 'Sync Google Keep now' });
     expect(sync).toBeDisabled();
     fireEvent.click(sync);
     expect(api.request('/sync/keep/run', 'POST')).toBeUndefined();
@@ -1728,7 +1835,7 @@ describe('settings', () => {
   ];
   describe.each([
     { action: 'Test connection', path: '/setup/test/keep' },
-    { action: 'Sync now', path: '/sync/keep/run' },
+    { action: 'Sync Google Keep now', path: '/sync/keep/run' },
   ])('Google Keep $action', ({ action, path }) => {
     it.each(keepFailures)('handles $failure without telling the user to reconnect Keep', async ({ handler, message }) => {
       const { api, checklist } = await openChecklist({
@@ -1759,11 +1866,11 @@ describe('settings', () => {
     });
     await screen.findByLabelText('Pantry list title');
     const keep = row('Google Keep');
-    fireEvent.click(keep.getByRole('button', { name: 'Sync now' }));
+    fireEvent.click(keep.getByRole('button', { name: 'Sync Google Keep now' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(detail);
     expect(api.request('/sync/keep/run', 'POST')).toBeDefined();
     expect(checklist.queryByRole('alert')).not.toBeInTheDocument();
-    expect(keep.getByRole('button', { name: 'Sync now' })).toBeEnabled();
+    expect(keep.getByRole('button', { name: 'Sync Google Keep now' })).toBeEnabled();
   });
 
   it('shows Reconnect when the backend returns a Keep connection error', async () => {
@@ -1787,10 +1894,10 @@ describe('settings', () => {
       },
     });
     const keep = within(await screen.findByRole('article', { name: 'Google Keep' }));
-    fireEvent.click(keep.getByRole('button', { name: 'Sync now' }));
+    fireEvent.click(keep.getByRole('button', { name: 'Sync Google Keep now' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Google Keep sync failed. Try again or check the adapter configuration.');
     expect(checklist.queryByRole('alert')).not.toBeInTheDocument();
-    fireEvent.click(keep.getByRole('button', { name: 'Sync now' }));
+    fireEvent.click(keep.getByRole('button', { name: 'Sync Google Keep now' }));
     expect(await screen.findByText('Google Keep sync completed.')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(await screen.findByText(/Last synced:/)).toBeInTheDocument();

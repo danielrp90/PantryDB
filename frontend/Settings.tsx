@@ -204,6 +204,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
   const [keepNeedsReconnect, setKeepNeedsReconnect] = useState(false);
   const keepConfigVersion = useRef(0);
   const tasksConfigVersion = useRef(0);
+  const tasksHeading = useRef<HTMLHeadingElement>(null);
   const canLoadTasks = !tasksConfigError && tasks?.configured && tasks.connected;
   const canSyncTasks = canLoadTasks && Boolean(tasks.tasklist_id);
   const selectedTasksList = tasksLists?.find((list) => list.id === tasksSelection);
@@ -356,11 +357,13 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
     }
   }
 
-  async function loadTasksConfig() {
+  async function loadTasksConfig(onLoaded?: () => void) {
     tasksConfigVersion.current += 1;
-    setTasksConfigError('');
     try {
-      setTasks(await api<GoogleTasksConfig>('/sync/tasks/config'));
+      const config = await api<GoogleTasksConfig>('/sync/tasks/config');
+      onLoaded?.();
+      setTasks(config);
+      setTasksConfigError('');
     } catch (failure) {
       setTasksConfigError(tasksRequestFailure(failure));
     }
@@ -384,13 +387,29 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
   function connectTasks() {
     runTasks('connect', async () => {
       const { auth_url } = await api<GoogleTasksOAuthStart>('/sync/tasks/oauth/start');
-      window.location.assign(auth_url);
+      let destination: URL | undefined;
+      try { destination = new URL(auth_url); }
+      catch { destination = undefined; }
+      if (destination?.protocol !== 'https:' || destination.origin !== 'https://accounts.google.com') {
+        setTasksFeedback({ message: 'Could not open Google authorization. Retry Connect Google Tasks.', error: true });
+        return;
+      }
+      window.location.assign(destination.href);
     });
   }
 
-  function disconnectTasks() {
+  function focusTasksHeadingIfActive(button: HTMLButtonElement) {
+    if (document.activeElement === button) tasksHeading.current?.focus();
+  }
+
+  function retryTasksConfig(button: HTMLButtonElement) {
+    runTasks('retry', () => loadTasksConfig(() => focusTasksHeadingIfActive(button)));
+  }
+
+  function disconnectTasks(button: HTMLButtonElement) {
     runTasks('disconnect', async () => {
       await api('/sync/tasks/connection', 'DELETE');
+      focusTasksHeadingIfActive(button);
       setTasks((current) => current && { ...current, connected: false, tasklist_id: null, tasklist_title: null, last_synced_at: null });
       setTasksLists(undefined);
       setTasksSelection('');
@@ -490,15 +509,15 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
     {error && <p className="notice error" role="alert">{error}</p>}
     {notice && <p className="notice" role="status">{notice}</p>}
     <section className="panel stack" aria-labelledby="tasks-list-settings">
-      <div className="setup-row-heading"><h2 id="tasks-list-settings">Google Tasks</h2>
+      <div className="setup-row-heading"><h2 id="tasks-list-settings" ref={tasksHeading} tabIndex={-1}>Google Tasks</h2>
         <SetupBadge status="ok">Recommended</SetupBadge></div>
       <p className="muted">Connect with one tap on your phone after setup, then sync a Google Tasks list with your PantryDB grocery list.</p>
       {tasksFeedback && <p className={tasksFeedback.error ? 'notice error' : 'notice'}
         role={tasksFeedback.error ? 'alert' : 'status'}>{tasksFeedback.message}</p>}
       {tasksConfigError && <>
         <p className="notice error" role="alert">Could not load Google Tasks settings. {tasksConfigError}</p>
-        <div className="actions"><button className="secondary" disabled={busy}
-          onClick={() => runTasks('retry', loadTasksConfig)}>Retry Google Tasks settings</button></div>
+        <div className="actions"><button className="secondary" aria-disabled={busy}
+          onClick={(event) => retryTasksConfig(event.currentTarget)}>Retry Google Tasks settings</button></div>
       </>}
       {!tasks && !tasksConfigError && <p role="status">Loading Google Tasks settings…</p>}
       {tasks && !tasksConfigError && <>
@@ -508,11 +527,11 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
           {tasks.tasklist_id && <p>Grocery list: {tasks.tasklist_title || 'Untitled list'}</p>}
           {tasks.last_synced_at && <p>Last synced: {new Date(tasks.last_synced_at).toLocaleString()}</p>}
           <div className="actions">
-            {canLoadTasks && <button className="secondary" disabled={busy} onClick={loadTasksLists}>
+            {canLoadTasks && <button className="secondary" aria-disabled={busy} onClick={loadTasksLists}>
               {tasksAction === 'load' ? 'Loading Tasks lists…' : tasksLists ? 'Refresh Tasks lists' : 'Load Tasks lists'}
             </button>}
-            {canLoadTasks && <button className="secondary" disabled={busy} onClick={connectTasks}>Reconnect Google Tasks</button>}
-            <button className="secondary danger" disabled={busy} onClick={disconnectTasks}>Disconnect</button>
+            {canLoadTasks && <button className="secondary" aria-disabled={busy} onClick={connectTasks}>Reconnect Google Tasks</button>}
+            <button className="secondary danger" aria-disabled={busy} onClick={(event) => disconnectTasks(event.currentTarget)}>Disconnect</button>
           </div>
           {canLoadTasks && tasksLists?.length === 0 && <p className="muted" role="status">
             No lists found in Google Tasks. Create a list there, then refresh.
@@ -524,12 +543,12 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
                 {tasksListOptions(tasksLists).map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
               </select>
             </label>
-            <div className="actions"><button disabled={busy || !selectedTasksList}>Save grocery list</button></div>
+            <div className="actions"><button disabled={!selectedTasksList} aria-disabled={busy}>Save grocery list</button></div>
           </form>}
-          {canSyncTasks && <div className="actions"><button disabled={busy} onClick={syncTasks}>
+          {canSyncTasks && <div className="actions"><button aria-label="Sync Google Tasks now" aria-disabled={busy} onClick={syncTasks}>
             {tasksAction === 'sync' ? 'Syncing…' : 'Sync now'}
           </button></div>}
-        </> : <div className="actions"><button disabled={busy || !tasks.configured} onClick={connectTasks}>Connect Google Tasks</button></div>}
+        </> : <div className="actions"><button disabled={!tasks.configured} aria-disabled={busy} onClick={connectTasks}>Connect Google Tasks</button></div>}
       </>}
     </section>
     <section className="panel stack" aria-labelledby="setup-heading">
@@ -590,8 +609,9 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
             </div>
             <div className="actions">
               <button className="secondary" disabled={busy} onClick={() => testProvider(name)}>Test connection</button>
-              {name === 'google_tasks' && canSyncTasks && <button disabled={busy} onClick={syncTasks}>Sync now</button>}
-              {name === 'keep' && <button disabled={busy || !keep?.configured} onClick={syncKeep}>Sync now</button>}
+              {name === 'google_tasks' && canSyncTasks && <button aria-label="Sync Google Tasks now (Setup Checklist)"
+                aria-disabled={busy} onClick={syncTasks}>Sync now</button>}
+              {name === 'keep' && <button aria-label="Sync Google Keep now" disabled={busy || !keep?.configured} onClick={syncKeep}>Sync now</button>}
             </div>
           </article>;
         })}

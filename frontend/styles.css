@@ -36,8 +36,8 @@ button {
   cursor: pointer; padding: .62rem .92rem; border: 1px solid var(--green); border-radius: .5rem;
   color: white; background: var(--green); font-weight: 650; line-height: 1.25; overflow-wrap: anywhere;
 }
-button:hover:not(:disabled) { filter: brightness(.9); }
-button:disabled { cursor: default; opacity: .55; }
+button:hover:not(:disabled):not([aria-disabled="true"]) { filter: brightness(.9); }
+button:disabled, button[aria-disabled="true"] { cursor: default; opacity: .55; }
 button.secondary { background: var(--soft); color: var(--ink); border-color: #c8d6bc; }
 button.quiet { background: none; border-color: transparent; color: var(--green); }
 button.danger { color: var(--brick); }
@@ -133,6 +133,7 @@ button.keep-list-load[aria-disabled="true"] { cursor: default; filter: none; opa
 .setup-steps { margin: 0; padding-inline: 1.5rem .4rem; line-height: 1.5; }
 .setup-guide .setup-steps { margin: .25rem .8rem 0; }
 .setup-steps li + li { margin-top: .65rem; }
+.setup-steps code { overflow-wrap: anywhere; }
 .setup-steps a { display: inline-flex; align-items: center; max-width: 100%; min-width: 44px; min-height: 44px; }
 .setup-origin, .setup-command {
   display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .6rem; margin-top: .4rem;

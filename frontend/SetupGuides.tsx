@@ -44,7 +44,7 @@ export function GoogleSetupSteps({ liveSetup }: { liveSetup?: ReactNode }) {
       a project. In Google Auth Platform, configure the OAuth consent screen with an <strong>External</strong> audience,
       leave publishing status in <strong>Testing</strong> mode, and add your Gmail address under <strong>Test users</strong>.</li>
     <li>Create an <strong>OAuth client ID</strong> of type <strong>Web application</strong>. Add this site’s origin under <strong>Authorized JavaScript origins</strong>.
-      You do not need a redirect URI or client secret for PantryDB.
+      Google Sign-In alone does not need a redirect URI or client secret. Set them up only if you also enable Google Tasks sync.
       <CopySnippet value={window.location.origin} label="origin" />
     </li>
     {liveSetup ? <li>{liveSetup}</li> : <>
@@ -129,14 +129,18 @@ export function SetupGuide({ provider, redirectUri }: { provider: SetupProvider 
     {provider === 'google' ? <GoogleSetupSteps /> : <ol className="setup-steps">
       {provider === 'google_tasks' ? <>
         <li>In Google Cloud, enable the free <a href="https://console.cloud.google.com/apis/library/tasks.googleapis.com"
-          target="_blank" rel="noreferrer">Google Tasks API</a>.</li>
+          target="_blank" rel="noreferrer">Google Tasks API</a>. In <strong>Google Auth Platform → Data Access</strong>, add the
+          {' '}<code>https://www.googleapis.com/auth/tasks</code> scope.</li>
         <li>In <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noreferrer">Google Cloud Credentials</a>,
           open your existing OAuth 2.0 Web client. Add the following under <strong>Authorized redirect URIs</strong>:
           {redirectUri ? <CopySnippet value={redirectUri} label="redirect URI" />
             : <p className="muted">Load Google Tasks settings to see the exact redirect URI.</p>}</li>
-        <li>Paste that Web client’s <strong>Client secret</strong> into <strong>Google client secret</strong> below and save credentials.
+        <li>Use that Web client’s <strong>Client secret</strong>. If you don’t have a copy, create a new secret and copy it before leaving Google Cloud;
+          Google only shows the full value when it’s created. Paste it into <strong>Google client secret</strong> below and save credentials.
           Turn on <strong>Google Tasks</strong>, then tap <strong>Connect Google Tasks</strong>.</li>
       </> : providerSteps[provider]}
     </ol>}
+    {provider === 'google_tasks' && <p className="setup-guide-intro">For External apps in Testing mode, Google Tasks refresh tokens expire after 7 days.
+      Tap <strong>Reconnect Google Tasks</strong> to authorize again without losing your sync history.</p>}
   </details>;
 }
