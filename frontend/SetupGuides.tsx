@@ -1,19 +1,18 @@
 import { useState, type ReactNode } from 'react';
 import type { SetupProvider } from './api';
 
-function OriginCopy() {
-  const origin = window.location.origin;
+function CopySnippet({ value, label }: { value: string; label: 'origin' | 'command' }) {
   const [feedback, setFeedback] = useState('');
 
   async function copy() {
     setFeedback('');
     try {
       if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(origin);
+        await navigator.clipboard.writeText(value);
       } else {
         const field = document.createElement('textarea');
         const focused = document.activeElement;
-        field.value = origin;
+        field.value = value;
         field.readOnly = true;
         field.className = 'visually-hidden';
         document.body.append(field);
@@ -25,15 +24,15 @@ function OriginCopy() {
           if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
         }
       }
-      setFeedback('Origin copied.');
+      setFeedback(label === 'origin' ? 'Origin copied.' : 'Command copied.');
     } catch {
-      setFeedback('Could not copy automatically. Select and copy the origin above.');
+      setFeedback(`Could not copy automatically. Select and copy the ${label} above.`);
     }
   }
 
   return <>
-    <div className="setup-origin"><code>{origin}</code>
-      <button className="secondary" type="button" onClick={() => void copy()}>Copy origin</button>
+    <div className={'setup-' + label}><code>{value}</code>
+      <button className="secondary" type="button" onClick={() => void copy()}>Copy {label}</button>
     </div>
     <p className="setup-copy-status muted" role="status">{feedback}</p>
   </>;
@@ -46,7 +45,7 @@ export function GoogleSetupSteps({ liveSetup }: { liveSetup?: ReactNode }) {
       leave publishing status in <strong>Testing</strong> mode, and add your Gmail address under <strong>Test users</strong>.</li>
     <li>Create an <strong>OAuth client ID</strong> of type <strong>Web application</strong>. Add this site’s origin under <strong>Authorized JavaScript origins</strong>.
       You do not need a redirect URI or client secret for PantryDB.
-      <OriginCopy />
+      <CopySnippet value={window.location.origin} label="origin" />
     </li>
     {liveSetup ? <li>{liveSetup}</li> : <>
     <li>On the PantryDB host, run <code>./setup.sh</code> from the PantryDB directory. Paste the client ID at the
@@ -67,12 +66,22 @@ export function GoogleSetupSteps({ liveSetup }: { liveSetup?: ReactNode }) {
 
 const providerSteps: Record<SetupProvider, ReactNode> = {
   keep: <>
-    <li>Run <code>./setup.sh</code> on the PantryDB host and answer Yes to <strong>Configure Google Keep?</strong>
-      {' '}Google Sign-In does not authorize Keep.</li>
-    <li>Accept the Google Keep token helper prompt and follow its instructions, or enter an existing Keep email and master token.
-      The wizard saves <code>KEEP_EMAIL</code> and <code>KEEP_MASTER_TOKEN</code> in <code>.env</code>.</li>
-    <li><ApplyProviderSettings /> Use <strong>Test connection</strong> to verify Keep authentication only; it does not sync lists.
+    <li>Open a terminal in the PantryDB repository. Install <code>gpsoauth</code>, then run the token helper:
+      <CopySnippet value="python -m pip install gpsoauth" label="command" />
+      <CopySnippet value="python scripts/keep_token_helper.py" label="command" />
+    </li>
+    <li>Follow <a href="https://github.com/simon-weber/gpsoauth#alternative-flow" target="_blank" rel="noopener noreferrer">gpsoauth’s Alternative Flow</a>
+      {' '}as far as obtaining the short-lived <code>oauth_token</code> cookie starting with <code>oauth2_4/</code>.
+      Enter your email at <strong>Google Keep email:</strong> and paste the cookie value at <strong>Google OAuth token:</strong>, not your Gmail password.
+      The helper exchanges it and prints JSON containing <code>email</code> and <code>master_token</code>. Keep the master token private.</li>
+    <li>Paste the <code>email</code> and <code>master_token</code> values into <strong>Keep email</strong> and <strong>Keep master token</strong> below.
+      Choose <strong>Save credentials</strong>, then switch <strong>Google Keep</strong> on.
+      If the fields are unavailable, run <code>./setup.sh</code> on the PantryDB host, answer Yes to <strong>Configure Google Keep?</strong>,
+      and enter the values manually. The wizard saves <code>KEEP_EMAIL</code> and <code>KEEP_MASTER_TOKEN</code> in <code>.env</code>. <ApplyProviderSettings /></li>
+    <li>Use <strong>Test connection</strong> to verify Keep authentication only; it does not sync lists.
       {' '}Sign in with the Google account matching the configured Keep email to use <strong>Sync now</strong>.</li>
+    <li>In the Google Keep panel below, choose <strong>Load Keep lists</strong>. Pick the checklist for your grocery list, pantry,
+      and MealPlannerMains, or enter custom titles. Then choose <strong>Save list titles</strong>.</li>
   </>,
   azure_standard: <>
     <li>Run <code>./setup.sh</code> and enable Azure Standard, or set <code>AZURE_STANDARD_ENABLED=true</code> in <code>.env</code>.
@@ -115,6 +124,8 @@ function ApplyProviderSettings() {
 export function SetupGuide({ provider }: { provider: SetupProvider | 'google' }) {
   return <details className="setup-guide">
     <summary>Setup guide</summary>
+    {provider === 'keep' && <p className="setup-guide-intro">Google Keep has no official personal API, so PantryDB uses a Google Keep master token
+      via <code>gkeepapi</code>. Your Gmail password is never stored in PantryDB. Google Sign-In does not authorize Keep.</p>}
     {provider === 'google' ? <GoogleSetupSteps /> : <ol className="setup-steps">{providerSteps[provider]}</ol>}
   </details>;
 }

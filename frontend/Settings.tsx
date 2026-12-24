@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
-  api, ApiError, storeNames, type KeepConfig, type KeepLists, type Provider,
+  api, ApiError, storeNames, type KeepConfig, type KeepLists, type KeepRemoteList, type KeepRemoteListsResponse, type Provider,
   type ProviderCheck, type SecretFieldState, type SetupCredentials, type SetupCredentialsUpdate, type SetupProvider, type SetupStatus,
 } from './api';
 import { SetupGuide } from './SetupGuides';
@@ -28,6 +28,13 @@ type CredentialSave = (changes: SetupCredentialsUpdate, onSaved?: () => void) =>
 type CheckStatus = Pick<ProviderCheck, 'status' | 'latency_ms'>;
 const setupUnavailable = 'Could not load setup status. Check that the PantryDB server is running and try again.';
 const keepSyncUnavailable = 'Keep sync is not enabled on the server for this account.';
+const keepListLabels: Record<keyof KeepLists, string> = {
+  pantry: 'Pantry list title', grocery: 'Grocery list title', mains: 'Meal mains list title',
+};
+type KeepListDiscovery =
+  | { status: 'loading'; lists: KeepRemoteList[] }
+  | { status: 'loaded'; lists: KeepRemoteList[] }
+  | { status: 'error'; message: string };
 
 function requestFailure(failure: unknown) {
   return failure instanceof ApiError && failure.status === 401
@@ -112,9 +119,36 @@ function GoogleSetup({ auth, busy, test, children }: { auth: SetupStatus['auth']
   </article>;
 }
 
+function KeepListField({ name, title, lists }: { name: keyof KeepLists; title: string; lists: KeepRemoteList[] }) {
+  const [value, setValue] = useState(title);
+  const [custom, setCustom] = useState(false);
+  const label = keepListLabels[name];
+  const selection = !custom && lists.some((list) => list.title === value) ? value : '';
+
+  return <div className="stack">
+    {lists.length > 0 && <label>{label}
+      <select name={selection ? name : undefined} value={selection} onChange={(event) => {
+        const next = event.currentTarget.value;
+        setCustom(!next);
+        if (next) setValue(next);
+      }}>
+        <option value="">Custom list name…</option>
+        {lists.map((list) => <option key={list.id} value={list.title}>{list.title}</option>)}
+      </select>
+    </label>}
+    {!selection && <label>{lists.length ? 'Custom ' + label.toLowerCase() : label}
+      <input name={name} value={value} onChange={(event) => {
+        if (lists.length) setCustom(true);
+        setValue(event.currentTarget.value);
+      }} required maxLength={200} />
+    </label>}
+  </div>;
+}
+
 export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }) {
   const [provider, setProvider] = useState<Provider>();
   const [keep, setKeep] = useState<KeepConfig>();
+  const [keepListDiscovery, setKeepListDiscovery] = useState<KeepListDiscovery>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -199,6 +233,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
       }
       if (scope === 'keep') {
         keepConfigVersion.current += 1;
+        setKeepListDiscovery(undefined);
         if (!saved.toggles.keep || !saved.keep_email.configured || !saved.keep_master_token.configured) {
           setKeepNeedsReconnect(false);
           setKeep((current) => current && { ...current, configured: false });
@@ -265,12 +300,27 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
         setNotice('Google Keep sync completed.');
       } else {
         setKeep((current) => current && { ...current, configured: false });
+        setKeepListDiscovery(undefined);
         setNotice('No lists were synced. ' + keepSyncUnavailable);
       }
       await Promise.all([
         synced && refreshLists(),
         loadKeepConfig(synced),
       ]);
+    });
+  }
+
+  function loadKeepLists() {
+    setKeepListDiscovery({ status: 'loading', lists: keepListDiscovery?.status === 'loaded' ? keepListDiscovery.lists : [] });
+    void run(async () => {
+      try {
+        const { lists } = await api<KeepRemoteListsResponse>('/sync/keep/lists');
+        setKeepListDiscovery({ status: 'loaded', lists });
+      } catch (failure) {
+        const message = failure instanceof ApiError && failure.status === 502
+          ? failure.message : requestFailure(failure);
+        setKeepListDiscovery({ status: 'error', message });
+      }
     });
   }
 
@@ -369,16 +419,29 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
         <div className="actions"><button disabled={busy}>Save store</button></div>
       </form>}
     </section>
-    <section className="panel stack"><h2>Google Keep</h2>
+    <section className="panel stack" aria-labelledby="keep-list-settings"><h2 id="keep-list-settings">Google Keep</h2>
       {keepError && <p className="notice error" role="alert">{keepError}</p>}
       {!keep && !keepError && <p role="status">Loading sync settings…</p>}
       {keep && <>
         <p className="muted">{keep.configured ? 'Keep sync is configured.' : 'Keep sync is not configured on the server. Google sign-in does not authorize Keep.'}</p>
         {keep.last_synced_at && <p>Last synced: {new Date(keep.last_synced_at).toLocaleString()}</p>}
-        <form className="form-grid" onSubmit={saveTitles}>
-          <label>Pantry list title<input name="pantry" defaultValue={keep.lists.pantry} required maxLength={200} /></label>
-          <label>Grocery list title<input name="grocery" defaultValue={keep.lists.grocery} required maxLength={200} /></label>
-          <label>Meal mains list title<input name="mains" defaultValue={keep.lists.mains} required maxLength={200} /></label>
+        <div className="actions"><button className="secondary" type="button" onClick={loadKeepLists} disabled={busy}>
+          {keepListDiscovery?.status === 'loading' ? 'Loading Keep lists…'
+            : keepListDiscovery?.status === 'loaded' ? 'Refresh Keep lists' : 'Load Keep lists'}
+        </button></div>
+        {keepListDiscovery?.status === 'loading' && <p className="muted" role="status">Loading checklist titles from Google Keep…</p>}
+        {keepListDiscovery?.status === 'loaded' && <p className="muted" role="status">
+          {keepListDiscovery.lists.length ? 'Choose a Google Keep list or enter a custom title.'
+            : 'No checklists found in Google Keep. You can still type list titles below.'}
+        </p>}
+        {keepListDiscovery?.status === 'error' && <p className="notice error" role="alert">
+          {keepListDiscovery.message} You can still type list titles below.
+        </p>}
+        <form className="form-grid keep-list-form" onSubmit={saveTitles}>
+          {(Object.keys(keepListLabels) as (keyof KeepLists)[]).map((name) =>
+            <KeepListField key={name + ':' + keep.lists[name]} name={name} title={keep.lists[name]}
+              lists={keepListDiscovery && keepListDiscovery.status !== 'error' ? keepListDiscovery.lists : []} />
+          )}
           <div className="actions"><button disabled={busy}>Save list titles</button></div>
         </form>
         <form className="stack" onSubmit={(event) => {

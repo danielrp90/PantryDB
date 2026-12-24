@@ -1076,6 +1076,123 @@ describe('settings', () => {
     return { api, checklist: within(screen.getByRole('region', { name: 'Setup Checklist' })) };
   }
 
+  it('loads and refreshes Keep titles, selects all three mappings, and saves their titles rather than IDs', async () => {
+    const configured = { ...keepConfig, configured: true };
+    const firstLoad = deferredReply();
+    const lists = [
+      { id: 'note-1', title: 'Grocery List' }, { id: 'note-2', title: 'Household groceries' },
+      { id: 'note-3', title: 'Kitchen pantry' }, { id: 'note-4', title: 'Weeknight mains' },
+    ];
+    const load = vi.fn<Handler>()
+      .mockImplementationOnce(firstLoad.handler)
+      .mockReturnValue([200, { lists: [...lists, { id: 'note-5', title: 'Weekend shop' }] }]);
+    const { api } = await openChecklist({
+      'GET /sync/keep/config': success(configured),
+      'GET /sync/keep/lists': load,
+      'PUT /sync/keep/config': (saved) => [200, { ...configured, lists: saved }],
+    });
+    const keep = within(screen.getByRole('region', { name: 'Google Keep' }));
+    expect(await keep.findByRole('textbox', { name: 'Grocery list title' })).toHaveValue('Grocery List');
+    expect(load).not.toHaveBeenCalled();
+    click('Load Keep lists');
+    expect(keep.getByRole('button', { name: 'Loading Keep lists…' })).toBeDisabled();
+    expect(keep.getByRole('status')).toHaveTextContent('Loading checklist titles from Google Keep');
+    firstLoad.respond([200, { lists }]);
+
+    expect(await keep.findByRole('combobox', { name: 'Grocery list title' })).toHaveValue('Grocery List');
+    expect(keep.getByRole('combobox', { name: 'Pantry list title' })).toHaveDisplayValue('Custom list name…');
+    expect(keep.getByRole('textbox', { name: 'Custom pantry list title' })).toHaveValue('Pantry List');
+    field('Grocery list title', 'Household groceries', keep);
+    field('Pantry list title', 'Kitchen pantry', keep);
+    field('Meal mains list title', 'Weeknight mains', keep);
+    click('Save list titles');
+    expect(await screen.findByText('Google Keep list titles saved.')).toBeInTheDocument();
+    expect(api.request('/sync/keep/config', 'PUT')?.body).toEqual({
+      grocery: 'Household groceries', pantry: 'Kitchen pantry', mains: 'Weeknight mains',
+    });
+
+    click('Refresh Keep lists');
+    const grocery = within(keep.getByRole('combobox', { name: 'Grocery list title' }));
+    expect(await grocery.findByRole('option', { name: 'Weekend shop' })).toBeInTheDocument();
+    expect(keep.getByRole('combobox', { name: 'Grocery list title' })).toHaveValue('Household groceries');
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('lets a user replace a picked Keep title with a trimmed custom name', async () => {
+    const { api } = await openChecklist({
+      'GET /sync/keep/lists': success({ lists: [{ id: 'note-1', title: 'Grocery List' }] }),
+      'PUT /sync/keep/config': (lists) => [200, { ...keepConfig, lists }],
+    });
+    const keep = within(screen.getByRole('region', { name: 'Google Keep' }));
+    await keep.findByRole('button', { name: 'Load Keep lists' });
+    click('Load Keep lists');
+    await keep.findByRole('combobox', { name: 'Grocery list title' });
+    field('Grocery list title', '', keep);
+    expect(keep.getByRole('textbox', { name: 'Custom grocery list title' })).toHaveValue('Grocery List');
+    field('Custom grocery list title', '  Future grocery list  ', keep);
+    click('Save list titles');
+    expect(await screen.findByText('Google Keep list titles saved.')).toBeInTheDocument();
+    expect(api.request('/sync/keep/config', 'PUT')?.body).toEqual({ ...keepConfig.lists, grocery: 'Future grocery list' });
+    expect(keep.getByRole('textbox', { name: 'Custom grocery list title' })).toHaveValue('Future grocery list');
+  });
+
+  it.each([
+    { failure: 'unconfigured Keep', handler: () => [502, { detail: 'Google Keep is not configured for this account.' }],
+      message: 'Google Keep is not configured for this account.' },
+    { failure: 'an upstream error', handler: () => [502, { detail: 'Could not load Google Keep lists.' }],
+      message: 'Could not load Google Keep lists.' },
+    { failure: 'an expired session', handler: () => [401], message: 'Your PantryDB session expired. Sign in again and retry.' },
+    { failure: 'a network error', handler: () => Promise.reject(new TypeError('Failed to fetch')),
+      message: 'Could not complete the request. Check that the PantryDB server is running and try again.' },
+  ] satisfies { failure: string; handler: Handler; message: string }[])('keeps manual titles usable after $failure', async ({ handler, message }) => {
+    const { api } = await openChecklist({
+      'GET /sync/keep/lists': handler,
+      'PUT /sync/keep/config': (lists) => [200, { ...keepConfig, lists }],
+    });
+    const keep = within(screen.getByRole('region', { name: 'Google Keep' }));
+    await keep.findByRole('textbox', { name: 'Grocery list title' });
+    field('Grocery list title', 'My grocery list', keep);
+    click('Load Keep lists');
+    expect(await keep.findByRole('alert')).toHaveTextContent(message);
+    expect(keep.queryByRole('combobox')).not.toBeInTheDocument();
+    expect(keep.getByRole('textbox', { name: 'Grocery list title' })).toHaveValue('My grocery list');
+    click('Save list titles');
+    expect(await screen.findByText('Google Keep list titles saved.')).toBeInTheDocument();
+    expect(api.request('/sync/keep/config', 'PUT')?.body).toEqual({ ...keepConfig.lists, grocery: 'My grocery list' });
+  });
+
+  it('explains an empty Keep result and leaves the direct title fields available', async () => {
+    await openChecklist({ 'GET /sync/keep/lists': success({ lists: [] }) });
+    const keep = within(screen.getByRole('region', { name: 'Google Keep' }));
+    await keep.findByRole('button', { name: 'Load Keep lists' });
+    click('Load Keep lists');
+    expect(await keep.findByText(/No checklists found in Google Keep/)).toBeInTheDocument();
+    expect(keep.getByRole('button', { name: 'Refresh Keep lists' })).toBeEnabled();
+    expect(keep.getByRole('textbox', { name: 'Meal mains list title' })).toBeEnabled();
+    expect(keep.queryByRole('combobox')).not.toBeInTheDocument();
+  });
+
+  it('documents the Keep token helper, and copies its exact commands', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    await openChecklist({});
+    const entry = within(await screen.findByRole('article', { name: 'Google Keep' }));
+    const summary = entry.getByText('Setup guide');
+    fireEvent.click(summary);
+    expect(summary.closest('details')).toHaveTextContent(/no official personal API.*Keep master token via gkeepapi.*Gmail password is never stored/);
+    expect(summary.closest('details')).toHaveTextContent(/Google Keep email:.*Google OAuth token:.*master_token/);
+    expect(summary.closest('details')).toHaveTextContent(/Save credentials.*Test connection.*Load Keep lists.*MealPlannerMains.*Save list titles/);
+    expect(entry.getByRole('link', { name: /Alternative Flow/ })).toHaveAttribute('href', 'https://github.com/simon-weber/gpsoauth#alternative-flow');
+    const commands = ['python -m pip install gpsoauth', 'python scripts/keep_token_helper.py'];
+    const buttons = entry.getAllByRole('button', { name: 'Copy command' });
+    for (const [index, command] of commands.entries()) {
+      expect(entry.getByText(command)).toBeInTheDocument();
+      fireEvent.click(buttons[index]);
+      await waitFor(() => expect(writeText).toHaveBeenNthCalledWith(index + 1, command));
+    }
+    expect(await entry.findAllByText('Command copied.')).toHaveLength(2);
+  });
+
   it('updates Google Sign-In and clears the allowlist without exposing the saved addresses', async () => {
     const newId = 'new-client.apps.googleusercontent.com';
     const update = vi.fn<Handler>().mockReturnValueOnce([200, {
