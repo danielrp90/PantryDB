@@ -108,6 +108,7 @@ legend { margin-bottom: .55rem; font-weight: 650; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); align-items: end; gap: .65rem; width: 100%; }
 .keep-list-form { align-items: start; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); }
 .keep-list-form > .actions { grid-column: 1 / -1; }
+button.keep-list-load[aria-disabled="true"] { cursor: default; filter: none; opacity: .55; }
 .decision-card form { margin-top: .8rem; }
 .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: .65rem; }
 .summary { display: flex; gap: 1rem 2rem; align-items: center; flex-wrap: wrap; margin-bottom: .8rem; background: #f3ebd5; }

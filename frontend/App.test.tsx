@@ -1094,12 +1094,19 @@ describe('settings', () => {
     const keep = within(screen.getByRole('region', { name: 'Google Keep' }));
     expect(await keep.findByRole('textbox', { name: 'Grocery list title' })).toHaveValue('Grocery List');
     expect(load).not.toHaveBeenCalled();
+    const loadButton = keep.getByRole('button', { name: 'Load Keep lists' });
+    loadButton.focus();
     click('Load Keep lists');
-    expect(keep.getByRole('button', { name: 'Loading Keep lists…' })).toBeDisabled();
+    expect(keep.getByRole('button', { name: 'Loading Keep lists…' })).toHaveAttribute('aria-disabled', 'true');
+    expect(loadButton).toHaveFocus();
+    fireEvent.click(loadButton);
+    expect(load).toHaveBeenCalledTimes(1);
     expect(keep.getByRole('status')).toHaveTextContent('Loading checklist titles from Google Keep');
     firstLoad.respond([200, { lists }]);
 
     expect(await keep.findByRole('combobox', { name: 'Grocery list title' })).toHaveValue('Grocery List');
+    expect(keep.getByRole('button', { name: 'Refresh Keep lists' })).toHaveFocus();
+    expect(loadButton).toHaveAttribute('aria-disabled', 'false');
     expect(keep.getByRole('combobox', { name: 'Pantry list title' })).toHaveDisplayValue('Custom list name…');
     expect(keep.getByRole('textbox', { name: 'Custom pantry list title' })).toHaveValue('Pantry List');
     field('Grocery list title', 'Household groceries', keep);
@@ -1134,6 +1141,24 @@ describe('settings', () => {
     expect(await screen.findByText('Google Keep list titles saved.')).toBeInTheDocument();
     expect(api.request('/sync/keep/config', 'PUT')?.body).toEqual({ ...keepConfig.lists, grocery: 'Future grocery list' });
     expect(keep.getByRole('textbox', { name: 'Custom grocery list title' })).toHaveValue('Future grocery list');
+  });
+
+  it.each([
+    { status: 422, detail: [{ loc: ['body'], msg: 'Value error, Use a different title for each Google Keep list.' }],
+      message: 'Use a different title for each Google Keep list.' },
+    { status: 401, detail: 'Not authenticated', message: 'Your PantryDB session expired. Sign in again and retry.' },
+    { status: 403, detail: 'This account cannot change Keep list settings.', message: 'This account cannot change Keep list settings.' },
+  ])('explains a rejected Keep title save ($status) and retains the draft', async ({ status, detail, message }) => {
+    const { api } = await openChecklist({ 'PUT /sync/keep/config': () => [status, { detail }] });
+    const keep = within(screen.getByRole('region', { name: 'Google Keep' }));
+    const grocery = await keep.findByRole('textbox', { name: 'Grocery list title' });
+    const draft = status === 422 ? '  pantry list  ' : 'My grocery list';
+    field('Grocery list title', draft, keep);
+    click('Save list titles');
+    expect(await screen.findByRole('alert')).toHaveTextContent(message);
+    expect(api.request('/sync/keep/config', 'PUT')?.body).toEqual({ ...keepConfig.lists, grocery: draft.trim() });
+    expect(grocery).toHaveValue(draft);
+    expect(screen.queryByText('Google Keep list titles saved.')).not.toBeInTheDocument();
   });
 
   it.each([
@@ -1184,7 +1209,7 @@ describe('settings', () => {
     expect(summary.closest('details')).toHaveTextContent(/Save credentials.*Test connection.*Load Keep lists.*MealPlannerMains.*Save list titles/);
     expect(entry.getByRole('link', { name: /Alternative Flow/ })).toHaveAttribute('href', 'https://github.com/simon-weber/gpsoauth#alternative-flow');
     const commands = ['python -m pip install gpsoauth', 'python scripts/keep_token_helper.py'];
-    const buttons = entry.getAllByRole('button', { name: 'Copy command' });
+    const buttons = ['Copy install command', 'Copy helper command'].map((name) => entry.getByRole('button', { name }));
     for (const [index, command] of commands.entries()) {
       expect(entry.getByText(command)).toBeInTheDocument();
       fireEvent.click(buttons[index]);
@@ -1496,6 +1521,24 @@ describe('settings', () => {
     });
   });
 
+  it.each([
+    [403, 'This account cannot sync Google Keep.'],
+    [409, 'Set distinct Google Keep list titles in Settings before syncing.'],
+    [502, 'Google Keep sync failed. Try again or check the adapter configuration.'],
+  ])('shows the backend detail when Keep sync fails with %i', async (status, detail) => {
+    const { api, checklist } = await openChecklist({
+      'GET /sync/keep/config': success({ ...keepConfig, configured: true }),
+      'POST /sync/keep/run': () => [status, { detail }],
+    });
+    await screen.findByLabelText('Pantry list title');
+    const keep = row('Google Keep');
+    fireEvent.click(keep.getByRole('button', { name: 'Sync now' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(detail);
+    expect(api.request('/sync/keep/run', 'POST')).toBeDefined();
+    expect(checklist.queryByRole('alert')).not.toBeInTheDocument();
+    expect(keep.getByRole('button', { name: 'Sync now' })).toBeEnabled();
+  });
+
   it('shows Reconnect when the backend returns a Keep connection error', async () => {
     const { checklist } = await openChecklist({ 'POST /setup/test/keep': success(integrationCheck('keep', 'error')) });
     const keep = within(await screen.findByRole('article', { name: 'Google Keep' }));
@@ -1513,16 +1556,16 @@ describe('settings', () => {
       'POST /sync/keep/run': () => {
         if (synced) return [200, { status: 'synced' }];
         synced = true;
-        return [502, { detail: 'raw upstream failure' }];
+        return [502, { detail: 'Google Keep sync failed. Try again or check the adapter configuration.' }];
       },
     });
     const keep = within(await screen.findByRole('article', { name: 'Google Keep' }));
     fireEvent.click(keep.getByRole('button', { name: 'Sync now' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Could not complete the request.');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Google Keep sync failed. Try again or check the adapter configuration.');
     expect(checklist.queryByRole('alert')).not.toBeInTheDocument();
-    expect(screen.queryByText(/raw upstream failure/)).not.toBeInTheDocument();
     fireEvent.click(keep.getByRole('button', { name: 'Sync now' }));
     expect(await screen.findByText('Google Keep sync completed.')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(await screen.findByText(/Last synced:/)).toBeInTheDocument();
     expect(checklist.queryByRole('alert')).not.toBeInTheDocument();
     selectPage('Pantry');

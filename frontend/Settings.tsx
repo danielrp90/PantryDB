@@ -42,6 +42,10 @@ function requestFailure(failure: unknown) {
     : 'Could not complete the request. Check that the PantryDB server is running and try again.';
 }
 
+function keepRequestFailure(failure: unknown, detailStatuses: number[]) {
+  return failure instanceof ApiError && detailStatuses.includes(failure.status) ? failure.message : requestFailure(failure);
+}
+
 function SetupBadge({ status, children }: { status: CheckStatus['status']; children: string }) {
   return <span className="setup-badge" data-status={status}>{children}</span>;
 }
@@ -290,7 +294,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
       try {
         result = await api('/sync/keep/run', 'POST');
       } catch (failure) {
-        setError(requestFailure(failure));
+        setError(keepRequestFailure(failure, [403, 409, 502]));
         return;
       }
       const synced = result.status === 'synced';
@@ -311,15 +315,14 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
   }
 
   function loadKeepLists() {
+    if (busy) return;
     setKeepListDiscovery({ status: 'loading', lists: keepListDiscovery?.status === 'loaded' ? keepListDiscovery.lists : [] });
     void run(async () => {
       try {
         const { lists } = await api<KeepRemoteListsResponse>('/sync/keep/lists');
         setKeepListDiscovery({ status: 'loaded', lists });
       } catch (failure) {
-        const message = failure instanceof ApiError && failure.status === 502
-          ? failure.message : requestFailure(failure);
-        setKeepListDiscovery({ status: 'error', message });
+        setKeepListDiscovery({ status: 'error', message: keepRequestFailure(failure, [502]) });
       }
     });
   }
@@ -329,7 +332,12 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
     const fields = new FormData(event.currentTarget);
     const lists = Object.fromEntries(['pantry', 'grocery', 'mains'].map((name) => [name, String(fields.get(name)).trim()])) as KeepLists;
     void run(async () => {
-      setKeep(await api<KeepConfig>('/sync/keep/config', 'PUT', lists));
+      try {
+        setKeep(await api<KeepConfig>('/sync/keep/config', 'PUT', lists));
+      } catch (failure) {
+        setError(keepRequestFailure(failure, [403, 422]));
+        return;
+      }
       setNotice('Google Keep list titles saved.');
     });
   }
@@ -425,7 +433,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
       {keep && <>
         <p className="muted">{keep.configured ? 'Keep sync is configured.' : 'Keep sync is not configured on the server. Google sign-in does not authorize Keep.'}</p>
         {keep.last_synced_at && <p>Last synced: {new Date(keep.last_synced_at).toLocaleString()}</p>}
-        <div className="actions"><button className="secondary" type="button" onClick={loadKeepLists} disabled={busy}>
+        <div className="actions"><button className="secondary keep-list-load" type="button" onClick={loadKeepLists} aria-disabled={busy}>
           {keepListDiscovery?.status === 'loading' ? 'Loading Keep lists…'
             : keepListDiscovery?.status === 'loaded' ? 'Refresh Keep lists' : 'Load Keep lists'}
         </button></div>

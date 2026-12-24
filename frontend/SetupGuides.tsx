@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import type { SetupProvider } from './api';
 
-function CopySnippet({ value, label }: { value: string; label: 'origin' | 'command' }) {
+function CopySnippet({ value, label }: { value: string; label: 'origin' | 'install command' | 'helper command' }) {
   const [feedback, setFeedback] = useState('');
 
   async function copy() {
@@ -31,7 +31,7 @@ function CopySnippet({ value, label }: { value: string; label: 'origin' | 'comma
   }
 
   return <>
-    <div className={'setup-' + label}><code>{value}</code>
+    <div className={label === 'origin' ? 'setup-origin' : 'setup-command'}><code>{value}</code>
       <button className="secondary" type="button" onClick={() => void copy()}>Copy {label}</button>
     </div>
     <p className="setup-copy-status muted" role="status">{feedback}</p>
@@ -67,8 +67,8 @@ export function GoogleSetupSteps({ liveSetup }: { liveSetup?: ReactNode }) {
 const providerSteps: Record<SetupProvider, ReactNode> = {
   keep: <>
     <li>Open a terminal in the PantryDB repository. Install <code>gpsoauth</code>, then run the token helper:
-      <CopySnippet value="python -m pip install gpsoauth" label="command" />
-      <CopySnippet value="python scripts/keep_token_helper.py" label="command" />
+      <CopySnippet value="python -m pip install gpsoauth" label="install command" />
+      <CopySnippet value="python scripts/keep_token_helper.py" label="helper command" />
     </li>
     <li>Follow <a href="https://github.com/simon-weber/gpsoauth#alternative-flow" target="_blank" rel="noopener noreferrer">gpsoauth’s Alternative Flow</a>
       {' '}as far as obtaining the short-lived <code>oauth_token</code> cookie starting with <code>oauth2_4/</code>.
