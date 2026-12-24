@@ -75,6 +75,16 @@ class SyncState(Base):
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class GoogleTasksConnection(Base):
+    __tablename__ = "google_tasks_connections"
+    user_id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    refresh_token: Mapped[str] = mapped_column(Text)
+    tasklist_id: Mapped[str | None] = mapped_column(String(255))
+    tasklist_title: Mapped[str | None] = mapped_column(String(1024))
+    snapshot: Mapped[dict] = mapped_column(JSON)
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class Recipe(Base):
     __tablename__ = "recipes"
     id: Mapped[int] = mapped_column(primary_key=True)

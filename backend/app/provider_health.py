@@ -12,6 +12,7 @@ from httpx import Client, HTTPError, InvalidURL, Request, Timeout, TimeoutExcept
 
 from .app_settings import MergedConfig, SetupProviderName, get_merged_config
 from .db import DB
+from .google_tasks import TOKEN_URL
 from .grocery_providers import KrogerProvider
 from .integrations import IntegrationUnavailable
 from .llm_provider import LlmConfig
@@ -95,6 +96,20 @@ def _run_http_probe(provider: SetupProviderName, client: Client, config: MergedC
             _probe_themealdb(client)
         case "ollama":
             _probe_ollama(client)
+        case "google_tasks":
+            _probe_google_tasks(client, config)
+
+
+def _probe_google_tasks(client: Client, config: MergedConfig) -> None:
+    # Google checks the client credentials before the grant, so invalid_grant means they were accepted.
+    response = client.post(TOKEN_URL, data={
+        "client_id": config.google_client_id, "client_secret": config.google_client_secret,
+        "grant_type": "refresh_token", "refresh_token": "pantrydb-connectivity-probe",
+    })
+    if response.status_code == 400 and response.json().get("error") == "invalid_grant":
+        return
+    response.raise_for_status()
+    raise ValueError("Unexpected token response.")
 
 
 def _probe_azure(client: Client) -> None:

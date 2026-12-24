@@ -22,6 +22,7 @@ CONFIG = {
     "themealdb": {"THEMEALDB_ENABLED": "true", "THEMEALDB_API_KEY": "private-meal/key"},
     "ollama": {"LLM_PROVIDER": "ollama"},
     "keep": {"KEEP_EMAIL": "private@example.test", "KEEP_MASTER_TOKEN": "private-master-token"},
+    "google_tasks": {"GOOGLE_CLIENT_ID": "private-google-id", "GOOGLE_CLIENT_SECRET": "private-google-secret"},
 }
 HTTP_PROVIDERS = tuple(provider for provider in PROVIDERS if provider != "keep")
 

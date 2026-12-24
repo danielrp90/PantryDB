@@ -47,7 +47,8 @@ export function App() {
 }
 
 function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
-  const [destination, setDestination] = useState<{ page: Page }>();
+  const [destination, setDestination] = useState<{ page: Page } | undefined>(() =>
+    new URLSearchParams(window.location.search).has('tasks') ? { page: 'Settings' } : undefined);
   const page = destination?.page ?? 'Decisions';
   const header = useRef<HTMLElement>(null);
   const workspace = useRef<HTMLElement>(null);

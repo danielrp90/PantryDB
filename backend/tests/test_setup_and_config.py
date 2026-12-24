@@ -26,6 +26,7 @@ PROVIDER_ENV = {
     "themealdb": {"THEMEALDB_ENABLED": "true"},
     "ollama": {"LLM_PROVIDER": "ollama"},
     "keep": {"KEEP_EMAIL": "private@example.test", "KEEP_MASTER_TOKEN": "private-token"},
+    "google_tasks": {"GOOGLE_CLIENT_SECRET": "private-google-secret"},
 }
 
 
