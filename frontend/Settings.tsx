@@ -545,9 +545,9 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
             </label>
             <div className="actions"><button disabled={!selectedTasksList} aria-disabled={busy}>Save grocery list</button></div>
           </form>}
-          {canSyncTasks && <div className="actions"><button aria-label="Sync Google Tasks now" aria-disabled={busy} onClick={syncTasks}>
-            {tasksAction === 'sync' ? 'Syncing…' : 'Sync now'}
-          </button></div>}
+          {canSyncTasks && <div className="actions"><button aria-label="Sync now — Google Tasks"
+            aria-disabled={busy} onClick={syncTasks}>Sync now</button></div>}
+          {tasksAction === 'sync' && !tasksFeedback && <p className="muted" role="status">Syncing Google Tasks…</p>}
         </> : <div className="actions"><button disabled={!tasks.configured} aria-disabled={busy} onClick={connectTasks}>Connect Google Tasks</button></div>}
       </>}
     </section>
@@ -609,9 +609,9 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
             </div>
             <div className="actions">
               <button className="secondary" disabled={busy} onClick={() => testProvider(name)}>Test connection</button>
-              {name === 'google_tasks' && canSyncTasks && <button aria-label="Sync Google Tasks now (Setup Checklist)"
+              {name === 'google_tasks' && canSyncTasks && <button aria-label="Sync now — Google Tasks (Setup Checklist)"
                 aria-disabled={busy} onClick={syncTasks}>Sync now</button>}
-              {name === 'keep' && <button aria-label="Sync Google Keep now" disabled={busy || !keep?.configured} onClick={syncKeep}>Sync now</button>}
+              {name === 'keep' && <button aria-label="Sync now — Google Keep" disabled={busy || !keep?.configured} onClick={syncKeep}>Sync now</button>}
             </div>
           </article>;
         })}
