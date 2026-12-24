@@ -1,5 +1,6 @@
 import json
 import os
+import secrets
 import subprocess
 import sys
 from functools import wraps
@@ -8,8 +9,9 @@ from time import monotonic, sleep
 
 from pydantic import TypeAdapter
 
-from .integrations import GKeepSyncClient, KeepChecklist, KeepLists, KeepSyncSnapshot
+from .integrations import GKeepSyncClient, IntegrationUnavailable, KeepChecklist, KeepLists, KeepSyncSnapshot
 
+EXCHANGE_TIMEOUT = 15.0
 SYNC_TIMEOUT = 20.0
 REQUEST_TIMEOUT = 5.0
 RATE_LIMIT_RETRIES = 1
@@ -20,18 +22,31 @@ _WORKER_ENV = (
 _CHECKLISTS = TypeAdapter(list[KeepChecklist])
 
 
-def _run_worker(payload: dict) -> bytes:
+def _run_worker(payload: dict, *, timeout: float = SYNC_TIMEOUT) -> bytes:
     result = subprocess.run(
         [sys.executable, "-m", "app.keep_worker"],
         cwd=Path(__file__).resolve().parents[1],
         input=json.dumps(payload).encode(),
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
-        timeout=SYNC_TIMEOUT,
+        timeout=timeout,
         check=True,
         env={name: os.environ[name] for name in _WORKER_ENV if name in os.environ},
     )
     return result.stdout
+
+
+def run_keep_exchange(email: str, oauth_token: str) -> str:
+    try:
+        response = json.loads(_run_worker({
+            "action": "exchange", "email": email, "oauth_token": oauth_token,
+        }, timeout=EXCHANGE_TIMEOUT))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        response = None
+    token = response.get("Token") if isinstance(response, dict) else None
+    if not isinstance(token, str) or not token.strip():
+        raise IntegrationUnavailable("Google Keep token exchange failed. Obtain a fresh OAuth token and retry.")
+    return token.strip()
 
 
 def run_keep_sync(email: str, master_token: str, lists: KeepLists, snapshot: KeepSyncSnapshot) -> KeepSyncSnapshot:
@@ -86,6 +101,10 @@ def main():
     import requests
 
     payload = json.load(sys.stdin)
+    if payload.get("action") == "exchange":
+        response = gpsoauth.exchange_token(payload["email"], payload["oauth_token"], secrets.token_hex(8))
+        json.dump(response, sys.stdout)
+        return
     # Both libraries create their own Sessions. Limit them only in this isolated worker.
     requests.Session.request = _bounded_request(requests.Session.request, monotonic() + SYNC_TIMEOUT, gpsoauth.AUTH_URL)
     if payload.get("action") == "checklists":

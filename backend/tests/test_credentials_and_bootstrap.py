@@ -1,8 +1,13 @@
 from base64 import b64encode
 from contextlib import contextmanager
+from io import StringIO
 import json
 from pathlib import Path
+import re
+import subprocess
+from unittest.mock import Mock
 
+import gpsoauth
 import httpx
 import pytest
 from alembic import command
@@ -11,7 +16,7 @@ from cryptography.fernet import InvalidToken
 from sqlalchemy import create_engine, delete, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import auth, db, provider_health
+from app import auth, db, keep_worker, provider_health
 from app.app_settings import decrypt_value, encrypt_value, save_settings
 from app.db import get_db, settings
 from app.llm_provider import LlmClient
@@ -21,6 +26,8 @@ from app.models import AppSetting, User
 CONFIG = "/api/config"
 BOOTSTRAP = "/api/setup/bootstrap"
 CREDENTIALS = "/api/setup/credentials"
+KEEP_EXCHANGE = "/api/setup/keep/exchange"
+KEEP_OAUTH = "oauth2_4/test-oauth-token"
 GOOGLE_ID = "first-client.apps.googleusercontent.com"
 NEXT_GOOGLE_ID = "next-client.apps.googleusercontent.com"
 EMAIL = "owner@example.test"
@@ -198,6 +205,109 @@ def test_only_first_user_can_write_credentials_without_an_allowlist(google_clien
     google_client.post("/api/auth/google", json={"credential": other}).raise_for_status()
     assert google_client.put(CREDENTIALS, json={"themealdb_enabled": False}).status_code == 200
     assert google_client.get(CONFIG).json()["features"]["themealdb"] is False
+
+
+def test_keep_exchange_stores_and_masks_credentials(google_client, monkeypatch, capsys):
+    google_client.post("/api/auth/google", json={"credential": EMAIL}).raise_for_status()
+    google_client.put(CREDENTIALS, json={"keep_enabled": False}).raise_for_status()
+    master_token = SECRETS["keep_master_token"]
+    exchange = Mock(return_value={"Token": master_token})
+    monkeypatch.setattr(gpsoauth, "exchange_token", exchange)
+    original_session = app.dependency_overrides[get_db]
+    sessions = []
+
+    def capture_session():
+        with contextmanager(original_session)() as session:
+            sessions.append(session)
+            yield session
+
+    def run_worker(command, **kwargs):
+        assert not sessions[-1].in_transaction()
+        assert command[-2:] == ["-m", "app.keep_worker"]
+        assert kwargs["timeout"] == 15 and kwargs["check"]
+        assert kwargs["stderr"] == subprocess.DEVNULL
+        assert KEEP_OAUTH not in command and KEEP_OAUTH not in kwargs["env"].values()
+        monkeypatch.setattr(keep_worker.sys, "stdin", StringIO(kwargs["input"].decode()))
+        keep_worker.main()
+        return subprocess.CompletedProcess(command, 0, stdout=capsys.readouterr().out.encode())
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, capture_session)
+    monkeypatch.setattr(keep_worker.subprocess, "run", run_worker)
+    response = google_client.post(KEEP_EXCHANGE, json={"email": SECRETS["keep_email"], "oauth_token": KEEP_OAUTH})
+    assert response.status_code == 200
+    exchange.assert_called_once()
+    email, oauth_token, android_id = exchange.call_args.args
+    assert (email, oauth_token) == (SECRETS["keep_email"], KEEP_OAUTH)
+    assert re.fullmatch(r"[0-9a-f]{16}", android_id)
+    result = response.json()
+    assert result["toggles"]["keep"] is True
+    assert KEEP_OAUTH not in response.text
+    for key in ("keep_email", "keep_master_token"):
+        secret = SECRETS[key]
+        assert secret not in response.text
+        assert result[key] == {"configured": True, "hint": "••••" + secret[-4:]}
+        with contextmanager(original_session)() as session:
+            row = session.get(AppSetting, key)
+            assert row.is_secret and row.value != secret
+            assert decrypt_value(row.value) == secret
+    with contextmanager(original_session)() as session:
+        assert session.get(AppSetting, "keep_enabled").value == "true"
+    assert google_client.get(CREDENTIALS).json() == result
+
+
+@pytest.mark.parametrize(("email", "oauth_token"), [
+    (EMAIL, "bad-prefix-private-token"),
+    (EMAIL, f" {KEEP_OAUTH}"),
+    (EMAIL, "oauth2_4/"),
+    (EMAIL, {"private": KEEP_OAUTH}),
+    ("   ", KEEP_OAUTH),
+])
+def test_keep_exchange_rejects_invalid_private_input(signed_in, monkeypatch, email, oauth_token):
+    worker = Mock()
+    monkeypatch.setattr(keep_worker.subprocess, "run", worker)
+    response = signed_in.post(KEEP_EXCHANGE, json={"email": email, "oauth_token": oauth_token})
+    assert response.status_code == 422
+    [error] = response.json()["detail"]
+    assert set(error) == {"loc", "msg", "type"}
+    assert KEEP_OAUTH not in response.text
+    assert "bad-prefix-private-token" not in response.text
+    worker.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["rejected", "timeout", "worker_error", "empty_token"])
+def test_keep_exchange_sanitizes_failures(signed_in, monkeypatch, caplog, failure):
+    master_token = SECRETS["keep_master_token"]
+    diagnostic = f"Private diagnostics: {KEEP_OAUTH} {master_token}"
+
+    def run_worker(command, **kwargs):
+        assert kwargs["timeout"] == 15
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"], output=diagnostic.encode())
+        if failure == "worker_error":
+            raise subprocess.CalledProcessError(1, command, output=diagnostic.encode())
+        result = {"Error": diagnostic}
+        if failure == "empty_token":
+            result["Token"] = " "
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(result).encode())
+
+    monkeypatch.setattr(keep_worker.subprocess, "run", run_worker)
+    before = signed_in.get(CREDENTIALS).json()
+    response = signed_in.post(KEEP_EXCHANGE, json={"email": EMAIL, "oauth_token": KEEP_OAUTH})
+    assert response.status_code == 502
+    assert response.json() == {"detail": "Google Keep token exchange failed. Obtain a fresh OAuth token and retry."}
+    assert KEEP_OAUTH not in caplog.text and master_token not in caplog.text
+    assert signed_in.get(CREDENTIALS).json() == before
+
+
+def test_keep_exchange_requires_sign_in_and_credential_write_access(google_client, monkeypatch):
+    worker = Mock()
+    monkeypatch.setattr(keep_worker.subprocess, "run", worker)
+    payload = {"email": EMAIL, "oauth_token": KEEP_OAUTH}
+    assert google_client.post(KEEP_EXCHANGE, json=payload).status_code == 401
+    google_client.post("/api/auth/google", json={"credential": EMAIL}).raise_for_status()
+    google_client.post("/api/auth/google", json={"credential": "other@example.test"}).raise_for_status()
+    assert google_client.post(KEEP_EXCHANGE, json=payload).status_code == 403
+    worker.assert_not_called()
 
 
 def test_credentials_are_masked_encrypted_and_cleared_over_env(google_client, monkeypatch):
