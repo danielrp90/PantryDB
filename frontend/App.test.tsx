@@ -2,7 +2,7 @@ import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
-import type { Item, ItemInput, ListName, MealPlan, Product, ProviderCheck, Recipe, RuntimeConfig, SetupCredentials, SetupProvider, SetupStatus } from './api';
+import type { GoogleTasksConfig, Item, ItemInput, ListName, MealPlan, Product, ProviderCheck, Recipe, RuntimeConfig, SetupCredentials, SetupProvider, SetupStatus } from './api';
 
 const user = { id: 9, name: 'Daniel', email: 'daniel@example.com' };
 const item = (id: number, name: string, fields: Partial<Item> = {}): Item => ({
@@ -16,7 +16,7 @@ const product = (id: string, description: string, price: string): Product => ({
 });
 const runtimeConfig: RuntimeConfig = {
   google_client_id: '', dev_auth_enabled: true, secure_cookies: false, allowed_emails_configured: false,
-  default_grocery_provider: 'azure_standard', features: { azure_standard: false, kroger: false, themealdb: false, ollama: false, keep: false },
+  default_grocery_provider: 'azure_standard', features: { azure_standard: false, kroger: false, themealdb: false, ollama: false, keep: false, google_tasks: false },
 };
 const integrationCheck = (provider: SetupProvider, status: ProviderCheck['status'], latency_ms: number | null = null): ProviderCheck => ({
   provider, status, configured: status !== 'not_configured', latency_ms, message: 'private diagnostic from adapter',
@@ -26,6 +26,7 @@ const setupStatus: SetupStatus = {
     google_configured: false, dev_auth_enabled: true, secure_cookies: false, allowed_emails_configured: false,
   },
   providers: {
+    google_tasks: integrationCheck('google_tasks', 'not_configured'),
     keep: integrationCheck('keep', 'not_configured'),
     azure_standard: integrationCheck('azure_standard', 'ok'),
     kroger: integrationCheck('kroger', 'not_configured'),
@@ -34,16 +35,21 @@ const setupStatus: SetupStatus = {
   },
 };
 const keepConfig = { configured: false, lists: { pantry: 'Pantry List', grocery: 'Grocery List', mains: 'MealPlannerMains' }, mains: [], last_synced_at: null };
+const tasksConfig: GoogleTasksConfig = {
+  configured: false, connected: false, tasklist_id: null, tasklist_title: null, last_synced_at: null,
+  redirect_uri: 'https://pantry.example.com/api/sync/tasks/oauth/callback',
+};
 const bootstrapConfig = { ...runtimeConfig, dev_auth_enabled: false, bootstrap_available: true };
 const googleClientId = 'example-client.apps.googleusercontent.com';
 const bootstrapResponse = { google_client_id: googleClientId, allowed_emails_configured: true, bootstrap_available: false };
 const notSaved = { configured: false, hint: null };
 const credentialStatus: SetupCredentials = {
   google_client_id: googleClientId, allowed_emails_configured: true, allowed_emails_count: 2,
+  google_client_secret: notSaved,
   kroger_location_id: '01234567', kroger_client_id: { configured: true, hint: '••••1234' },
   kroger_client_secret: { configured: true, hint: '••••abcd' },
   keep_email: { configured: true, hint: '••••.com' }, keep_master_token: notSaved,
-  toggles: { azure_standard: true, kroger: true, themealdb: true, ollama: false, keep: false },
+  toggles: { azure_standard: true, kroger: true, themealdb: true, ollama: false, keep: false, google_tasks: false },
 };
 type Reply = [status: number, data?: unknown];
 type Handler = (body: unknown) => Reply | Promise<Reply>;
@@ -70,6 +76,7 @@ function fakeApi(options: { signedIn?: boolean; grocery?: Item[]; pantry?: Item[
     if (handler) return reply(...await handler(body));
     if (path === '/auth/me') return signedIn ? reply(200, user) : reply(401);
     if (path === '/config') return reply(200, runtimeConfig);
+    if (path === '/sync/tasks/config' && method === 'GET') return reply(200, tasksConfig);
     if (path === '/auth/dev-login') { signedIn = true; return reply(200, user); }
     if (path === '/auth/logout') { signedIn = false; return reply(204); }
     if (path === '/grocery/summary') {
@@ -127,6 +134,7 @@ function fakeApi(options: { signedIn?: boolean; grocery?: Item[]; pantry?: Item[
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  window.history.replaceState(null, '', '/');
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   delete window.google;
@@ -1076,6 +1084,192 @@ describe('settings', () => {
     return { api, checklist: within(screen.getByRole('region', { name: 'Setup Checklist' })) };
   }
 
+  const connectedTasks = { ...tasksConfig, configured: true, connected: true };
+  const tasksList = { id: 'household-list', title: 'Household groceries' };
+  const tasksPanel = () => within(screen.getByRole('region', { name: 'Google Tasks' }));
+
+  it.each([
+    ['connected', 'status', 'Google Tasks connected. Load your lists to choose a grocery list.'],
+    ['denied', 'alert', 'Google Tasks wasn’t connected. Try connecting again when you’re ready.'],
+  ])('lands in Settings and clears the Google Tasks OAuth result %s', async (result, role, message) => {
+    window.history.replaceState({ preserved: true }, '', '/?tasks=' + result + '&source=phone#workspace');
+    fakeApi({ routes: {
+      'GET /settings/grocery-provider': success({ provider: 'azure_standard' }),
+      'GET /setup/status': success(setupStatus),
+      'GET /setup/credentials': success(credentialStatus),
+      'GET /sync/keep/config': success(keepConfig),
+      'GET /sync/tasks/config': success(result === 'connected' ? connectedTasks : tasksConfig),
+    } });
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Settings & Sync' });
+    expect(await tasksPanel().findByText(message)).toHaveAttribute('role', role);
+    expect(window.location.search + window.location.hash).toBe('?source=phone#workspace');
+    expect(window.history.state).toEqual({ preserved: true });
+    selectPage('Grocery');
+    selectPage('Settings');
+    expect(tasksPanel().queryByText(message)).not.toBeInTheDocument();
+  });
+
+  it('copies the exact Tasks callback URI and refreshes config after saving the secret and enabling the provider', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const withSecret = { ...credentialStatus, google_client_secret: { configured: true, hint: '••••1234' } };
+    const update = vi.fn<Handler>()
+      .mockReturnValueOnce([200, withSecret])
+      .mockReturnValueOnce([200, { ...withSecret, toggles: { ...withSecret.toggles, google_tasks: true } }]);
+    const config = vi.fn<Handler>()
+      .mockImplementationOnce(success(tasksConfig))
+      .mockImplementationOnce(success(tasksConfig))
+      .mockImplementationOnce(success({ ...tasksConfig, configured: true }));
+    await openChecklist({
+      'GET /setup/credentials': success(credentialStatus), 'PUT /setup/credentials': update,
+      'GET /sync/tasks/config': config,
+    });
+    const entry = within(await screen.findByRole('article', { name: 'Google Tasks' }));
+    expect(await tasksPanel().findByRole('button', { name: 'Connect Google Tasks' })).toBeDisabled();
+    const steps = entry.getByText('Setup guide');
+    fireEvent.click(steps);
+    expect(within(steps.closest('details')!).getAllByRole('listitem')).toHaveLength(3);
+    expect(entry.getByRole('link', { name: 'Google Tasks API' })).toHaveAttribute('href', 'https://console.cloud.google.com/apis/library/tasks.googleapis.com');
+    expect(entry.getByRole('link', { name: 'Google Cloud Credentials' })).toHaveAttribute('href', 'https://console.cloud.google.com/apis/credentials');
+    fireEvent.click(entry.getByRole('button', { name: 'Copy redirect URI' }));
+    expect(await entry.findByText('Redirect URI copied.')).toBeInTheDocument();
+    expect(writeText).toHaveBeenCalledWith(tasksConfig.redirect_uri);
+    const secret = await entry.findByLabelText('Google client secret');
+    expect(secret).toHaveAttribute('type', 'password');
+    field('Google client secret', 'example-secret-1234', entry);
+    fireEvent.click(entry.getByRole('button', { name: 'Save credentials' }));
+    await entry.findByText('••••1234');
+    const toggle = entry.getByRole('switch', { name: 'Google Tasks enabled' });
+    await waitFor(() => expect(toggle).toBeEnabled());
+    expect(secret).toHaveValue('');
+    fireEvent.click(toggle);
+    await waitFor(() => expect(tasksPanel().getByRole('button', { name: 'Connect Google Tasks' })).toBeEnabled());
+    expect(update).toHaveBeenNthCalledWith(1, { google_client_secret: 'example-secret-1234' });
+    expect(update).toHaveBeenNthCalledWith(2, { google_tasks_enabled: true });
+    expect(config).toHaveBeenCalledTimes(3);
+  });
+
+  it('loads lists, saves the chosen ID and title, syncs from the checklist, and disconnects', async () => {
+    let config = connectedTasks;
+    const startConfig = vi.fn<Handler>(() => [200, config]);
+    const getSetup = vi.fn(success(setupStatus));
+    const load = vi.fn(success({ lists: [tasksList, { id: 'weekend', title: tasksList.title }] }));
+    const savedAt = '2026-01-01T12:30:00Z';
+    const message = 'Synced 3 grocery items from Google Tasks.';
+    const { api } = await openChecklist({
+      'GET /setup/status': getSetup,
+      'GET /sync/tasks/config': startConfig,
+      'GET /sync/tasks/lists': load,
+      'PUT /sync/tasks/config': (selection) => [200, config = { ...config, ...(selection as Partial<GoogleTasksConfig>) }],
+      'POST /sync/tasks/run': () => {
+        config = { ...config, last_synced_at: savedAt };
+        return [200, { status: 'synced', last_synced_at: savedAt, message }];
+      },
+      'DELETE /sync/tasks/connection': () => {
+        config = { ...tasksConfig, configured: true };
+        return [204];
+      },
+    });
+    const panel = tasksPanel();
+    expect(panel.queryByRole('button', { name: 'Sync now' })).not.toBeInTheDocument();
+    fireEvent.click(await panel.findByRole('button', { name: 'Load Tasks lists' }));
+    const picker = await panel.findByRole('combobox', { name: 'Google Tasks grocery list' });
+    expect(panel.getByRole('button', { name: 'Save grocery list' })).toBeDisabled();
+    field('Google Tasks grocery list', 'weekend', panel);
+    fireEvent.click(panel.getByRole('button', { name: 'Refresh Tasks lists' }));
+    await waitFor(() => expect(picker).toBeEnabled());
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(picker).toHaveValue('weekend');
+    fireEvent.click(panel.getByRole('button', { name: 'Save grocery list' }));
+    expect(await panel.findByText('Google Tasks grocery list saved.')).toBeInTheDocument();
+    expect(api.request('/sync/tasks/config', 'PUT')?.body).toEqual({ tasklist_id: 'weekend', tasklist_title: tasksList.title });
+    expect(panel.getByText('Grocery list: Household groceries')).toBeInTheDocument();
+    expect(panel.getByRole('button', { name: 'Sync now' })).toBeEnabled();
+    fireEvent.click(row('Google Tasks').getByRole('button', { name: 'Sync now' }));
+    expect(await panel.findByText(message)).toBeInTheDocument();
+    expect(api.request('/sync/tasks/run', 'POST')).toBeDefined();
+    expect(await panel.findByText(/^Last synced:/)).toBeInTheDocument();
+    const disconnect = panel.getByRole('button', { name: 'Disconnect' });
+    await waitFor(() => expect(disconnect).toBeEnabled());
+    fireEvent.click(disconnect);
+    expect(await panel.findByText('Google Tasks disconnected.')).toBeInTheDocument();
+    expect(api.request('/sync/tasks/connection', 'DELETE')).toBeDefined();
+    await waitFor(() => expect(panel.getByRole('button', { name: 'Connect Google Tasks' })).toBeEnabled());
+    expect(panel.queryByRole('combobox')).not.toBeInTheDocument();
+    expect(panel.queryByText(/^Last synced:/)).not.toBeInTheDocument();
+    expect(getSetup).toHaveBeenCalledTimes(2);
+    expect(startConfig).toHaveBeenCalledTimes(3);
+  });
+
+  it('explains when a connected account has no lists and allows refreshing', async () => {
+    await openChecklist({
+      'GET /sync/tasks/config': success(connectedTasks), 'GET /sync/tasks/lists': success({ lists: [] }),
+    });
+    const panel = tasksPanel();
+    fireEvent.click(await panel.findByRole('button', { name: 'Load Tasks lists' }));
+    expect(await panel.findByText(/No lists found in Google Tasks/)).toBeInTheDocument();
+    expect(panel.queryByRole('combobox')).not.toBeInTheDocument();
+    expect(panel.getByRole('button', { name: 'Refresh Tasks lists' })).toBeEnabled();
+  });
+
+  it.each([
+    [401, 'Sign in first.', 'Your PantryDB session expired. Sign in again and retry.'],
+    [403, 'This account is not allowed to connect.', 'This account is not allowed to connect.'],
+    [503, 'Google Tasks is not configured.', 'Google Tasks is not configured.'],
+  ])('explains OAuth start HTTP %i and allows retrying', async (status, detail, message) => {
+    const { api } = await openChecklist({
+      'GET /sync/tasks/config': success({ ...tasksConfig, configured: true }),
+      'GET /sync/tasks/oauth/start': () => [status, { detail }],
+    });
+    const panel = tasksPanel();
+    const button = await panel.findByRole('button', { name: 'Connect Google Tasks' });
+    fireEvent.click(button);
+    expect(await panel.findByRole('alert')).toHaveTextContent(message);
+    expect(api.request('/sync/tasks/oauth/start', 'GET')).toBeDefined();
+    expect(button).toBeEnabled();
+  });
+
+  it('surfaces list-load, list-validation and sync conflicts without losing the saved grocery list or draft', async () => {
+    const load = vi.fn<Handler>()
+      .mockReturnValueOnce([502, { detail: 'Could not load Google Tasks lists.' }])
+      .mockReturnValueOnce([200, { lists: [tasksList, { id: 'old', title: 'Saved list' }] }]);
+    await openChecklist({
+      'GET /sync/tasks/config': success({ ...connectedTasks, tasklist_id: 'old', tasklist_title: 'Saved list' }),
+      'GET /sync/tasks/lists': load,
+      'PUT /sync/tasks/config': () => [422, { detail: [{ loc: ['body', 'tasklist_id'], msg: 'Invalid list ID.' }] }],
+      'POST /sync/tasks/run': () => [409, { detail: 'Local lists changed during Google Tasks sync. Try syncing again.' }],
+    });
+    const panel = tasksPanel();
+    fireEvent.click(await panel.findByRole('button', { name: 'Load Tasks lists' }));
+    expect(await panel.findByRole('alert')).toHaveTextContent('Could not load Google Tasks lists.');
+    fireEvent.click(panel.getByRole('button', { name: 'Load Tasks lists' }));
+    const list = await panel.findByRole('combobox');
+    expect(list).toHaveValue('old');
+    field('Google Tasks grocery list', tasksList.id, panel);
+    fireEvent.click(panel.getByRole('button', { name: 'Save grocery list' }));
+    expect(await panel.findByRole('alert')).toHaveTextContent('tasklist_id: Invalid list ID.');
+    expect(list).toHaveValue(tasksList.id);
+    fireEvent.click(panel.getByRole('button', { name: 'Sync now' }));
+    expect(await panel.findByRole('alert')).toHaveTextContent('Local lists changed during Google Tasks sync. Try syncing again.');
+    expect(panel.getByText('Grocery list: Saved list')).toBeInTheDocument();
+  });
+
+  it('shows the sync message as an error if the account is no longer configured', async () => {
+    const saved = { ...connectedTasks, tasklist_id: tasksList.id, tasklist_title: tasksList.title };
+    const config = vi.fn<Handler>().mockImplementationOnce(success(saved)).mockImplementationOnce(success(tasksConfig));
+    await openChecklist({
+      'GET /sync/tasks/config': config,
+      'POST /sync/tasks/run': success({
+        status: 'not_configured', message: 'Google Tasks is not connected for this account.', last_synced_at: null,
+      }),
+    });
+    const panel = tasksPanel();
+    fireEvent.click(await panel.findByRole('button', { name: 'Sync now' }));
+    expect(await panel.findByRole('alert')).toHaveTextContent('Google Tasks is not connected for this account.');
+    expect(await panel.findByRole('button', { name: 'Connect Google Tasks' })).toBeDisabled();
+  });
+
   it('loads and refreshes Keep titles, selects all three mappings, and saves their titles rather than IDs', async () => {
     const configured = { ...keepConfig, configured: true };
     const firstLoad = deferredReply();
@@ -1363,6 +1557,7 @@ describe('settings', () => {
     await checklist.findByText('Local demo only');
     const providers = [
       ['Google Sign-In', 'GOOGLE_CLIENT_ID'],
+      ['Google Tasks', 'Authorized redirect URIs'],
       ['Google Keep', 'KEEP_MASTER_TOKEN'],
       ['Azure Standard', 'AZURE_STANDARD_ENABLED=true'],
       ['Kroger', 'KROGER_LOCATION_ID'],

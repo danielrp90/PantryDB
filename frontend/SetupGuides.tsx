@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import type { SetupProvider } from './api';
 
-function CopySnippet({ value, label }: { value: string; label: 'origin' | 'install command' | 'helper command' }) {
+function CopySnippet({ value, label }: { value: string; label: 'origin' | 'redirect URI' | 'install command' | 'helper command' }) {
   const [feedback, setFeedback] = useState('');
 
   async function copy() {
@@ -24,14 +24,14 @@ function CopySnippet({ value, label }: { value: string; label: 'origin' | 'insta
           if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
         }
       }
-      setFeedback(label === 'origin' ? 'Origin copied.' : 'Command copied.');
+      setFeedback(label === 'origin' ? 'Origin copied.' : label === 'redirect URI' ? 'Redirect URI copied.' : 'Command copied.');
     } catch {
       setFeedback(`Could not copy automatically. Select and copy the ${label} above.`);
     }
   }
 
   return <>
-    <div className={label === 'origin' ? 'setup-origin' : 'setup-command'}><code>{value}</code>
+    <div className={label === 'origin' || label === 'redirect URI' ? 'setup-origin' : 'setup-command'}><code>{value}</code>
       <button className="secondary" type="button" onClick={() => void copy()}>Copy {label}</button>
     </div>
     <p className="setup-copy-status muted" role="status">{feedback}</p>
@@ -64,7 +64,7 @@ export function GoogleSetupSteps({ liveSetup }: { liveSetup?: ReactNode }) {
   </ol>;
 }
 
-const providerSteps: Record<SetupProvider, ReactNode> = {
+const providerSteps: Record<Exclude<SetupProvider, 'google_tasks'>, ReactNode> = {
   keep: <>
     <li>Open a terminal in the PantryDB repository. Install <code>gpsoauth</code>, then run the token helper:
       <CopySnippet value="python -m pip install gpsoauth" label="install command" />
@@ -121,11 +121,22 @@ function ApplyProviderSettings() {
     Skip the wizard’s Compose launch on the VM. <ApplyVmSettings /></>;
 }
 
-export function SetupGuide({ provider }: { provider: SetupProvider | 'google' }) {
+export function SetupGuide({ provider, redirectUri }: { provider: SetupProvider | 'google'; redirectUri?: string }) {
   return <details className="setup-guide">
     <summary>Setup guide</summary>
     {provider === 'keep' && <p className="setup-guide-intro">Google Keep has no official personal API, so PantryDB uses a Google Keep master token
       via <code>gkeepapi</code>. Your Gmail password is never stored in PantryDB. Google Sign-In does not authorize Keep.</p>}
-    {provider === 'google' ? <GoogleSetupSteps /> : <ol className="setup-steps">{providerSteps[provider]}</ol>}
+    {provider === 'google' ? <GoogleSetupSteps /> : <ol className="setup-steps">
+      {provider === 'google_tasks' ? <>
+        <li>In Google Cloud, enable the free <a href="https://console.cloud.google.com/apis/library/tasks.googleapis.com"
+          target="_blank" rel="noreferrer">Google Tasks API</a>.</li>
+        <li>In <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noreferrer">Google Cloud Credentials</a>,
+          open your existing OAuth 2.0 Web client. Add the following under <strong>Authorized redirect URIs</strong>:
+          {redirectUri ? <CopySnippet value={redirectUri} label="redirect URI" />
+            : <p className="muted">Load Google Tasks settings to see the exact redirect URI.</p>}</li>
+        <li>Paste that Web client’s <strong>Client secret</strong> into <strong>Google client secret</strong> below and save credentials.
+          Turn on <strong>Google Tasks</strong>, then tap <strong>Connect Google Tasks</strong>.</li>
+      </> : providerSteps[provider]}
+    </ol>}
   </details>;
 }

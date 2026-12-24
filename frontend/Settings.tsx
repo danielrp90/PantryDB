@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
-  api, ApiError, storeNames, type KeepConfig, type KeepLists, type KeepRemoteList, type KeepRemoteListsResponse, type Provider,
+  api, ApiError, storeNames, type GoogleTasksConfig, type GoogleTasksOAuthStart, type GoogleTasksRemoteList,
+  type GoogleTasksRemoteListsResponse, type GoogleTasksSyncResult, type KeepConfig, type KeepLists,
+  type KeepRemoteList, type KeepRemoteListsResponse, type Provider,
   type ProviderCheck, type SecretFieldState, type SetupCredentials, type SetupCredentialsUpdate, type SetupProvider, type SetupStatus,
 } from './api';
 import { SetupGuide } from './SetupGuides';
 
-const setupProviders: SetupProvider[] = ['keep', 'azure_standard', 'kroger', 'themealdb', 'ollama'];
-const setupNames: Record<SetupProvider, string> = { ...storeNames, keep: 'Google Keep', themealdb: 'TheMealDB', ollama: 'Ollama' };
+const setupProviders: SetupProvider[] = ['google_tasks', 'keep', 'azure_standard', 'kroger', 'themealdb', 'ollama'];
+const setupNames: Record<SetupProvider, string> = { ...storeNames, google_tasks: 'Google Tasks', keep: 'Google Keep', themealdb: 'TheMealDB', ollama: 'Ollama' };
 const setupHints: Record<SetupProvider, string> = {
+  google_tasks: 'Enable Google Tasks and configure the OAuth Web client ID and secret on the server.',
   keep: 'Run ./setup.sh and configure Google Keep for this account. Google Sign-In does not grant access to Keep.',
   azure_standard: 'Check that AZURE_STANDARD_ENABLED is set to true in .env and that the server can reach the Azure Standard catalog.',
   kroger: 'Check the Kroger client ID, client secret, and store location ID in .env.',
@@ -15,6 +18,7 @@ const setupHints: Record<SetupProvider, string> = {
   ollama: 'Set LLM_PROVIDER=ollama in .env and start Compose with --profile llm. Wait for the model download to finish.',
 };
 const liveSetupHints: Record<SetupProvider, string> = {
+  google_tasks: 'Follow the setup guide, save the Google client secret, and enable Google Tasks.',
   keep: 'Enable Google Keep and save its account credentials below. Google Sign-In does not grant access to Keep.',
   azure_standard: 'Enable Azure Standard and check that the server can reach the public catalog.',
   kroger: 'Enable Kroger and save its client ID, client secret, and store location ID below.',
@@ -35,6 +39,8 @@ type KeepListDiscovery =
   | { status: 'loading'; lists: KeepRemoteList[] }
   | { status: 'loaded'; lists: KeepRemoteList[] }
   | { status: 'error'; message: string };
+type TasksAction = 'connect' | 'disconnect' | 'load' | 'save' | 'sync' | 'retry';
+type TasksFeedback = { message: string; error?: boolean };
 
 function requestFailure(failure: unknown) {
   return failure instanceof ApiError && failure.status === 401
@@ -42,8 +48,12 @@ function requestFailure(failure: unknown) {
     : 'Could not complete the request. Check that the PantryDB server is running and try again.';
 }
 
-function keepRequestFailure(failure: unknown, detailStatuses: number[]) {
+function integrationRequestFailure(failure: unknown, detailStatuses: number[]) {
   return failure instanceof ApiError && detailStatuses.includes(failure.status) ? failure.message : requestFailure(failure);
+}
+
+function tasksRequestFailure(failure: unknown) {
+  return integrationRequestFailure(failure, [403, 409, 422, 502, 503]);
 }
 
 function SetupBadge({ status, children }: { status: CheckStatus['status']; children: string }) {
@@ -89,6 +99,9 @@ function CredentialForm({ fields, busy, save }: { fields: CredentialField[]; bus
 }
 
 function providerFields(name: SetupProvider, credentials: SetupCredentials): CredentialField[] {
+  if (name === 'google_tasks') return [
+    { name: 'google_client_secret', label: 'Google client secret', status: credentials.google_client_secret, masked: true },
+  ];
   if (name === 'keep') return [
     { name: 'keep_email', label: 'Keep email', status: credentials.keep_email, masked: true },
     { name: 'keep_master_token', label: 'Keep master token', status: credentials.keep_master_token, masked: true },
@@ -153,6 +166,12 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
   const [provider, setProvider] = useState<Provider>();
   const [keep, setKeep] = useState<KeepConfig>();
   const [keepListDiscovery, setKeepListDiscovery] = useState<KeepListDiscovery>();
+  const [tasks, setTasks] = useState<GoogleTasksConfig>();
+  const [tasksLists, setTasksLists] = useState<GoogleTasksRemoteList[]>();
+  const [tasksSelection, setTasksSelection] = useState('');
+  const [tasksAction, setTasksAction] = useState<TasksAction>();
+  const [tasksConfigError, setTasksConfigError] = useState('');
+  const [tasksFeedback, setTasksFeedback] = useState<TasksFeedback>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -166,10 +185,25 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
   const [checks, setChecks] = useState<Partial<Record<SetupProvider, CheckStatus>>>({});
   const [keepNeedsReconnect, setKeepNeedsReconnect] = useState(false);
   const keepConfigVersion = useRef(0);
+  const tasksConfigVersion = useRef(0);
+  const canLoadTasks = !tasksConfigError && tasks?.configured && tasks.connected;
+  const canSyncTasks = canLoadTasks && Boolean(tasks.tasklist_id);
+  const selectedTasksList = tasksLists?.find((list) => list.id === tasksSelection);
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const result = url.searchParams.get('tasks');
+    if (result === null) return;
+    if (result === 'connected') setTasksFeedback({ message: 'Google Tasks connected. Load your lists to choose a grocery list.' });
+    if (result === 'denied') setTasksFeedback({ message: 'Google Tasks wasn’t connected. Try connecting again when you’re ready.', error: true });
+    url.searchParams.delete('tasks');
+    window.history.replaceState(window.history.state, '', url);
+  }, []);
 
   useEffect(() => {
     let active = true;
     const keepVersion = keepConfigVersion.current;
+    const tasksVersion = tasksConfigVersion.current;
     api<{ provider: Provider }>('/settings/grocery-provider').then((value) => {
       if (active) setProvider(value.provider);
     }).catch(() => { if (active) setProviderError('Could not load your default store. Reload the page to try again.'); });
@@ -177,6 +211,11 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
       if (active && keepVersion === keepConfigVersion.current) setKeep(value);
     }).catch(() => {
       if (active && keepVersion === keepConfigVersion.current) setKeepError('Could not load Google Keep list settings. Reload the page to try again.');
+    });
+    api<GoogleTasksConfig>('/sync/tasks/config').then((value) => {
+      if (active && tasksVersion === tasksConfigVersion.current) setTasks(value);
+    }).catch((failure) => {
+      if (active && tasksVersion === tasksConfigVersion.current) setTasksConfigError(tasksRequestFailure(failure));
     });
     api<SetupStatus>('/setup/status').then((value) => {
       if (active) setSetup(value);
@@ -220,7 +259,9 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
       } catch (failure) {
         const status = failure instanceof ApiError ? failure.status : undefined;
         let message = requestFailure(failure);
-        if (status === 403) {
+        if (scope === 'google_tasks') {
+          message = tasksRequestFailure(failure);
+        } else if (status === 403) {
           message = 'You do not have permission to change these settings. Sign in with an authorized Google account and try again.';
         } else if (status === 422) {
           message = scope === 'google' ? 'Check your values. Google OAuth client IDs must end in .apps.googleusercontent.com.'
@@ -243,9 +284,16 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
           setKeep((current) => current && { ...current, configured: false });
         }
       }
+      const refreshTasks = scope === 'google_tasks' || changes.google_client_id !== undefined;
+      if (refreshTasks) {
+        setTasksLists(undefined);
+        setTasksSelection('');
+        setTasksFeedback(undefined);
+      }
       await Promise.all([
         loadSetup(),
         scope === 'keep' && loadKeepConfig(),
+        refreshTasks && loadTasksConfig(),
       ]);
     });
   }
@@ -269,7 +317,9 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
           });
         }
       } catch (failure) {
-        if (name === 'keep' || (failure instanceof ApiError && failure.status === 401)) {
+        if (name === 'google_tasks') {
+          setTasksFeedback({ message: tasksRequestFailure(failure), error: true });
+        } else if (name === 'keep' || (failure instanceof ApiError && failure.status === 401)) {
           setError(requestFailure(failure));
         } else {
           setChecks((current) => ({ ...current, [name]: { status: 'error', latency_ms: null } }));
@@ -288,13 +338,88 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
     }
   }
 
+  async function loadTasksConfig() {
+    tasksConfigVersion.current += 1;
+    setTasksConfigError('');
+    try {
+      setTasks(await api<GoogleTasksConfig>('/sync/tasks/config'));
+    } catch (failure) {
+      setTasksConfigError(tasksRequestFailure(failure));
+    }
+  }
+
+  function runTasks(action: TasksAction, work: () => Promise<void>) {
+    if (busy || tasksAction) return;
+    setTasksAction(action);
+    void run(async () => {
+      setTasksFeedback(undefined);
+      try {
+        await work();
+      } catch (failure) {
+        setTasksFeedback({ message: tasksRequestFailure(failure), error: true });
+      } finally {
+        setTasksAction(undefined);
+      }
+    });
+  }
+
+  function connectTasks() {
+    runTasks('connect', async () => {
+      const { auth_url } = await api<GoogleTasksOAuthStart>('/sync/tasks/oauth/start');
+      window.location.assign(auth_url);
+    });
+  }
+
+  function disconnectTasks() {
+    runTasks('disconnect', async () => {
+      await api('/sync/tasks/connection', 'DELETE');
+      setTasks((current) => current && { ...current, connected: false, tasklist_id: null, tasklist_title: null, last_synced_at: null });
+      setTasksLists(undefined);
+      setTasksSelection('');
+      setChecks((current) => ({ ...current, google_tasks: undefined }));
+      setTasksFeedback({ message: 'Google Tasks disconnected.' });
+      await Promise.all([loadTasksConfig(), loadSetup()]);
+    });
+  }
+
+  function loadTasksLists() {
+    runTasks('load', async () => {
+      const { lists } = await api<GoogleTasksRemoteListsResponse>('/sync/tasks/lists');
+      setTasksLists(lists);
+      setTasksSelection((current) => lists.some((list) => list.id === current)
+        ? current : lists.find((list) => list.id === tasks?.tasklist_id)?.id ?? '');
+    });
+  }
+
+  function saveTasksList(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedTasksList) return;
+    runTasks('save', async () => {
+      const value = await api<GoogleTasksConfig>('/sync/tasks/config', 'PUT', {
+        tasklist_id: selectedTasksList.id, tasklist_title: selectedTasksList.title,
+      });
+      setTasks(value);
+      setTasksFeedback({ message: 'Google Tasks grocery list saved.' });
+    });
+  }
+
+  function syncTasks() {
+    runTasks('sync', async () => {
+      const result = await api<GoogleTasksSyncResult>('/sync/tasks/run', 'POST');
+      const synced = result.status === 'synced';
+      setTasks((current) => current && { ...current, last_synced_at: result.last_synced_at });
+      setTasksFeedback({ message: result.message, error: !synced });
+      await Promise.all([synced && refreshLists(), loadTasksConfig()]);
+    });
+  }
+
   function syncKeep() {
     void run(async () => {
       let result: { status: 'synced' | 'not_configured' };
       try {
         result = await api('/sync/keep/run', 'POST');
       } catch (failure) {
-        setError(keepRequestFailure(failure, [403, 409, 502]));
+        setError(integrationRequestFailure(failure, [403, 409, 502]));
         return;
       }
       const synced = result.status === 'synced';
@@ -322,7 +447,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
         const { lists } = await api<KeepRemoteListsResponse>('/sync/keep/lists');
         setKeepListDiscovery({ status: 'loaded', lists });
       } catch (failure) {
-        setKeepListDiscovery({ status: 'error', message: keepRequestFailure(failure, [502]) });
+        setKeepListDiscovery({ status: 'error', message: integrationRequestFailure(failure, [502]) });
       }
     });
   }
@@ -335,7 +460,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
       try {
         setKeep(await api<KeepConfig>('/sync/keep/config', 'PUT', lists));
       } catch (failure) {
-        setError(keepRequestFailure(failure, [403, 422]));
+        setError(integrationRequestFailure(failure, [403, 422]));
         return;
       }
       setNotice('Google Keep list titles saved.');
@@ -343,9 +468,51 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
   }
 
   return <>
-    <div className="page-heading"><p className="eyebrow">MAKE IT YOURS</p><h1>Settings &amp; Sync</h1><p>Choose your preferred store and configure Google Keep list sync.</p></div>
+    <div className="page-heading"><p className="eyebrow">MAKE IT YOURS</p><h1>Settings &amp; Sync</h1><p>Choose your preferred store and configure grocery list sync.</p></div>
     {error && <p className="notice error" role="alert">{error}</p>}
     {notice && <p className="notice" role="status">{notice}</p>}
+    <section className="panel stack" aria-labelledby="tasks-list-settings">
+      <div className="setup-row-heading"><h2 id="tasks-list-settings">Google Tasks</h2>
+        <SetupBadge status="ok">Recommended</SetupBadge></div>
+      <p className="muted">Connect with one tap on your phone after setup, then sync a Google Tasks list with your PantryDB grocery list.</p>
+      {tasksFeedback && <p className={tasksFeedback.error ? 'notice error' : 'notice'}
+        role={tasksFeedback.error ? 'alert' : 'status'}>{tasksFeedback.message}</p>}
+      {tasksConfigError && <>
+        <p className="notice error" role="alert">Could not load Google Tasks settings. {tasksConfigError}</p>
+        <div className="actions"><button className="secondary" disabled={busy}
+          onClick={() => runTasks('retry', loadTasksConfig)}>Retry Google Tasks settings</button></div>
+      </>}
+      {!tasks && !tasksConfigError && <p role="status">Loading Google Tasks settings…</p>}
+      {tasks && !tasksConfigError && <>
+        {!tasks.configured && <p className="muted">Enable Google Tasks and save the OAuth client credentials in the Setup Checklist below.</p>}
+        {tasks.connected ? <>
+          <p>Google Tasks is connected.</p>
+          {tasks.tasklist_id && <p>Grocery list: {tasks.tasklist_title || 'Untitled list'}</p>}
+          {tasks.last_synced_at && <p>Last synced: {new Date(tasks.last_synced_at).toLocaleString()}</p>}
+          <div className="actions">
+            {canLoadTasks && <button className="secondary" disabled={busy} onClick={loadTasksLists}>
+              {tasksAction === 'load' ? 'Loading Tasks lists…' : tasksLists ? 'Refresh Tasks lists' : 'Load Tasks lists'}
+            </button>}
+            <button className="secondary danger" disabled={busy} onClick={disconnectTasks}>Disconnect</button>
+          </div>
+          {canLoadTasks && tasksLists?.length === 0 && <p className="muted" role="status">
+            No lists found in Google Tasks. Create a list there, then refresh.
+          </p>}
+          {canLoadTasks && !!tasksLists?.length && <form className="stack" onSubmit={saveTasksList}>
+            <label>Google Tasks grocery list
+              <select value={tasksSelection} disabled={busy} onChange={(event) => setTasksSelection(event.currentTarget.value)}>
+                <option value="">Choose a list…</option>
+                {tasksLists.map(({ id, title }) => <option key={id} value={id}>{title || 'Untitled list'}</option>)}
+              </select>
+            </label>
+            <div className="actions"><button disabled={busy || !selectedTasksList}>Save grocery list</button></div>
+          </form>}
+          {canSyncTasks && <div className="actions"><button disabled={busy} onClick={syncTasks}>
+            {tasksAction === 'sync' ? 'Syncing…' : 'Sync now'}
+          </button></div>}
+        </> : <div className="actions"><button disabled={busy || !tasks.configured} onClick={connectTasks}>Connect Google Tasks</button></div>}
+      </>}
+    </section>
     <section className="panel stack" aria-labelledby="setup-heading">
       <h2 id="setup-heading">Setup Checklist</h2>
       {credentialsUnavailable && <p className="muted" role="status">Live credential editing is unavailable. You can still use the setup guides and test connections.</p>}
@@ -378,6 +545,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
         </GoogleSetup>
         {setupProviders.map((name) => {
           const check = checks[name] ?? setup.providers[name];
+          if (!check) return null;
           const label = check.status === 'error' ? 'Needs attention' : check.status === 'not_configured' ? 'Not configured'
             : check.latency_ms === null ? 'Configured' : 'Connected';
           const fields = credentials ? providerFields(name, credentials) : [];
@@ -390,7 +558,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
               <p className="muted">{check.status !== 'ok' ? (credentials ? liveSetupHints : setupHints)[name]
                 : check.latency_ms === null ? 'Settings are present; no connection timing was reported.' : 'The connection test passed.'}</p>
               {name === 'keep' && keep && !keep.configured && <p className="muted">{keepSyncUnavailable}</p>}
-              <SetupGuide provider={name} />
+              <SetupGuide provider={name} redirectUri={name === 'google_tasks' ? tasks?.redirect_uri : undefined} />
               {credentials && <>
                 <button className="secondary provider-toggle" type="button" role="switch" aria-label={setupNames[name] + ' enabled'}
                   aria-checked={credentials.toggles[name]} disabled={busy}
@@ -403,6 +571,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
             </div>
             <div className="actions">
               <button className="secondary" disabled={busy} onClick={() => testProvider(name)}>Test connection</button>
+              {name === 'google_tasks' && canSyncTasks && <button disabled={busy} onClick={syncTasks}>Sync now</button>}
               {name === 'keep' && <button disabled={busy || !keep?.configured} onClick={syncKeep}>Sync now</button>}
             </div>
           </article>;
@@ -428,6 +597,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
       </form>}
     </section>
     <section className="panel stack" aria-labelledby="keep-list-settings"><h2 id="keep-list-settings">Google Keep</h2>
+      <p className="muted">Optional alternative to Google Tasks for list sync.</p>
       {keepError && <p className="notice error" role="alert">{keepError}</p>}
       {!keep && !keepError && <p role="status">Loading sync settings…</p>}
       {keep && <>
