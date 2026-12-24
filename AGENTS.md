@@ -30,7 +30,8 @@ via `./setup.sh` (using `scripts/keep_token_helper.py` interactively) and
 probed via `POST /api/setup/test/keep`. The matching Google account can
 run live list sync from Settings. Local Ollama suggestions are
 implemented ([PR #5](https://github.com/danielrp90/PantryDB/pull/5)) but off by
-default. Direct Google Calendar export remains a target;
+default. The backend also syncs a Google Tasks list over per-account OAuth
+([API only](backend/INTEGRATIONS.md#google-tasks-sync); no Settings controls yet). Direct Google Calendar export remains a target;
 the implemented calendar export is an iCalendar download.
 
 | Service | Owner | Responsibility |
@@ -117,6 +118,7 @@ in SQL Server. Legacy rows are not imported automatically.
 | `grocery_items` | Per-user shopping entries with `simple_id`, quantity, category, and optional product reference for pricing. |
 | `products` | Enrichment cache keyed by provider and provider product ID; holds category, description, price, package size, unit price, and stock status. |
 | `sync_state` | Per-user Keep list mapping and last successful sync timestamps. |
+| `google_tasks_connections` | Per-user encrypted Google Tasks refresh token, selected list, and last synced snapshot. |
 | `recipes` | Recipe names, sources, URLs, and normalized ingredients. Pantry scores depend on the requesting user's current inventory. |
 | `meal_plans` | Per-user recipe selections and scheduled dates for the weekly plan. |
 

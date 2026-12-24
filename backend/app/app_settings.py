@@ -16,8 +16,10 @@ from sqlalchemy.orm import Session
 from .db import settings
 from .models import AppSetting, User
 
-SetupProviderName = Literal["azure_standard", "kroger", "themealdb", "ollama", "keep"]
-SECRET_KEYS = frozenset({"kroger_client_id", "kroger_client_secret", "keep_email", "keep_master_token"})
+SetupProviderName = Literal["azure_standard", "kroger", "themealdb", "ollama", "keep", "google_tasks"]
+SECRET_KEYS = frozenset({
+    "kroger_client_id", "kroger_client_secret", "keep_email", "keep_master_token", "google_client_secret",
+})
 BOOTSTRAP_LOCK = "bootstrap_completed"
 
 
@@ -54,6 +56,8 @@ class MergedConfig:
     keep_enabled: bool
     ollama_enabled: bool
     llm_provider: str
+    google_client_secret: str = field(repr=False)
+    google_tasks_enabled: bool
 
     @property
     def allowed_email_set(self) -> set[str]:
@@ -75,6 +79,8 @@ class MergedConfig:
                 return self.keep_enabled and bool(self.keep_email and self.keep_master_token)
             case "ollama":
                 return self.ollama_enabled
+            case "google_tasks":
+                return self.google_tasks_enabled and bool(self.google_client_id and self.google_client_secret)
 
 
 def _stored_values(db: Session, allow_unavailable: bool) -> dict[str, str]:
@@ -116,6 +122,7 @@ def get_merged_config(db: Session | None = None, *, allow_unavailable: bool = Fa
     google_client_id = rows.get("google_client_id", google_client_id_default())
     kroger_id, kroger_secret, location = (value(f"kroger_{key}") for key in ("client_id", "client_secret", "location_id"))
     keep_email, keep_token = value("keep_email"), value("keep_master_token")
+    google_client_secret = value("google_client_secret")
     llm_provider = os.getenv("LLM_PROVIDER", "").strip().lower()
     ollama_enabled = flag("ollama_enabled", llm_provider == "ollama")
     return MergedConfig(
@@ -134,6 +141,8 @@ def get_merged_config(db: Session | None = None, *, allow_unavailable: bool = Fa
         keep_enabled=flag("keep_enabled", bool(keep_email and keep_token)),
         ollama_enabled=ollama_enabled,
         llm_provider="ollama" if ollama_enabled else ("" if llm_provider == "ollama" else llm_provider),
+        google_client_secret=google_client_secret,
+        google_tasks_enabled=flag("google_tasks_enabled", bool(google_client_id and google_client_secret)),
     )
 
 

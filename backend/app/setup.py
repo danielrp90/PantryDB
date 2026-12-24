@@ -141,6 +141,8 @@ class CredentialsIn(BaseModel):
     kroger_enabled: bool | None = None
     keep_enabled: bool | None = None
     ollama_enabled: bool | None = None
+    google_client_secret: SettingText | None = None
+    google_tasks_enabled: bool | None = None
 
     @field_validator("google_client_id")
     @classmethod
@@ -175,6 +177,7 @@ class CredentialsOut(BaseModel):
     kroger_client_secret: CredentialStatus
     keep_email: CredentialStatus
     keep_master_token: CredentialStatus
+    google_client_secret: CredentialStatus
     toggles: dict[SetupProviderName, bool]
 
 
@@ -192,6 +195,7 @@ def credentials_status(config: MergedConfig) -> CredentialsOut:
         kroger_client_secret=masked(config.kroger_client_secret),
         keep_email=masked(config.keep_email),
         keep_master_token=masked(config.keep_master_token),
+        google_client_secret=masked(config.google_client_secret),
         toggles={provider: getattr(config, f"{provider}_enabled") for provider in PROVIDERS},
     )
 

@@ -98,9 +98,11 @@ and submits the Google Identity Services ID token as `{"credential":"…"}` to
 In **Settings → Setup Checklist**, `GET /api/setup/status` reports database,
 sign-in, and provider configuration locally. Google Sign-In's **Test connection**
 button refreshes `GET /api/setup/status` without contacting Google, while the
-five provider **Test connection** buttons call `POST /api/setup/test/{provider}`
+provider **Test connection** buttons call `POST /api/setup/test/{provider}`
 to run bounded 5-second live probes against configured providers
 (`azure_standard`, `kroger`, `themealdb`, `ollama`, and `keep`).
+Google Tasks is probed through the API only
+(`POST /api/setup/test/google_tasks`).
 
 - **Grocery catalogs:** `DEFAULT_GROCERY_PROVIDER=azure_standard` selects the
   default; accounts can select Kroger in **Settings** or via
@@ -136,6 +138,9 @@ to run bounded 5-second live probes against configured providers
   surrounding spaces; checked grocery items move to PantryDB's pantry.
   Manual lists, saved recipes, meal planning, and iCalendar export work
   without external adapters.
+- **Google Tasks:** the backend syncs one Google Tasks list per account with
+  the grocery list and pantry over OAuth. See
+  [Google Tasks setup and API](backend/INTEGRATIONS.md#google-tasks-sync).
 
 ## Tests and CI
 

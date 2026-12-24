@@ -386,6 +386,17 @@ describe('kitchen navigation', () => {
     expect(screen.getByRole('main')).toHaveFocus();
   });
 
+  it('opens Settings when Google Tasks authorization redirects back', async () => {
+    window.history.replaceState(null, '', '/?tasks=connected');
+    try {
+      fakeApi({ routes: { 'GET /sync/keep/config': success(keepConfig), 'GET /setup/status': success(setupStatus) } });
+      render(<App />);
+      expect(await screen.findByRole('button', { name: 'Settings', current: 'page' })).toBeInTheDocument();
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
   it('shows zero pending decisions for an empty grocery list', async () => {
     fakeApi();
     render(<App />);

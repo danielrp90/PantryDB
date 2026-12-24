@@ -62,13 +62,61 @@ class LLMProvider(Protocol):
   with a reason for each pick. `POST /items` takes candidate names and returns
   recommendations only; it never adds items to a list or cart.
 
+### Google Tasks sync
+
+Google Tasks uses the official API with per-account OAuth, separate from
+PantryDB sign-in and from Keep. In the Google Cloud project that owns the
+sign-in client ID, enable the Google Tasks API, add the
+`https://www.googleapis.com/auth/tasks` scope to the consent screen, and add
+`<origin>/api/sync/tasks/oauth/callback` as an authorized redirect URI
+(`GET /api/sync/tasks/config` returns the exact value; it is `https` when
+`SECURE_COOKIES=true`). Then set `GOOGLE_CLIENT_SECRET` in `.env`, or save
+`google_client_secret` with `PUT /api/setup/credentials`. There are no
+Settings screen controls yet; use the API.
+
+```text
+All endpoints require a session.
+
+GET /api/sync/tasks/oauth/start -> {auth_url: string, redirect_uri: string}
+  503 when not configured
+GET /api/sync/tasks/oauth/callback?state=&code=&error=
+  303 to /?tasks=connected or /?tasks=denied
+  400 invalid, expired or other-account state; 502 exchange failed; 503
+DELETE /api/sync/tasks/connection -> 204
+  Forgets the token, selected list and sync snapshot.
+GET /api/sync/tasks/config -> Config
+PUT /api/sync/tasks/config {tasklist_id: string, tasklist_title: string} -> Config
+  409 when not connected
+GET /api/sync/tasks/lists -> {lists: [{id: string, title: string}]}
+  502 when not connected or Google cannot be reached
+POST /api/sync/tasks/run (no body)
+  -> {status: "synced" | "not_configured", message: string,
+      last_synced_at: datetime | null}
+  409 when no list is selected, a sync for the account is already running, or
+  local data changed during sync; 502
+Config = {configured: bool, connected: bool, tasklist_id: string | null,
+          tasklist_title: string | null, last_synced_at: datetime | null,
+          redirect_uri: string}
+```
+
+Sync matches names without regard to case or spacing:
+
+- Open tasks appear on the grocery list; new grocery items become tasks.
+- Completed tasks move the matching grocery item to the pantry, or add one.
+  Existing pantry stock is never duplicated. Reopening a task moves the item
+  back to the grocery list.
+- Checking a grocery item off locally completes its task, deleting it deletes
+  the task, and renames carry over in both directions.
+- Deleting an open task removes its grocery item unless that was renamed.
+- Tasks with blank titles or titles over 200 characters are ignored.
+
 ### Setup health checks
 
 The app wires a live checker into `app.setup.get_provider_health_checker`.
 It can be overridden with a FastAPI dependency that returns a
 `ProviderHealthChecker`. Both methods accept a
 `SetupProviderName` (`azure_standard`, `kroger`, `themealdb`, `ollama`,
-or `keep`) and return `ProviderCheckResult`.
+`keep`, or `google_tasks`) and return `ProviderCheckResult`.
 
 - `status(provider)` is used by public endpoints. Check local configuration
   only; do not contact providers or include credentials in messages.
@@ -89,14 +137,14 @@ GET /api/config
 {google_client_id: string, dev_auth_enabled: bool, secure_cookies: bool,
  bootstrap_available: bool, allowed_emails_configured: bool,
  default_grocery_provider: "azure_standard" | "kroger",
- features: {azure_standard: bool, kroger: bool, themealdb: bool, ollama: bool, keep: bool}}
+ features: {azure_standard: bool, kroger: bool, themealdb: bool, ollama: bool, keep: bool, google_tasks: bool}}
 
 GET /api/setup/status
 {ready: bool, database: "ok" | "error",
  auth: {google_configured: bool, dev_auth_enabled: bool,
         allowed_emails_configured: bool, secure_cookies: bool},
  providers: {azure_standard: Check, kroger: Check, themealdb: Check,
-             ollama: Check, keep: Check}}
+             ollama: Check, keep: Check, google_tasks: Check}}
 
 POST /api/setup/test/{provider} (session required; no request body)
 Check = {provider: SetupProviderName, configured: bool,

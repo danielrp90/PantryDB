@@ -43,7 +43,8 @@ SECRETS = {
 def clean_env(monkeypatch):
     for name in (*SECRETS, "google_client_id", "allowed_emails", "kroger_location_id",
                  "azure_standard_enabled", "themealdb_enabled", "kroger_enabled", "keep_enabled",
-                 "ollama_enabled", "llm_provider", "config_encryption_key"):
+                 "ollama_enabled", "llm_provider", "config_encryption_key",
+                 "google_client_secret", "google_tasks_enabled"):
         monkeypatch.delenv(name.upper(), raising=False)
 
 
@@ -65,7 +66,7 @@ def test_restoring_0001_with_settings_table_reapplies_0002(monkeypatch):
                 assert conn.execute(text("SELECT key, value FROM app_settings ORDER BY key")).all() == [
                     ("bootstrap_completed", "true"), ("themealdb_enabled", "true"),
                 ]
-                assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0002"
+                assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0003"
     finally:
         engine.dispose()
 
@@ -411,7 +412,7 @@ def test_live_toggles_and_credentials_drive_probes_and_clients(signed_in, monkey
     assert not seen
     payload = SECRETS | {"kroger_location_id": "db-location"} | {f"{key}_enabled": True for key in toggles}
     assert signed_in.put(CREDENTIALS, json=payload).status_code == 200
-    assert signed_in.get(CONFIG).json()["features"] == dict.fromkeys(toggles, True)
+    assert signed_in.get(CONFIG).json()["features"] == dict.fromkeys(toggles, True) | {"google_tasks": False}
     for provider in toggles:
         assert signed_in.get("/api/setup/status").json()["providers"][provider]["status"] == "ok"
         assert signed_in.post(f"/api/setup/test/{provider}").json()["status"] == "ok"
@@ -426,7 +427,7 @@ def test_live_toggles_and_credentials_drive_probes_and_clients(signed_in, monkey
 
     seen.clear()
     assert signed_in.put(CREDENTIALS, json={f"{key}_enabled": False for key in toggles}).status_code == 200
-    assert signed_in.get(CONFIG).json()["features"] == dict.fromkeys(toggles, False)
+    assert signed_in.get(CONFIG).json()["features"] == dict.fromkeys((*toggles, "google_tasks"), False)
     assert signed_in.post("/api/setup/test/kroger").json()["status"] == "not_configured"
     assert signed_in.get("/api/recipes/search", params={"q": "oats"}).status_code == 200
     assert signed_in.post("/api/suggestions/meals", json={}).json() == []
