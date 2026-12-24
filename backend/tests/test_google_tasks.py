@@ -452,6 +452,31 @@ def test_overlapping_sync_is_rejected_without_duplicating_tasks(connected, googl
     sync(connected)
 
 
+def test_deleting_a_task_drops_every_grocery_row_it_stood_for(connected, google):
+    add(connected, "grocery", "Apples")
+    add(connected, "grocery", "apples")
+    google.add("a", "Milk")
+    add(connected, "grocery", "Milk")
+    add(connected, "grocery", "milk")
+    sync(connected)
+    apples = next(task_id for task_id, task in google.tasks.items() if task["title"] == "Apples")
+    google.tasks[apples]["deleted"] = google.tasks["a"]["deleted"] = True
+    google.writes.clear()
+    sync(connected)
+    assert names(connected, "grocery") == []
+    assert google.writes == []
+
+
+def test_row_added_after_the_last_sync_survives_a_task_deletion(connected, google):
+    google.add("a", "Milk")
+    sync(connected)
+    add(connected, "grocery", "milk")
+    google.tasks["a"]["deleted"] = True
+    sync(connected)
+    assert names(connected, "grocery") == ["milk"]
+    assert google.titles() == ["milk"]
+
+
 def test_connections_are_per_user(connected):
     sign_in(connected, "other@example.test")
     config = connected.get(f"{BASE}/config").json()

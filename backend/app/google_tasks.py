@@ -146,7 +146,7 @@ def plan_sync(tasks: list[dict], prior: dict, grocery: dict, pantry: dict):
     entries: dict[str, dict] = {}
     local: list[tuple] = []
     remote: list[tuple] = []
-    linked: set = set()
+    linked: dict[str, object] = {}
 
     def matching(key):
         return [ref for ref, name in names.items() if normalize(name) == key]
@@ -170,16 +170,16 @@ def plan_sync(tasks: list[dict], prior: dict, grocery: dict, pantry: dict):
     active = {normalize(task["title"]) for task in readable if task.get("status") != "completed"}
 
     for task_id, old in prior.items():
-        ref = old.get("item_id")
-        if (task_id not in present and old["status"] == "needsAction" and ref in names
-                and names[ref] == old["name"] and normalize(old["title"]) not in active):
-            del names[ref]
-            local.append(("drop", ref))
+        if task_id not in present and old["status"] == "needsAction" and normalize(old["title"]) not in active:
+            for ref in old["item_ids"]:
+                if ref in names and normalize(names[ref]) == normalize(old["name"]):
+                    del names[ref]
+                    local.append(("drop", ref))
 
     for task in (task for task in readable if task.get("status") == "completed"):
         task_id, title = task["id"], task["title"]
         key, old = normalize(title), prior.get(task_id)
-        entries[task_id] = {"title": title, "name": title, "status": "completed", "item_id": None}
+        entries[task_id] = {"title": title, "name": title, "status": "completed", "item_ids": []}
         if key in active or (old and old["status"] == "completed"):
             continue
         targets = matching(key)
@@ -189,8 +189,8 @@ def plan_sync(tasks: list[dict], prior: dict, grocery: dict, pantry: dict):
             targets = [ref for ref in targets if not _completed_before(task, grocery[ref][1])]
             if needed and not targets:
                 continue
-        elif old.get("item_id") in names and old["item_id"] not in targets:
-            targets.append(old["item_id"])
+        else:
+            targets += [ref for ref in old["item_ids"][:1] if ref in names and ref not in targets]
         for ref in targets:
             bought = normalize(names.pop(ref))
             local.append(("drop" if bought in pantry_refs else "to_pantry", ref))
@@ -202,23 +202,23 @@ def plan_sync(tasks: list[dict], prior: dict, grocery: dict, pantry: dict):
     for task in (task for task in readable if task.get("status") != "completed"):
         task_id, title = task["id"], task["title"]
         key, old = normalize(title), prior.get(task_id)
-        item = old.get("item_id") if old and old.get("item_id") in names else None
+        item = next((ref for ref in old["item_ids"] if ref in names), None) if old else None
         matches = matching(key)
         if old and old["status"] == "needsAction" and old["title"] == title:
             if item is not None:
                 ref = item
                 if names[item] != old["name"]:
-                    remote.append(("rename", task_id, names[item], item))
+                    remote.append(("rename", task_id, names[item], [ref for ref in matching(normalize(names[item])) if isinstance(ref, int)]))
             elif matches:
                 ref = matches[0]
-            elif old.get("item_id") is None:
+            elif not old["item_ids"]:
                 ref = add(title)
             elif key in pantry_refs:
-                remote.append(("complete", task_id, title, None))
+                remote.append(("complete", task_id, title, []))
                 entries[task_id] = old
                 continue
             else:
-                remote.append(("delete", task_id, title, None))
+                remote.append(("delete", task_id, title, []))
                 entries[task_id] = old
                 continue
         elif old and old["status"] == "needsAction" and item is not None:
@@ -234,21 +234,26 @@ def plan_sync(tasks: list[dict], prior: dict, grocery: dict, pantry: dict):
             local.append(("to_grocery", ref, pantry_refs.pop(key)))
         else:
             ref = add(title)
-        linked.add(ref)
-        entries[task_id] = {"title": title, "name": names[ref], "status": "needsAction", "item_id": ref}
+        linked[task_id] = ref
+        entries[task_id] = {"title": title, "status": "needsAction"}
 
-    covered = {normalize(names[ref]) for ref in linked} | active
+    def rows(primary):
+        return [primary, *(ref for ref in matching(normalize(names[primary])) if ref != primary)]
+
+    for task_id, primary in linked.items():
+        entries[task_id] |= {"name": names[primary], "item_ids": rows(primary)}
+    covered = {normalize(names[ref]) for ref in linked.values()} | active
     for ref, name in names.items():
         if normalize(name) not in covered:
             covered.add(normalize(name))
-            remote.append(("insert", None, name, ref))
+            remote.append(("insert", None, name, rows(ref)))
     return entries, local, remote
 
 
 def push_changes(api: TasksApi, tasklist_id: str, changes: list[tuple], entries: dict, pushed: dict) -> None:
     """Write to Google Tasks, recording each completed write in `pushed`."""
-    for action, task_id, title, ref in changes:
-        entry = {"title": title, "name": title, "status": "needsAction", "item_id": ref}
+    for action, task_id, title, refs in changes:
+        entry = {"title": title, "name": title, "status": "needsAction", "item_ids": refs}
         if action == "insert":
             task_id = api.insert(tasklist_id, title)
         elif action == "rename":
@@ -289,8 +294,7 @@ def apply_changes(db: DB, user_id: int, items: dict, changes: list[tuple], entri
             item.name, item.simple_id = name, normalize(name)
     db.flush()
     for entry in entries.values():
-        if entry["item_id"] in created:
-            entry["item_id"] = created[entry["item_id"]].id
+        entry["item_ids"] = [created[ref].id if ref in created else ref for ref in entry["item_ids"]]
 
 
 def local_state(items: dict) -> dict:
