@@ -76,6 +76,8 @@ export type Recipe = Required<RecipeInput> & {
 export type MealPlan = { id: number; scheduled_date: string; recipe: Recipe };
 export type KeepLists = { pantry: string; grocery: string; mains: string };
 export type KeepConfig = { configured: boolean; lists: KeepLists; mains: string[]; last_synced_at: string | null };
+export type KeepRemoteList = { id: string; title: string };
+export type KeepRemoteListsResponse = { lists: KeepRemoteList[] };
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {

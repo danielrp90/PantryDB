@@ -106,6 +106,9 @@ legend { margin-bottom: .55rem; font-weight: 650; }
 .actions a, .section-heading a { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; padding: .5rem .65rem; }
 .decision-actions, .panel > label + .actions, .recipe-card .actions { margin-top: .8rem; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); align-items: end; gap: .65rem; width: 100%; }
+.keep-list-form { align-items: start; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); }
+.keep-list-form > .actions { grid-column: 1 / -1; }
+button.keep-list-load[aria-disabled="true"] { cursor: default; filter: none; opacity: .55; }
 .decision-card form { margin-top: .8rem; }
 .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: .65rem; }
 .summary { display: flex; gap: 1rem 2rem; align-items: center; flex-wrap: wrap; margin-bottom: .8rem; background: #f3ebd5; }
@@ -126,15 +129,16 @@ legend { margin-bottom: .55rem; font-weight: 650; }
 .setup-guide { border: 1px solid var(--line); border-radius: .5rem; }
 .setup-guide summary { min-height: 44px; padding: .62rem .8rem; cursor: pointer; color: var(--green); font-weight: 650; }
 .setup-guide[open] { padding-bottom: .75rem; }
+.setup-guide-intro { margin: .25rem .8rem .65rem; }
 .setup-steps { margin: 0; padding-inline: 1.5rem .4rem; line-height: 1.5; }
 .setup-guide .setup-steps { margin: .25rem .8rem 0; }
 .setup-steps li + li { margin-top: .65rem; }
 .setup-steps a { display: inline-flex; align-items: center; max-width: 100%; min-width: 44px; min-height: 44px; }
-.setup-origin {
+.setup-origin, .setup-command {
   display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .6rem; margin-top: .4rem;
   padding: .4rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--soft);
 }
-.setup-origin code { min-width: 0; flex: 1 1 10rem; }
+.setup-origin code, .setup-command code { min-width: 0; flex: 1 1 10rem; overflow-wrap: anywhere; }
 .setup-copy-status:not(:empty) { margin-top: .35rem; }
 .credential-form { padding: .75rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--soft); }
 .credential-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .3rem .5rem; align-items: end; }
