@@ -149,7 +149,15 @@ def run_sync(db: DB, user: CurrentUser, adapter: KeepAdapter):
             return KeepRunOut(status=result.status, message=result.message)
         state = get_state(db, user_id)
         items = get_local_items(db, user_id, lock=True)
-        if state.lists != lists.model_dump() or local_snapshot(state, items) != snapshot:
+        same_cursor = (
+            state.lists == lists.model_dump()
+            and state.snapshot == snapshot.cursor
+            and state.last_synced_at == snapshot.last_synced_at
+        )
+        if not same_cursor or local_snapshot(state, items) != snapshot:
+            if same_cursor and result.snapshot.retry_cursor is not None:
+                state.snapshot = result.snapshot.retry_cursor
+                db.commit()
             raise HTTPException(409, "Local lists changed during Google Keep sync. Try syncing again.")
         apply_snapshot(db, user_id, items, result.snapshot)
     except IntegrationUnavailable as exc:

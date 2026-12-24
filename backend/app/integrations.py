@@ -7,7 +7,7 @@ user-facing error. FastAPI's dependency hooks are also usable in tests.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 
@@ -74,12 +74,15 @@ class KeepSyncSnapshot(BaseModel):
     Retain existing refs for edits and check-off transfers; omit a ref for new
     items and omit an entry entirely for deletions. Do not reuse a ref. The
     cursor is persisted by PantryDB and must not contain credentials.
+    A retry cursor acknowledges only completed remote deletions if the local
+    merge is rejected and the original cursor is still current.
     """
 
     pantry: list[KeepItem] = Field(default_factory=list)
     grocery: list[KeepItem] = Field(default_factory=list)
     mains: list[Name] = Field(default_factory=list)
     cursor: dict[str, JsonValue] = Field(default_factory=dict)
+    retry_cursor: dict[str, JsonValue] | None = None
     last_synced_at: datetime | None = None
 
 
@@ -166,6 +169,10 @@ class StubGroceryProvider:
 class _KeepRow(BaseModel):
     name: Name
     checked: bool
+    local_ids: list[int] | None = None
+
+    def same_remote_state(self, other: _KeepRow) -> bool:
+        return self.name == other.name and self.checked == other.checked
 
 
 class _KeepListCursor(BaseModel):
@@ -178,6 +185,16 @@ _OTHER_KEEP_LIST: dict[ListName, ListName] = {"grocery": "pantry", "pantry": "gr
 
 def _keep_destination(source: ListName, row: _KeepRow) -> ListName:
     return _OTHER_KEEP_LIST[source] if row.checked else source
+
+
+def _unchanged_local_item(item: KeepItem, local_ids: set[int] | None, last_synced_at: datetime | None) -> bool:
+    if item.updated_at is None or last_synced_at is None:
+        return False
+    updated_at = item.updated_at.replace(tzinfo=item.updated_at.tzinfo or timezone.utc)
+    synced_at = last_synced_at.replace(tzinfo=last_synced_at.tzinfo or timezone.utc)
+    return updated_at <= synced_at and (
+        local_ids is None or (item.ref is not None and item.ref.id in local_ids)
+    )
 
 
 class GKeepSyncClient:
@@ -248,12 +265,14 @@ class GKeepSyncClient:
                     duplicates[role].setdefault(key, []).append(item)
                 else:
                     items[key] = item
-        cursor: dict[str, _KeepListCursor] = {}
+        cursor: dict[ListName, _KeepListCursor] = {}
         previous = snapshot.cursor.get("keep_lists")
         previous = previous if isinstance(previous, dict) else {}
+        prior_cursors: dict[ListName, _KeepListCursor] = {}
+        pushed_deletions: dict[ListName, set[str]] = {}
         changed = False
         remote: list[tuple[ListName, ListItem, _KeepRow, _KeepRow | None]] = []
-        removed: set[tuple[ListName, str]] = set()
+        removed: dict[tuple[ListName, str], list[_KeepRow]] = {}
         for role in _OTHER_KEEP_LIST:
             if role not in notes:
                 continue
@@ -261,6 +280,8 @@ class GKeepSyncClient:
             old = _KeepListCursor.model_validate(previous[role]) if role in previous else None
             cursor[role] = _KeepListCursor(note_id=note.id)
             prior = old.rows if old and old.note_id == note.id else {}
+            if old and old.note_id == note.id:
+                prior_cursors[role] = old
             present = set()
             for item in note.items:
                 if item.trashed:
@@ -273,14 +294,28 @@ class GKeepSyncClient:
                 remote.append((role, item, row, prior.get(item.id)))
             for item_id, row in prior.items():
                 if not row.checked and item_id not in present:
-                    removed.add((role, normalize(row.name)))
+                    removed.setdefault((role, normalize(row.name)), []).append(row)
 
         observed = {(_keep_destination(role, row), normalize(row.name)) for role, _, row, _ in remote}
-        for destination, key in removed - observed:
-            local[destination].pop(key, None)
-            duplicates[destination].pop(key, None)
+        for destination, key in removed.keys() - observed:
+            prior_rows = removed[destination, key]
+            local_ids = (
+                {item_id for row in prior_rows for item_id in (row.local_ids or [])}
+                if all(row.local_ids is not None for row in prior_rows) else None
+            )
+            entries = [local[destination].pop(key)] if key in local[destination] else []
+            entries.extend(duplicates[destination].pop(key, []))
+            survivors = [
+                item for item in entries if not _unchanged_local_item(item, local_ids, snapshot.last_synced_at)
+            ]
+            if survivors:
+                local[destination][key], *extras = survivors
+                if extras:
+                    duplicates[destination][key] = extras
 
-        for role, item, row, prior in sorted(remote, key=lambda entry: entry[3] is None or entry[2] == entry[3]):
+        for role, item, row, prior in sorted(
+            remote, key=lambda entry: entry[3] is None or entry[2].same_remote_state(entry[3]),
+        ):
             destination = _keep_destination(role, row)
             other = _OTHER_KEEP_LIST[destination]
             key = normalize(row.name)
@@ -288,7 +323,7 @@ class GKeepSyncClient:
                 cursor[role].rows[item.id] = row
                 continue
 
-            if prior is not None and row == prior and key not in local[destination]:
+            if prior is not None and row.same_remote_state(prior) and key not in local[destination]:
                 if key in local[other] and (other, key) not in observed and key not in merged[other]:
                     item.checked = not row.checked
                     row.checked = item.checked
@@ -296,11 +331,13 @@ class GKeepSyncClient:
                     changed = True
                 else:
                     item.delete()
+                    if not row.checked:
+                        pushed_deletions.setdefault(role, set()).add(key)
                     changed = True
                     continue
 
             entry = None
-            if prior and row != prior:
+            if prior and not row.same_remote_state(prior):
                 entry = local[_keep_destination(role, prior)].pop(normalize(prior.name), None)
             if entry is None and row.checked and prior is None and (role, key) not in observed:
                 entry = local[role].pop(key, None)
@@ -319,6 +356,26 @@ class GKeepSyncClient:
                     cursor[role].rows[remote_item.id] = _KeepRow(name=item.name, checked=False)
                     changed = True
 
+        for role, state in cursor.items():
+            for row in state.rows.values():
+                destination = _keep_destination(role, row)
+                key = normalize(row.name)
+                entries = [merged[destination][key], *duplicates[destination].get(key, [])]
+                if all(item.ref and item.ref.list_name == destination for item in entries):
+                    row.local_ids = [item.ref.id for item in entries]
+
+        retry_cursor = None
+        if pushed_deletions:
+            retry_lists = dict(previous)
+            for role, keys in pushed_deletions.items():
+                prior = prior_cursors[role]
+                prior.rows = {
+                    item_id: row for item_id, row in prior.rows.items()
+                    if row.checked or normalize(row.name) not in keys
+                }
+                retry_lists[role] = prior.model_dump()
+            retry_cursor = {**snapshot.cursor, "keep_lists": retry_lists}
+
         mains = snapshot.mains
         if "mains" in notes:
             mains = list({
@@ -331,6 +388,7 @@ class GKeepSyncClient:
             grocery=[*merged["grocery"].values(), *(item for group in duplicates["grocery"].values() for item in group)],
             mains=mains,
             cursor={"keep_lists": {role: state.model_dump() for role, state in cursor.items()}},
+            retry_cursor=retry_cursor,
         ), changed
 
 

@@ -1,6 +1,7 @@
 import json
 import subprocess
 from contextlib import contextmanager
+from datetime import timedelta
 from io import StringIO
 from unittest.mock import Mock
 
@@ -240,6 +241,62 @@ def test_network_sync_runs_without_db_transaction_and_detects_concurrent_edits(k
     response = keep_user.post(RUN)
     assert response.status_code == 409
     assert names(keep_user, "grocery") == {"Rice", "Beans"}
+
+
+def test_retry_after_remote_deletion_preserves_concurrent_local_readd(keep_user, keep_api):
+    keep, _ = keep_api
+    note = checklist("Grocery List")
+    keep.all.return_value = [note]
+    original = keep_user.post("/api/grocery", json={"name": "Milk"}).raise_for_status().json()
+    keep_user.post(RUN).raise_for_status()
+    assert [item.text for item in note.items] == ["Milk"]
+    keep_user.delete(f"/api/grocery/{original['id']}").raise_for_status()
+
+    def readd_after_keep_deletes_milk():
+        assert note.items == []
+        with contextmanager(app.dependency_overrides[get_db])() as db:
+            state = db.scalar(select(SyncState))
+            db.add(GroceryItem(
+                id=original["id"], user_id=state.user_id, name="Milk", simple_id="milk",
+                quantity=5, updated_at=state.last_synced_at,
+            ))
+            db.commit()
+
+    keep.sync.side_effect = readd_after_keep_deletes_milk
+    assert keep_user.post(RUN).status_code == 409
+    assert note.items == []
+
+    keep.sync.side_effect = None
+    assert keep_user.post(RUN).raise_for_status().json()["status"] == "synced"
+    [milk] = keep_user.get("/api/grocery").raise_for_status().json()
+    assert (milk["id"], milk["name"], milk["quantity"]) == (original["id"], "Milk", "5.000")
+    assert [item.text for item in note.items] == ["Milk"]
+    assert keep.sync.call_count == 3
+
+
+@pytest.mark.parametrize("change", ["replacement_id", "newer_timestamp"])
+def test_remote_deletion_keeps_local_rows_that_changed_since_sync(keep_user, keep_api, change):
+    keep, _ = keep_api
+    note = checklist("Grocery List")
+    keep.all.return_value = [note]
+    original = keep_user.post("/api/grocery", json={"name": "Milk"}).raise_for_status().json()
+    keep_user.post(RUN).raise_for_status()
+    note.items[0].delete()
+
+    with contextmanager(app.dependency_overrides[get_db])() as db:
+        item = db.get(GroceryItem, original["id"])
+        item.quantity = 5
+        item.updated_at = db.scalar(select(SyncState)).last_synced_at
+        if change == "replacement_id":
+            item.id += 1
+        else:
+            item.updated_at += timedelta(seconds=1)
+        db.commit()
+
+    keep_user.post(RUN).raise_for_status()
+    [milk] = keep_user.get("/api/grocery").raise_for_status().json()
+    assert milk["quantity"] == "5.000"
+    assert [item.text for item in note.items] == ["Milk"]
 
 
 def test_keep_worker_network_deadline_maps_to_502(keep_user, monkeypatch):
