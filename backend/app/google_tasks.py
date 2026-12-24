@@ -110,9 +110,9 @@ def _aware(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
-def _completed_before(task: dict, updated_at: datetime) -> bool:
+def _completed_before(task: dict, created_at: datetime) -> bool:
     try:
-        return _aware(datetime.fromisoformat(task["completed"])) < _aware(updated_at)
+        return _aware(datetime.fromisoformat(task["completed"])) < _aware(created_at)
     except (KeyError, TypeError, ValueError):
         return False
 
@@ -120,7 +120,7 @@ def _completed_before(task: dict, updated_at: datetime) -> bool:
 def plan_sync(tasks: list[dict], prior: dict, grocery: dict, pantry: dict):
     """Merge remote tasks with local lists without touching either.
 
-    `grocery` maps item ID to (name, updated_at), `pantry` maps item ID to name,
+    `grocery` maps item ID to (name, created_at), `pantry` maps item ID to name,
     and `prior` is the last synced state by task ID. Returns the new state, the
     local changes, and the Google Tasks writes still to be made.
     """
@@ -478,7 +478,10 @@ def run_sync(db: DB, user: CurrentUser):
     snapshot, last_synced_at = connection.snapshot, connection.last_synced_at
     items = get_local_items(db, user_id)
     before = local_state(items)
-    grocery = {item_id: (item.name, item.updated_at) for (role, item_id), item in items.items() if role == "grocery"}
+    grocery = {
+        item_id: (item.name, item.created_at or item.updated_at)
+        for (role, item_id), item in items.items() if role == "grocery"
+    }
     pantry = {item_id: item.name for (role, item_id), item in items.items() if role == "pantry"}
     db.rollback()
 

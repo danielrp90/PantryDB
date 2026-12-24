@@ -422,6 +422,21 @@ def test_disconnect_during_sync_is_rejected(connected, google):
     assert connected.get(f"{BASE}/config").json()["connected"] is False
 
 
+def test_price_edit_does_not_undo_a_google_check_off(connected, google):
+    milk = add(connected, "grocery", "Milk")
+    google.add("a", "Milk")
+    google.complete("a")
+    with session() as db:
+        past = datetime.now(timezone.utc) - timedelta(days=1)
+        db.execute(text("UPDATE grocery_items SET created_at = :past"), {"past": past})
+        db.commit()
+    google.tasks["a"]["completed"] = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    connected.patch(f"/api/grocery/{milk}", json={"price": "3.00"}).raise_for_status()
+    sync(connected)
+    assert (names(connected, "grocery"), names(connected, "pantry")) == ([], ["Milk"])
+    assert google.writes == []
+
+
 def test_connections_are_per_user(connected):
     sign_in(connected, "other@example.test")
     config = connected.get(f"{BASE}/config").json()
@@ -459,6 +474,7 @@ def test_migration_0003_is_idempotent_and_drops_rows_that_outlived_a_restore(mon
     config.set_main_option("script_location", str(backend_dir / "alembic"))
     try:
         command.upgrade(config, "head")
+        assert "created_at" in {column["name"] for column in inspect(engine).get_columns("grocery_items")}
         columns = {column["name"] for column in inspect(engine).get_columns("google_tasks_connections")}
         assert columns == set(GoogleTasksConnection.__table__.columns.keys())
         with engine.begin() as conn:

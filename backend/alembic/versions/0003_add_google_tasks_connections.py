@@ -14,6 +14,10 @@ depends_on = None
 
 
 def upgrade() -> None:
+    columns = [] if context.is_offline_mode() else sa.inspect(op.get_bind()).get_columns("grocery_items")
+    if "created_at" not in {column["name"] for column in columns}:
+        op.add_column("grocery_items", sa.Column("created_at", sa.DateTime(timezone=True)))
+        op.execute("UPDATE grocery_items SET created_at = updated_at")
     if context.is_offline_mode() or not sa.inspect(op.get_bind()).has_table("google_tasks_connections"):
         # No foreign key to users: restoring an older backup over this table must be able to replace users.
         op.create_table(
@@ -33,3 +37,4 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_table("google_tasks_connections")
+    op.drop_column("grocery_items", "created_at")

@@ -64,6 +64,7 @@ class PantryItem(ListItem, Base):
 
 class GroceryItem(ListItem, Base):
     __tablename__ = "grocery_items"
+    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=func.now())
 
 
 class SyncState(Base):
