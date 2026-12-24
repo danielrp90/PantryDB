@@ -17,8 +17,9 @@ from app.db import get_db
 from app.integrations import (
     GKeepSyncClient, IntegrationUnavailable, KeepLists, KeepSyncResult, KeepSyncSnapshot, get_keep_client,
 )
+from app.items import transfer
 from app.main import app
-from app.models import GroceryItem, SyncState, User
+from app.models import GroceryItem, PantryItem, SyncState, User
 
 EMAIL = "keeper@example.test"
 TOKEN = "synthetic-db-token"
@@ -272,6 +273,61 @@ def test_retry_after_remote_deletion_preserves_concurrent_local_readd(keep_user,
     assert (milk["id"], milk["name"], milk["quantity"]) == (original["id"], "Milk", "5.000")
     assert [item.text for item in note.items] == ["Milk"]
     assert keep.sync.call_count == 3
+
+
+def test_retry_after_remote_addition_preserves_concurrent_local_deletion(keep_user, keep_api):
+    keep, _ = keep_api
+    note = checklist("Grocery List")
+    keep.all.return_value = [note]
+    original = keep_user.post("/api/grocery", json={"name": "Milk", "quantity": "5"}).raise_for_status().json()
+
+    def delete_after_keep_adds_milk():
+        assert [item.text for item in note.items] == ["Milk"]
+        with contextmanager(app.dependency_overrides[get_db])() as db:
+            db.delete(db.get(GroceryItem, original["id"]))
+            db.commit()
+
+    keep.sync.side_effect = delete_after_keep_adds_milk
+    assert keep_user.post(RUN).status_code == 409
+    assert names(keep_user, "grocery") == set()
+    assert [item.text for item in note.items] == ["Milk"]
+
+    keep.sync.side_effect = None
+    assert keep_user.post(RUN).raise_for_status().json()["status"] == "synced"
+    assert names(keep_user, "grocery") == set()
+    assert note.items == []
+    assert keep.sync.call_count == 2
+
+
+def test_retry_after_remote_checkoff_preserves_concurrent_local_transfer(keep_user, keep_api):
+    keep, _ = keep_api
+    note = checklist("Grocery List")
+    milk = note.add("Milk")
+    tea = note.add("Tea")
+    keep.all.return_value = [note]
+    keep_user.post(RUN).raise_for_status()
+    original = next(item for item in keep_user.get("/api/grocery").json() if item["name"] == "Milk")
+    stock = keep_user.post(f"/api/grocery/{original['id']}/check").raise_for_status().json()
+    tea.delete()
+
+    def move_milk_back_after_keep_checkoff():
+        assert milk.checked
+        with contextmanager(app.dependency_overrides[get_db])() as db:
+            transfer(db, db.get(PantryItem, stock["id"]), GroceryItem)
+            db.commit()
+
+    keep.sync.side_effect = move_milk_back_after_keep_checkoff
+    assert keep_user.post(RUN).status_code == 409
+    assert names(keep_user, "grocery") == {"Milk", "Tea"}
+    assert names(keep_user, "pantry") == set()
+    assert milk.checked
+
+    keep.sync.side_effect = None
+    assert keep_user.post(RUN).raise_for_status().json()["status"] == "synced"
+    assert names(keep_user, "grocery") == {"Milk"}
+    assert names(keep_user, "pantry") == set()
+    assert [(item.text, item.checked) for item in note.items] == [("Milk", False)]
+    assert keep.sync.call_count == 2
 
 
 @pytest.mark.parametrize("change", ["replacement_id", "newer_timestamp"])

@@ -74,7 +74,7 @@ class KeepSyncSnapshot(BaseModel):
     Retain existing refs for edits and check-off transfers; omit a ref for new
     items and omit an entry entirely for deletions. Do not reuse a ref. The
     cursor is persisted by PantryDB and must not contain credentials.
-    A retry cursor acknowledges only completed remote deletions if the local
+    A retry cursor acknowledges only completed remote writes if the local
     merge is rejected and the original cursor is still current.
     """
 
@@ -270,6 +270,7 @@ class GKeepSyncClient:
         previous = previous if isinstance(previous, dict) else {}
         prior_cursors: dict[ListName, _KeepListCursor] = {}
         pushed_deletions: dict[ListName, set[str]] = {}
+        pushed_rows: dict[ListName, set[str]] = {}
         changed = False
         remote: list[tuple[ListName, ListItem, _KeepRow, _KeepRow | None]] = []
         removed: dict[tuple[ListName, str], list[_KeepRow]] = {}
@@ -328,6 +329,7 @@ class GKeepSyncClient:
                     item.checked = not row.checked
                     row.checked = item.checked
                     destination = other
+                    pushed_rows.setdefault(role, set()).add(item.id)
                     changed = True
                 else:
                     item.delete()
@@ -354,6 +356,7 @@ class GKeepSyncClient:
                 if role in notes:
                     remote_item = notes[role].add(item.name)
                     cursor[role].rows[remote_item.id] = _KeepRow(name=item.name, checked=False)
+                    pushed_rows.setdefault(role, set()).add(remote_item.id)
                     changed = True
 
         for role, state in cursor.items():
@@ -365,15 +368,18 @@ class GKeepSyncClient:
                     row.local_ids = [item.ref.id for item in entries]
 
         retry_cursor = None
-        if pushed_deletions:
+        if pushed_deletions or pushed_rows:
             retry_lists = dict(previous)
-            for role, keys in pushed_deletions.items():
-                prior = prior_cursors[role]
-                prior.rows = {
+            for role in pushed_deletions.keys() | pushed_rows.keys():
+                state = cursor[role]
+                prior = prior_cursors.get(role) or _KeepListCursor(note_id=state.note_id)
+                deleted_keys = pushed_deletions.get(role, set())
+                rows = {
                     item_id: row for item_id, row in prior.rows.items()
-                    if row.checked or normalize(row.name) not in keys
+                    if row.checked or normalize(row.name) not in deleted_keys
                 }
-                retry_lists[role] = prior.model_dump()
+                rows.update({item_id: state.rows[item_id] for item_id in pushed_rows.get(role, set())})
+                retry_lists[role] = _KeepListCursor(note_id=state.note_id, rows=rows).model_dump()
             retry_cursor = {**snapshot.cursor, "keep_lists": retry_lists}
 
         mains = snapshot.mains
