@@ -1215,6 +1215,25 @@ describe('settings', () => {
     expect(startConfig).toHaveBeenCalledTimes(3);
   });
 
+  it('distinguishes duplicate Tasks titles, untitled lists, and matching ID suffixes', async () => {
+    await openChecklist({
+      'GET /sync/tasks/config': success(connectedTasks),
+      'GET /sync/tasks/lists': success({ lists: [
+        { id: 'content-abc123', title: 'Groceries' }, { id: 'x12', title: 'Groceries' },
+        { id: 'untitled-abc123', title: '' }, { id: 'other-abc123', title: 'Untitled list' },
+        { id: 'weekend', title: 'Weekend' },
+      ] }),
+    });
+    const panel = tasksPanel();
+    fireEvent.click(await panel.findByRole('button', { name: 'Load Tasks lists' }));
+    const picker = within(await panel.findByRole('combobox', { name: 'Google Tasks grocery list' }));
+    expect(picker.getByRole('option', { name: 'Groceries (abc123)' })).toHaveValue('content-abc123');
+    expect(picker.getByRole('option', { name: 'Groceries (x12)' })).toHaveValue('x12');
+    expect(picker.getByRole('option', { name: 'Untitled list (untitled-abc123)' })).toHaveValue('untitled-abc123');
+    expect(picker.getByRole('option', { name: 'Untitled list (other-abc123)' })).toHaveValue('other-abc123');
+    expect(picker.getByRole('option', { name: 'Weekend' })).toHaveValue('weekend');
+  });
+
   it('explains when a connected account has no lists and allows refreshing', async () => {
     await openChecklist({
       'GET /sync/tasks/config': success(connectedTasks), 'GET /sync/tasks/lists': success({ lists: [] }),

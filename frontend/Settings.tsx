@@ -56,6 +56,24 @@ function tasksRequestFailure(failure: unknown) {
   return integrationRequestFailure(failure, [403, 409, 422, 502, 503]);
 }
 
+function tasksListOptions(lists: GoogleTasksRemoteList[]) {
+  const idsByLabel = new Map<string, string[]>();
+  const options = lists.map(({ id, title }) => {
+    const label = title || 'Untitled list';
+    const ids = idsByLabel.get(label);
+    if (ids) ids.push(id);
+    else idsByLabel.set(label, [id]);
+    return { id, label };
+  });
+  return options.map(({ id, label }) => {
+    const ids = idsByLabel.get(label);
+    if (!ids || ids.length === 1) return { id, label };
+    const suffix = id.slice(-6);
+    const ambiguous = ids.some((other) => other !== id && other.slice(-6) === suffix);
+    return { id, label: `${label} (${ambiguous ? id : suffix})` };
+  });
+}
+
 function SetupBadge({ status, children }: { status: CheckStatus['status']; children: string }) {
   return <span className="setup-badge" data-status={status}>{children}</span>;
 }
@@ -503,7 +521,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
             <label>Google Tasks grocery list
               <select value={tasksSelection} disabled={busy} onChange={(event) => setTasksSelection(event.currentTarget.value)}>
                 <option value="">Choose a list…</option>
-                {tasksLists.map(({ id, title }) => <option key={id} value={id}>{title || 'Untitled list'}</option>)}
+                {tasksListOptions(tasksLists).map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
               </select>
             </label>
             <div className="actions"><button disabled={busy || !selectedTasksList}>Save grocery list</button></div>
