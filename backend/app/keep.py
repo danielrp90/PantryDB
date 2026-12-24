@@ -9,7 +9,7 @@ from .app_settings import get_merged_config
 from .auth import CurrentUser
 from .db import DB
 from .integrations import (
-    GKeepSyncClient, IntegrationUnavailable, KeepItem, KeepItemRef, KeepLists, KeepListTitles,
+    GKeepSyncClient, IntegrationUnavailable, KeepChecklist, KeepItem, KeepItemRef, KeepLists, KeepListTitles,
     KeepSyncClient, KeepSyncSnapshot, Name, get_keep_client,
 )
 from .items import normalize, owned_items, transfer
@@ -39,6 +39,10 @@ class KeepRunOut(BaseModel):
     status: Literal["synced", "not_configured"]
     message: str
     last_synced_at: datetime | None = None
+
+
+class KeepChecklistsOut(BaseModel):
+    lists: list[KeepChecklist]
 
 
 def configuration(user: User, state: SyncState | None, adapter: KeepAdapter):
@@ -106,6 +110,19 @@ def apply_snapshot(db: DB, user_id: int, items: dict, snapshot: KeepSyncSnapshot
 @router.get("/config", response_model=KeepConfig, summary="Get Keep configuration and sync status")
 def read_config(db: DB, user: CurrentUser, adapter: KeepAdapter):
     return configuration(user, db.get(SyncState, user.id), adapter)
+
+
+@router.get("/lists", response_model=KeepChecklistsOut, summary="List Google Keep checklist titles",
+            responses={502: {"description": "Google Keep is not configured or could not be reached"}})
+def read_checklists(db: DB, user: CurrentUser, adapter: KeepAdapter):
+    email = user.email
+    db.rollback()
+    if not adapter.is_configured(email):
+        raise HTTPException(502, "Google Keep is not configured for this account.")
+    try:
+        return KeepChecklistsOut(lists=adapter.checklists(email))
+    except IntegrationUnavailable as exc:
+        raise HTTPException(502, "Could not load Google Keep lists. Try again or check the adapter configuration.") from exc
 
 
 @router.put("/config", response_model=KeepConfig, summary="Set the three Google Keep list titles")

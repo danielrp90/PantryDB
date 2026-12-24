@@ -86,6 +86,11 @@ class KeepSyncSnapshot(BaseModel):
     last_synced_at: datetime | None = None
 
 
+class KeepChecklist(BaseModel):
+    id: str
+    title: Name
+
+
 class KeepSyncResult(BaseModel):
     status: Literal["not_configured", "synced"]
     message: str
@@ -129,6 +134,8 @@ class KeepSyncClient(Protocol):
     """Synchronize Google Keep for one account without receiving database access."""
 
     def is_configured(self, user_email: str) -> bool: ...
+
+    def checklists(self, user_email: str) -> list[KeepChecklist]: ...
 
     def sync(
         self, user_email: str, lists: KeepLists, snapshot: KeepSyncSnapshot,
@@ -208,6 +215,16 @@ class GKeepSyncClient:
             and self.config.keep_email.casefold() == user_email.strip().casefold()
         )
 
+    def checklists(self, user_email: str) -> list[KeepChecklist]:
+        if not self.is_configured(user_email):
+            raise IntegrationUnavailable("Google Keep is not configured.")
+        try:
+            from .keep_worker import run_keep_checklists
+
+            return run_keep_checklists(self.config.keep_email, self.config.keep_master_token)
+        except Exception:
+            raise IntegrationUnavailable("Google Keep lists could not be loaded.") from None
+
     def sync(
         self, user_email: str, lists: KeepLists, snapshot: KeepSyncSnapshot,
     ) -> KeepSyncResult:
@@ -221,6 +238,27 @@ class GKeepSyncClient:
             raise IntegrationUnavailable("Google Keep sync could not be completed.") from None
 
         return KeepSyncResult(status="synced", message="Google Keep sync completed.", snapshot=merged)
+
+    @staticmethod
+    def _checklists(email: str, master_token: str) -> list[KeepChecklist]:
+        import gkeepapi
+
+        keep = gkeepapi.Keep()
+        keep.authenticate(email, master_token)
+        found = sorted(
+            (
+                KeepChecklist(id=note.id, title=title)
+                for note in keep.all()
+                if isinstance(note, gkeepapi.node.List)
+                and not (note.trashed or note.deleted or note.archived)
+                and 0 < len(title := note.title.strip()) <= 200
+            ),
+            key=lambda entry: (entry.title.casefold(), entry.id),
+        )
+        unique: dict[str, KeepChecklist] = {}
+        for entry in found:
+            unique.setdefault(entry.title.casefold(), entry)
+        return list(unique.values())
 
     @classmethod
     def _sync(cls, email: str, master_token: str, lists: KeepLists, snapshot: KeepSyncSnapshot) -> KeepSyncSnapshot:
