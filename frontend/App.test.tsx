@@ -1150,6 +1150,19 @@ describe('settings', () => {
     expect(config).toHaveBeenCalledTimes(3);
   });
 
+  it('starts OAuth for a connected Tasks account without disconnecting or clearing its saved list', async () => {
+    const { api } = await openChecklist({
+      'GET /sync/tasks/config': success({ ...connectedTasks, tasklist_id: tasksList.id, tasklist_title: tasksList.title }),
+      'GET /sync/tasks/oauth/start': success({ auth_url: '#mock-google-consent', redirect_uri: tasksConfig.redirect_uri }),
+    });
+    const panel = tasksPanel();
+    fireEvent.click(await panel.findByRole('button', { name: 'Reconnect Google Tasks' }));
+    await waitFor(() => expect(window.location.hash).toBe('#mock-google-consent'));
+    expect(api.request('/sync/tasks/oauth/start', 'GET')).toBeDefined();
+    expect(api.request('/sync/tasks/connection', 'DELETE')).toBeUndefined();
+    expect(panel.getByText('Grocery list: Household groceries')).toBeInTheDocument();
+  });
+
   it('loads lists, saves the chosen ID and title, syncs from the checklist, and disconnects', async () => {
     let config = connectedTasks;
     const startConfig = vi.fn<Handler>(() => [200, config]);

@@ -493,6 +493,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
             {canLoadTasks && <button className="secondary" disabled={busy} onClick={loadTasksLists}>
               {tasksAction === 'load' ? 'Loading Tasks lists…' : tasksLists ? 'Refresh Tasks lists' : 'Load Tasks lists'}
             </button>}
+            {canLoadTasks && <button className="secondary" disabled={busy} onClick={connectTasks}>Reconnect Google Tasks</button>}
             <button className="secondary danger" disabled={busy} onClick={disconnectTasks}>Disconnect</button>
           </div>
           {canLoadTasks && tasksLists?.length === 0 && <p className="muted" role="status">
