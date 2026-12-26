@@ -9,4 +9,4 @@ psycopg[binary]==3.2.10
 pydantic-settings==2.10.1
 PyJWT==2.15.0
 SQLAlchemy==2.0.43
-uvicorn==0.35.0
+uvicorn==0.58.0
