@@ -66,7 +66,7 @@ def test_restoring_0001_with_settings_table_reapplies_0002(monkeypatch):
                 assert conn.execute(text("SELECT key, value FROM app_settings ORDER BY key")).all() == [
                     ("bootstrap_completed", "true"), ("themealdb_enabled", "true"),
                 ]
-                assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0003"
+                assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0004"
     finally:
         engine.dispose()
 
@@ -86,7 +86,7 @@ def test_encryption_uses_config_key_or_jwt_secret(monkeypatch):
         decrypt_value(independent)
 
 
-def test_bootstrap_validates_and_claims_once(client, monkeypatch):
+def test_bootstrap_validates_and_locks_after_first_sign_in(client, monkeypatch):
     monkeypatch.setattr(settings, "dev_auth_enabled", False)
     assert client.get(CONFIG).json()["bootstrap_available"] is True
     assert client.post(BOOTSTRAP, json={"google_client_id": "not-google"}).status_code == 422
@@ -94,10 +94,9 @@ def test_bootstrap_validates_and_claims_once(client, monkeypatch):
     result = client.post(BOOTSTRAP, json={"google_client_id": GOOGLE_ID, "allowed_emails": EMAIL})
     assert result.status_code == 200
     assert result.json() == {
-        "google_client_id": GOOGLE_ID, "allowed_emails_configured": True, "bootstrap_available": False,
+        "google_client_id": GOOGLE_ID, "allowed_emails_configured": True, "bootstrap_available": True,
     }
     assert EMAIL not in result.text
-    assert client.post(BOOTSTRAP, json={"google_client_id": NEXT_GOOGLE_ID}).status_code == 409
     assert client.get(CONFIG).json()["google_client_id"] == GOOGLE_ID
     assert client.get("/api/setup/status").json()["auth"] == {
         "google_configured": True, "dev_auth_enabled": False, "allowed_emails_configured": True,
@@ -112,7 +111,11 @@ def test_bootstrap_validates_and_claims_once(client, monkeypatch):
 
     monkeypatch.setattr(auth.id_token, "verify_oauth2_token", verify)
     assert client.post("/api/auth/google", json={"credential": "denied@example.test"}).status_code == 403
+    assert client.get(CONFIG).json()["bootstrap_available"] is True
     assert client.post("/api/auth/google", json={"credential": EMAIL.upper()}).status_code == 200
+    assert client.get(CONFIG).json()["bootstrap_available"] is False
+    assert client.post(BOOTSTRAP, json={"google_client_id": NEXT_GOOGLE_ID}).status_code == 409
+    assert client.get(CONFIG).json()["google_client_id"] == GOOGLE_ID
     assert client.put(CREDENTIALS, json={"google_client_id": None}).json()["google_client_id"] == ""
     with contextmanager(app.dependency_overrides[get_db])() as db:
         db.execute(delete(User))
@@ -121,24 +124,94 @@ def test_bootstrap_validates_and_claims_once(client, monkeypatch):
     assert client.post(BOOTSTRAP, json={"google_client_id": GOOGLE_ID}).status_code == 409
 
 
-@pytest.mark.parametrize("blocker", ["existing-user", "env", "db"])
+@pytest.mark.parametrize("blocker", ["existing-user", "env"])
 def test_bootstrap_rejects_existing_setup(client, monkeypatch, blocker):
     monkeypatch.setattr(settings, "dev_auth_enabled", False)
     if blocker == "existing-user":
         with contextmanager(app.dependency_overrides[get_db])() as db:
             db.add(User(subject="existing-user", email=EMAIL, name="Existing"))
             db.commit()
-    elif blocker == "env":
+    else:
         monkeypatch.setenv("GOOGLE_CLIENT_ID", NEXT_GOOGLE_ID)
         with contextmanager(app.dependency_overrides[get_db])() as db:
             save_settings(db, {"google_client_id": ""})
             db.commit()
-    else:
-        with contextmanager(app.dependency_overrides[get_db])() as db:
-            save_settings(db, {"google_client_id": NEXT_GOOGLE_ID})
-            db.commit()
     assert client.get(CONFIG).json()["bootstrap_available"] is False
     assert client.post(BOOTSTRAP, json={"google_client_id": GOOGLE_ID}).status_code == 409
+
+
+def test_bootstrap_can_be_corrected_until_someone_signs_in(client, monkeypatch):
+    monkeypatch.setattr(settings, "dev_auth_enabled", False)
+    typo = "typo@example.test"
+    client.post(BOOTSTRAP, json={"google_client_id": GOOGLE_ID, "allowed_emails": typo}).raise_for_status()
+
+    def verify(credential, _request, audience):
+        if audience != NEXT_GOOGLE_ID:
+            raise ValueError("unregistered client")
+        return {"email": credential, "email_verified": True, "sub": credential}
+
+    monkeypatch.setattr(auth.id_token, "verify_oauth2_token", verify)
+    login = {"credential": EMAIL}
+    assert client.post("/api/auth/google", json=login).status_code == 401
+
+    fixed = client.post(BOOTSTRAP, json={"google_client_id": NEXT_GOOGLE_ID})
+    assert fixed.status_code == 200
+    assert fixed.json()["allowed_emails_configured"] is True
+    assert client.post("/api/auth/google", json=login).status_code == 403
+    assert client.get(CONFIG).json()["bootstrap_available"] is True
+
+    cleared = client.post(BOOTSTRAP, json={"google_client_id": NEXT_GOOGLE_ID, "allowed_emails": ""})
+    assert cleared.json()["allowed_emails_configured"] is False
+    client.post(BOOTSTRAP, json={"google_client_id": NEXT_GOOGLE_ID, "allowed_emails": EMAIL}).raise_for_status()
+    assert client.post("/api/auth/google", json=login).status_code == 200
+    assert client.post(BOOTSTRAP, json={"google_client_id": GOOGLE_ID, "allowed_emails": ""}).status_code == 409
+    config = client.get(CONFIG).json()
+    assert config["google_client_id"] == NEXT_GOOGLE_ID and config["allowed_emails_configured"] is True
+
+
+@pytest.mark.parametrize(("change", "status"), [
+    ({"google_client_id": NEXT_GOOGLE_ID}, 401),
+    ({"google_client_id": GOOGLE_ID, "allowed_emails": "other@example.test"}, 403),
+])
+def test_sign_in_does_not_lock_settings_replaced_during_verification(client, monkeypatch, change, status):
+    monkeypatch.setattr(settings, "dev_auth_enabled", False)
+    client.post(BOOTSTRAP, json={"google_client_id": GOOGLE_ID}).raise_for_status()
+
+    def verify(*_):
+        client.post(BOOTSTRAP, json=change).raise_for_status()
+        return {"email": EMAIL, "email_verified": True, "sub": "stale"}
+
+    monkeypatch.setattr(auth.id_token, "verify_oauth2_token", verify)
+    assert client.post("/api/auth/google", json={"credential": "stale"}).status_code == status
+    assert client.get(CONFIG).json()["bootstrap_available"] is True
+
+
+@pytest.mark.parametrize(("has_user", "client_id", "locked"), [
+    (False, GOOGLE_ID, False),
+    (False, "", True),
+    (True, GOOGLE_ID, True),
+])
+def test_upgrade_reopens_only_unused_bootstrap_claims(monkeypatch, has_user, client_id, locked):
+    engine = create_engine("sqlite://")
+    monkeypatch.setattr(db, "engine", engine)
+    backend_dir = Path(__file__).resolve().parents[1]
+    config = Config(backend_dir / "alembic.ini")
+    config.set_main_option("script_location", str(backend_dir / "alembic"))
+    try:
+        command.upgrade(config, "0003")
+        with engine.begin() as conn:
+            if has_user:
+                conn.execute(text("INSERT INTO users (subject, email, name) VALUES ('old', 'old@example.test', 'Old')"))
+            conn.execute(text(
+                "INSERT INTO app_settings (key, value, is_secret) "
+                "VALUES ('bootstrap_completed', 'true', false), ('google_client_id', :id, false)"
+            ), {"id": client_id})
+        command.upgrade(config, "head")
+        with engine.connect() as conn:
+            lock = conn.scalar(text("SELECT value FROM app_settings WHERE key = 'bootstrap_completed'"))
+            assert (lock == "true") is locked
+    finally:
+        engine.dispose()
 
 
 def test_bootstrap_rejects_demo_mode_without_any_users(client, monkeypatch):

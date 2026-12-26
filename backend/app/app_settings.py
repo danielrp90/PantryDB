@@ -150,11 +150,8 @@ def is_bootstrap_available(db: Session) -> bool:
     if settings.dev_auth_enabled or google_client_id_default():
         return False
     try:
-        blockers = db.execute(select(AppSetting.key).where(
-            (AppSetting.key == BOOTSTRAP_LOCK)
-            | ((AppSetting.key == "google_client_id") & (AppSetting.value != ""))
-        ).limit(1)).first()
-        return blockers is None and db.execute(select(User.id).limit(1)).first() is None
+        lock = db.execute(select(AppSetting.key).where(AppSetting.key == BOOTSTRAP_LOCK)).first()
+        return lock is None and db.execute(select(User.id).limit(1)).first() is None
     except SQLAlchemyError:
         if isinstance(db, Session):
             db.rollback()
@@ -165,25 +162,24 @@ def _insert(db: Session):
     return postgres_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
 
 
-def close_bootstrap(db: Session) -> bool:
+def close_bootstrap(db: Session) -> None:
     statement = _insert(db)(AppSetting).values(key=BOOTSTRAP_LOCK, value="true", is_secret=False)
-    claimed = db.execute(statement.on_conflict_do_nothing(index_elements=[AppSetting.key]).returning(AppSetting.key))
-    return claimed.scalar_one_or_none() is not None
+    db.execute(statement.on_conflict_do_nothing(index_elements=[AppSetting.key]))
 
 
 def lock_bootstrap(db: Session) -> None:
     if db.get_bind().dialect.name == "postgresql":
-        # Serialize claims with other claims and user creation until the transaction commits.
+        # Serialize sign-in settings claims with each other and with user creation until the transaction commits.
         db.execute(text("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE"))
 
 
-def claim_bootstrap(db: Session, google_client_id: str, allowed_emails: str) -> bool:
+def claim_bootstrap(db: Session, updates: dict[str, str]) -> bool:
     if settings.dev_auth_enabled or google_client_id_default():
         return False
     lock_bootstrap(db)
-    if not is_bootstrap_available(db) or not close_bootstrap(db):
+    if not is_bootstrap_available(db):
         return False
-    save_settings(db, {"google_client_id": google_client_id, "allowed_emails": allowed_emails})
+    save_settings(db, updates)
     return True
 
 

@@ -125,7 +125,7 @@ class BootstrapIn(BaseModel):
 class BootstrapOut(BaseModel):
     google_client_id: str
     allowed_emails_configured: bool
-    bootstrap_available: Literal[False] = False
+    bootstrap_available: Literal[True] = True
 
 
 class CredentialsIn(BaseModel):
@@ -240,7 +240,7 @@ def test_provider(provider: SetupProviderName, user: CurrentUser, checker: Check
 
 @credentials_router.post("/setup/bootstrap", response_model=BootstrapOut, summary="Configure first-run sign-in")
 def bootstrap(payload: BootstrapIn, db: DB):
-    if not claim_bootstrap(db, payload.google_client_id, payload.allowed_emails):
+    if not claim_bootstrap(db, payload.model_dump(exclude_unset=True)):
         raise HTTPException(409, "Initial setup has already been completed.")
     db.commit()
     config = get_merged_config(db)

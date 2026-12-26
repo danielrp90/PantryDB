@@ -156,11 +156,26 @@ Check = {provider: SetupProviderName, configured: bool,
 configured; optional integrations do not block readiness.
 
 When `bootstrap_available` is true, `POST /api/setup/bootstrap` takes a
-`google_client_id` and a comma-separated `allowed_emails` string. It is
-unauthenticated, so keep the instance private until the first setup is
-complete. A successful claim locks bootstrap permanently. An existing user
-or preconfigured Google client ID also blocks bootstrap, as does
-`DEV_AUTH_ENABLED=true`.
+`google_client_id` and an optional comma-separated `allowed_emails` string.
+It is unauthenticated, so keep the instance private until the first sign-in.
+The request can be repeated to correct either value until an account signs in;
+`GET /api/config` then reports both a `google_client_id` and
+`bootstrap_available: true`. On a repeat request, omitting `allowed_emails`
+keeps the saved list and `""` clears it.
+
+```text
+POST /api/setup/bootstrap (no session)
+{google_client_id: string, allowed_emails?: string}
+200 {google_client_id: string, allowed_emails_configured: bool, bootstrap_available: true}
+409 {detail: "Initial setup has already been completed."}
+422 {detail: [{loc, msg, type}]}
+```
+
+The first successful sign-in locks bootstrap permanently. A rejected Google
+credential or a disallowed email does not. `POST /api/auth/google` returns
+401 if the client ID changes while it is verifying a credential. A
+preconfigured `GOOGLE_CLIENT_ID` and `DEV_AUTH_ENABLED=true` also block
+bootstrap.
 
 Signed-in users can read credential status with `GET /api/setup/credentials`.
 To write with `PUT /api/setup/credentials`, a Google account must be

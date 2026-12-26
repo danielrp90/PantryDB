@@ -141,6 +141,12 @@ def google_login(payload: GoogleLogin, response: Response, db: DB):
         raise HTTPException(401, "Invalid Google credential.") from exc
     if claims.get("email_verified") is not True or not claims.get("sub") or not claims.get("email"):
         raise HTTPException(401, "Google account email could not be verified.")
+    # Bootstrap may have replaced the settings while Google was verifying the token.
+    db.rollback()
+    lock_bootstrap(db)
+    audience, config = config.google_client_id, get_merged_config(db)
+    if config.google_client_id != audience:
+        raise HTTPException(401, "Sign-in settings changed. Reload and try again.")
     if not email_allowed(claims["email"], config):
         raise HTTPException(403, "This Google account is not allowed to sign in.")
     name = claims.get("name") or claims["email"]
