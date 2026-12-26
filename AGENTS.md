@@ -71,7 +71,7 @@ Calendar; configure and authorize those integrations separately.
   the Vite proxy to `/api/`, added a warning before deleting recipes with
   scheduled meals, and made the app clear stale decisions and quotes after
   a normalized name change.
-- **Google Assistant / Google Keep Sync:** Daniel's grocery list lives in
+- **Google Assistant / Google Keep Sync:** The user's grocery list lives in
   Google Assistant / Google Keep. Sync `Grocery List`, `Pantry List`, and
   `MealPlannerMains` from Settings. Keep item IDs and the last synced state
   detect inventory changes.
