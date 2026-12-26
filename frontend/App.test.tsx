@@ -1,8 +1,8 @@
 import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { App } from './App';
-import type { GoogleTasksConfig, Item, ItemInput, ListName, MealPlan, Product, ProviderCheck, Recipe, RuntimeConfig, SetupCredentials, SetupProvider, SetupStatus } from './api';
+import type { BootstrapResponse, GoogleTasksConfig, Item, ItemInput, ListName, MealPlan, Product, ProviderCheck, Recipe, RuntimeConfig, SetupCredentials, SetupProvider, SetupStatus } from './api';
 
 const user = { id: 9, name: 'Daniel', email: 'daniel@example.com' };
 const item = (id: number, name: string, fields: Partial<Item> = {}): Item => ({
@@ -41,7 +41,8 @@ const tasksConfig: GoogleTasksConfig = {
 };
 const bootstrapConfig = { ...runtimeConfig, dev_auth_enabled: false, bootstrap_available: true };
 const googleClientId = 'example-client.apps.googleusercontent.com';
-const bootstrapResponse = { google_client_id: googleClientId, allowed_emails_configured: true, bootstrap_available: false };
+const bootstrapResponse: BootstrapResponse = { google_client_id: googleClientId, allowed_emails_configured: true, bootstrap_available: true };
+const recoveryConfig = { ...bootstrapConfig, ...bootstrapResponse };
 const notSaved = { configured: false, hint: null };
 const credentialStatus: SetupCredentials = {
   google_client_id: googleClientId, allowed_emails_configured: true, allowed_emails_count: 2,
@@ -168,7 +169,11 @@ describe('sign-in gate', () => {
     expect(api.request('/auth/logout', 'POST')).toBeDefined();
   });
 
-  it('passes Google credentials to the API and reports an auth error', async () => {
+  it.each([
+    [401, 'Google sign-in failed.'],
+    [401, 'Sign-in settings changed. Reload and try again.'],
+    [403, 'This Google account is not allowed to sign in.'],
+  ])('passes Google credentials to the API and reports HTTP %s: %s', async (status, detail) => {
     let credential = (_response: { credential: string }) => {};
     window.google = { accounts: { id: {
       initialize({ client_id, callback }) { expect(client_id).toBe('example-client'); credential = callback; },
@@ -181,13 +186,13 @@ describe('sign-in gate', () => {
     } } };
     const api = fakeApi({ signedIn: false, routes: {
       'GET /config': success({ ...runtimeConfig, google_client_id: 'example-client', dev_auth_enabled: false }),
-      'POST /auth/google': () => [401, { detail: 'Google sign-in failed.' }],
+      'POST /auth/google': () => [status, { detail }],
     } });
     render(<App />);
     await screen.findByRole('button', { name: 'Sign in with Google' });
     expect(api.request('/config', 'GET')).toBeDefined();
     click('Sign in with Google');
-    expect(await screen.findByRole('alert')).toHaveTextContent('Google sign-in failed.');
+    expect(await screen.findByRole('alert')).toHaveTextContent(detail);
     expect(api.request('/auth/google', 'POST')?.body).toEqual({ credential: 'test-google-token' });
     expect(screen.queryByRole('button', { name: 'Local Demo Login' })).not.toBeInTheDocument();
   });
@@ -225,6 +230,7 @@ describe('sign-in gate', () => {
   });
 
   it('validates the first-run client ID and switches straight to Google Sign-In after saving', async () => {
+    expectTypeOf<BootstrapResponse['bootstrap_available']>().toEqualTypeOf<true>();
     const initialize = vi.fn();
     window.google = { accounts: { id: {
       initialize,
@@ -258,6 +264,7 @@ describe('sign-in gate', () => {
     expect(initialize).toHaveBeenCalledWith(expect.objectContaining({ client_id: googleClientId }));
     expect(getConfig).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('region', { name: 'Set up Google Sign-In' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Edit Google Sign-In setup' })).toBeInTheDocument();
   });
 
   it('offers a config recheck if first-run setup was completed elsewhere', async () => {
@@ -271,7 +278,7 @@ describe('sign-in gate', () => {
     await screen.findByLabelText('Google OAuth client ID');
     field('Google OAuth client ID', googleClientId);
     click('Save and enable Google Sign-In');
-    expect(await screen.findByRole('alert')).toHaveTextContent('First-run setup has already been completed.');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Initial setup has already been completed.');
     expect(api.request('/setup/bootstrap', 'POST')?.body).toEqual({ google_client_id: googleClientId });
     expect(screen.queryByLabelText('Google OAuth client ID')).not.toBeInTheDocument();
     click('Recheck configuration');
@@ -280,7 +287,7 @@ describe('sign-in gate', () => {
   });
 
   it.each([
-    [422, 'The server rejected the setup values.'],
+    [422, 'backend diagnostic'],
     [503, 'Could not save sign-in settings.'],
   ])('keeps first-run values available to retry following HTTP %s', async (status, message) => {
     fakeApi({ signedIn: false, routes: {
@@ -294,6 +301,101 @@ describe('sign-in gate', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(message);
     expect(screen.getByLabelText('Google OAuth client ID')).toHaveValue(googleClientId);
     expect(screen.getByRole('button', { name: 'Save and enable Google Sign-In' })).toBeEnabled();
+  });
+
+  it.each([true, false])('gates recovery on bootstrap availability (%s), even if the Google button fails', async (available) => {
+    window.google = { accounts: { id: {
+      initialize() { throw new Error('Google rejected the client ID.'); },
+      renderButton: vi.fn(),
+    } } };
+    fakeApi({ signedIn: false, routes: { 'GET /config': success({ ...recoveryConfig, bootstrap_available: available }) } });
+    render(<App />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Google rejected the client ID.');
+    const edit = screen.queryByRole('button', { name: 'Edit Google Sign-In setup' });
+    if (available) expect(edit).toBeInTheDocument();
+    else expect(edit).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { action: 'keeps the list', entered: '', clear: false, sent: undefined },
+    { action: 'replaces the list', entered: ' new@example.com, family@example.com ', clear: false, sent: 'new@example.com, family@example.com' },
+    { action: 'clears the list', entered: 'discard@example.com', clear: true, sent: '' },
+  ])('$action, applies the saved client ID, and returns to Google Sign-In', async ({ entered, clear, sent }) => {
+    const initialize = vi.fn();
+    window.google = { accounts: { id: {
+      initialize,
+      renderButton(element) {
+        const button = document.createElement('button');
+        button.textContent = 'Sign in with Google';
+        element.append(button);
+      },
+    } } };
+    const savedId = 'updated-client.apps.googleusercontent.com';
+    const pending = deferredReply();
+    const api = fakeApi({ signedIn: false, routes: {
+      'GET /config': success(recoveryConfig),
+      'POST /setup/bootstrap': pending.handler,
+    } });
+    render(<App />);
+    await screen.findByRole('button', { name: 'Sign in with Google' });
+    click('Edit Google Sign-In setup');
+    expect(screen.getByLabelText('Google OAuth client ID')).toHaveValue(googleClientId);
+    expect(screen.getByLabelText('Google OAuth client ID')).toHaveFocus();
+    expect(screen.getByLabelText('New allowed emails (optional)')).toHaveValue('');
+    field('Google OAuth client ID', savedId);
+    field('New allowed emails (optional)', entered);
+    if (clear) fireEvent.click(screen.getByRole('checkbox', { name: 'Clear saved allowed emails' }));
+    const submit = screen.getByRole('button', { name: 'Save Google Sign-In changes' });
+    submit.focus();
+    fireEvent.click(submit);
+    expect(submit).toHaveFocus();
+    expect(submit).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(submit);
+    expect(pending.handler).toHaveBeenCalledTimes(1);
+    expect(api.request('/setup/bootstrap', 'POST')?.body).toEqual({
+      google_client_id: savedId, ...(sent === undefined ? {} : { allowed_emails: sent }),
+    });
+    pending.respond([200, { ...bootstrapResponse, google_client_id: savedId, allowed_emails_configured: !clear }]);
+    expect(await screen.findByRole('status')).toHaveTextContent('Google Sign-In settings saved.');
+    expect(await screen.findByRole('button', { name: 'Sign in with Google' })).toBeInTheDocument();
+    expect(initialize).toHaveBeenLastCalledWith(expect.objectContaining({ client_id: savedId }));
+    expect(screen.getByRole('button', { name: 'Edit Google Sign-In setup' })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByLabelText('Google OAuth client ID')).not.toBeInTheDocument();
+  });
+
+  it('closes the recovery editor on 409, shows backend detail, and offers a recheck', async () => {
+    window.google = { accounts: { id: { initialize: vi.fn(), renderButton: vi.fn() } } };
+    const getConfig = vi.fn<Handler>().mockReturnValueOnce([200, recoveryConfig])
+      .mockReturnValue([200, { ...recoveryConfig, bootstrap_available: false }]);
+    const detail = 'Initial setup has already been completed.';
+    fakeApi({ signedIn: false, routes: {
+      'GET /config': getConfig,
+      'POST /setup/bootstrap': () => [409, { detail }],
+    } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Google Sign-In setup' }));
+    click('Save Google Sign-In changes');
+    expect(await screen.findByRole('alert')).toHaveTextContent(detail);
+    expect(screen.queryByLabelText('Google OAuth client ID')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Edit Google Sign-In setup' })).not.toBeInTheDocument();
+    click('Recheck configuration');
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Recheck configuration' })).not.toBeInTheDocument());
+    expect(getConfig).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows FastAPI validation detail and keeps recovery values available on 422', async () => {
+    window.google = { accounts: { id: { initialize: vi.fn(), renderButton: vi.fn() } } };
+    fakeApi({ signedIn: false, routes: {
+      'GET /config': success(recoveryConfig),
+      'POST /setup/bootstrap': () => [422, { detail: [{ loc: ['body', 'allowed_emails'], msg: 'Enter valid email addresses.' }] }],
+    } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Google Sign-In setup' }));
+    field('New allowed emails (optional)', 'not-an-email');
+    click('Save Google Sign-In changes');
+    expect(await screen.findByRole('alert')).toHaveTextContent('allowed_emails: Enter valid email addresses.');
+    expect(screen.getByLabelText('New allowed emails (optional)')).toHaveValue('not-an-email');
+    expect(screen.getByRole('button', { name: 'Save Google Sign-In changes' })).toHaveAttribute('aria-disabled', 'false');
   });
 
   it('keeps the detected origin available if copying fails', async () => {
