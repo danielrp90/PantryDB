@@ -33,13 +33,16 @@ Flow for `KEEP_MASTER_TOKEN` instead of using a Google password. Compose
 derives its database URL from the PostgreSQL settings unless you explicitly
 set `DATABASE_URL`. For a custom PostgreSQL username or password with
 URL-reserved characters, set `DATABASE_URL` explicitly with those credentials
-percent-encoded. Google Sign-In does not authorize Keep or Calendar. Keep
-credentials can be configured and tested, while bidirectional Keep list sync
-still uses an unconfigured adapter; Calendar export is an iCalendar download
-for manual import.
+percent-encoded. Google Sign-In does not authorize Tasks or Keep; configure
+list sync separately. Calendar export is an iCalendar download for manual
+import.
 
 To replace the generated secrets, run `./setup.sh --rotate-secrets`. This
-invalidates app sessions. If a PostgreSQL volume already exists, change the
+invalidates app sessions. If `CONFIG_ENCRYPTION_KEY` is unset, changing
+`JWT_SECRET` also makes stored integration credentials and Google Tasks
+refresh tokens unreadable; plan to re-enter credentials and reconnect Tasks.
+Keep an existing independent `CONFIG_ENCRYPTION_KEY` stable. If a
+PostgreSQL volume already exists, change the
 database role's password to match the new `.env` before restarting; Compose
 only applies `POSTGRES_PASSWORD` when initializing a new volume.
 
@@ -51,13 +54,77 @@ FastAPI and PostgreSQL have no published ports. Verify
 **Settings → Setup Checklist** to inspect local database, sign-in, and provider
 readiness (`GET /api/setup/status`). Google Sign-In's **Test connection**
 button refreshes `GET /api/setup/status` locally without contacting Google,
-while the five provider **Test connection** buttons call
+while the provider **Test connection** buttons call
 `POST /api/setup/test/{provider}` to run 5-second live probes against
-configured integrations (`azure_standard`, `kroger`, `themealdb`, `ollama`, and
-`keep`; the Keep probe runs an isolated auth check using the backend image's
+configured integrations (`google_tasks`, `azure_standard`, `kroger`,
+`themealdb`, `ollama`, and `keep`; the Keep probe runs an isolated auth check using the backend image's
 `gkeepapi` without downloading notes). Follow
 [AT-1](acceptance-test-plan.md#at-1-local-stack-boot--postgres-persistence)
 to check that list data survives `docker compose restart`.
+
+### Browser setup and credential management
+
+For a fresh database, leave the Google client ID blank and decline demo
+sign-in in the wizard to use **First-Run Google Sign-In** on the sign-in
+page. On the host at `http://localhost:3000`, create or select a Google
+OAuth **Web application** client, add the app's exact origin under
+**Authorized JavaScript origins**, and save the client ID and optional
+email allowlist in the form. Keep the app private until the first successful
+sign-in: the unauthenticated
+[bootstrap API](../backend/INTEGRATIONS.md#setup-health-checks) stays
+available until then so you can correct the saved settings. Alternatively,
+set the client ID and allowlist in the wizard before making the app reachable. Google
+Sign-In alone needs neither a client secret nor a redirect URI; Google's
+Testing mode is not a substitute for PantryDB's email allowlist.
+
+After signing in, use **Settings → Setup Checklist** to save supported
+credentials (Google client ID and allowlist, Google Tasks client secret,
+Kroger, and Keep) and enable or disable providers. These settings are
+installation-wide and override the corresponding environment values. With a
+Google sign-in allowlist, any listed account can edit installation credentials;
+without one, only the first non-demo account can. Local demo accounts can
+edit integration settings but not the Google sign-in client ID or allowlist.
+
+### Google Tasks (recommended list sync)
+
+1. In the Google Cloud project that owns the sign-in client, enable the
+   [Google Tasks API](https://console.cloud.google.com/apis/library/tasks.googleapis.com)
+   and add the `https://www.googleapis.com/auth/tasks` scope under
+   **Google Auth Platform → Data Access**. For an External app in Testing,
+   add the accounts that will authorize Tasks as test users.
+2. Open **Settings → Setup Checklist → Google Tasks → Setup guide** and
+   copy the exact redirect URI into the same Web client's **Authorized
+   redirect URIs**. It ends in `/api/sync/tasks/oauth/callback` and must
+   match the origin you use to open PantryDB.
+3. Save the Web client's secret in that checklist entry and turn Google
+   Tasks on. For environment-based setup, set `GOOGLE_CLIENT_SECRET` and,
+   optionally, `GOOGLE_TASKS_ENABLED=true` in `.env`, then apply with
+   `docker compose up -d` locally or `./deploy/deploy.sh` on the VM.
+4. In **Settings → Google Tasks**, choose **Connect Google Tasks** and
+   complete OAuth. Choose **Load Tasks lists**, select a list, choose
+   **Save grocery list**, and then choose **Sync now**.
+
+For External apps in Testing, Tasks refresh tokens expire after seven days.
+Use **Reconnect Google Tasks** to authorize again without losing sync
+history. See the [Tasks API and sync behavior](../backend/INTEGRATIONS.md#google-tasks-sync).
+
+### Google Keep (optional list sync)
+
+PantryDB uses an unofficial Keep adapter with a separate master token, not
+your Google password. For browser-based setup, follow the token helper
+instructions under **Settings → Setup Checklist → Google Keep → Setup
+guide**. Save the Keep email and master token, turn Keep on, and choose
+**Test connection** to check authentication. The setup API can also exchange
+and save a short-lived token via
+[`POST /api/setup/keep/exchange`](../backend/INTEGRATIONS.md#google-keep-token-exchange).
+For host-based setup, use the wizard or set `KEEP_EMAIL` and
+`KEEP_MASTER_TOKEN` in `.env`.
+
+Sign in with the matching Google account. In **Settings → Google Keep**,
+choose **Load Keep lists**, select the grocery, pantry, and mains checklists
+or enter their titles, then choose **Save list titles**. In the **Setup
+Checklist**, choose **Sync now** in the Google Keep entry. Google Tasks and
+Keep both use PantryDB's grocery list; start with one sync provider.
 
 ### React frontend and Cart Decisions
 
@@ -76,8 +143,8 @@ name change.
 ### Optional local Ollama suggestions
 
 [PR #5](https://github.com/danielrp90/PantryDB/pull/5) is merged. Suggestions
-are offline by default: a blank `LLM_PROVIDER` uses the offline stub even
-if you start the profile. To enable them, set `LLM_PROVIDER=ollama` in
+are offline by default: starting the profile alone doesn't enable suggestions.
+Enable Ollama in **Settings → Setup Checklist** or set `LLM_PROVIDER=ollama` in
 `.env` and run:
 
 ```sh
@@ -103,18 +170,31 @@ that needs it. Authenticated
 they do not modify lists or carts. See the
 [adapter contracts](../backend/INTEGRATIONS.md#enable-suggestions).
 
+### Optional OpenAI-compatible suggestions
+
+With an OpenAI-compatible provider that offers a free tier, choose a model
+that supports JSON responses and check the provider's current quotas and
+billing settings before enabling it. In the ignored `.env` file, set
+`LLM_PROVIDER=openai_compatible`, `LLM_BASE_URL` to the provider's API root
+(including any path such as `/v1`, without `/chat/completions`),
+`LLM_MODEL` to the model ID, and `LLM_API_KEY` if required. Keep the Ollama
+toggle off and apply with `docker compose up -d` locally or
+`./deploy/deploy.sh` on the VM; the `llm` profile isn't required. Hosted
+providers receive the data included in suggestion requests; use local
+Ollama if you want to keep that data on your host.
+
 ### Grocery catalogs
 
 `DEFAULT_GROCERY_PROVIDER=azure_standard` selects the default provider; it
 does not enable live lookup. [PR #4](https://github.com/danielrp90/PantryDB/pull/4)
 added these settings for the live adapters; disabled providers still use
-offline stubs. Set the variables in `.env` and apply them with
+offline stubs. For environment-based setup, set the variables in `.env` and apply them with
 `docker compose up -d`.
 
 | Provider | Settings |
 | --- | --- |
-| Azure Standard | `AZURE_STANDARD_ENABLED=true` opts in (defaults to `false`); the public catalog requires no credentials. |
-| Kroger (optional) | Set `KROGER_CLIENT_ID`, `KROGER_CLIENT_SECRET`, and `KROGER_LOCATION_ID`. `KROGER_FULFILLMENT` is optional. Searches are capped at eight words. |
+| Azure Standard | Enable it in **Setup Checklist** or set `AZURE_STANDARD_ENABLED=true` in `.env`. The public catalog requires no credentials. |
+| Kroger (optional) | Save the client ID, client secret, and location ID in **Setup Checklist** and enable Kroger, or set `KROGER_CLIENT_ID`, `KROGER_CLIENT_SECRET`, and `KROGER_LOCATION_ID` in `.env`. `KROGER_FULFILLMENT` is optional. Searches are capped at eight words. |
 
 Azure Standard expands packages and ranks available packs by lowest
 nonzero unit price before truncating; the backend filters low-stock and
@@ -123,10 +203,10 @@ with a one-hour cache (including 404s) instead of paging `/categories`.
 
 ### External recipe search
 
-PantryDB uses [TheMealDB](https://www.themealdb.com/) in place of AllRecipes
-(blocked; paid API only).
-The setup wizard enables it by default. Change `THEMEALDB_ENABLED` in `.env`
-and apply it with `docker compose up -d`. PantryDB defaults to key `1` if
+[TheMealDB](https://www.themealdb.com/) is the optional external recipe source.
+The setup wizard enables it by default. Change it in **Setup Checklist** or
+set `THEMEALDB_ENABLED` in `.env` and apply it with `docker compose up -d`.
+PantryDB defaults to key `1` if
 `THEMEALDB_API_KEY` is unset. TheMealDB documents this as a
 [development and educational test key](https://www.themealdb.com/api.php).
 

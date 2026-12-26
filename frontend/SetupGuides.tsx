@@ -42,7 +42,7 @@ export function GoogleSetupSteps({ liveSetup }: { liveSetup?: ReactNode }) {
   return <ol className="setup-steps">
     <li><a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer">Open Google Cloud Console Credentials</a> and select or create
       a project. In Google Auth Platform, configure the OAuth consent screen with an <strong>External</strong> audience,
-      leave publishing status in <strong>Testing</strong> mode, and add your Gmail address under <strong>Test users</strong>.</li>
+      leave publishing status in <strong>Testing</strong> mode, and add your Google account under <strong>Test users</strong>.</li>
     <li>Create an <strong>OAuth client ID</strong> of type <strong>Web application</strong>. Add this site’s origin under <strong>Authorized JavaScript origins</strong>.
       Google Sign-In alone does not need a redirect URI or client secret. Set them up only if you also enable Google Tasks sync.
       <CopySnippet value={window.location.origin} label="origin" />
@@ -91,10 +91,11 @@ const providerSteps: Record<Exclude<SetupProvider, 'google_tasks'>, ReactNode> =
   kroger: <>
     <li>Register an application in the <a href="https://developer.kroger.com/" target="_blank" rel="noopener noreferrer">Kroger Developer Portal</a>.
       Get the app’s client ID and client secret and find the Kroger location ID for your store.</li>
-    <li>Run <code>./setup.sh</code> and choose <strong>Configure Kroger?</strong> to enter those values, or set
+    <li>Enter those values below, choose <strong>Save credentials</strong>, and turn Kroger on.
+      If the fields are unavailable, run <code>./setup.sh</code> and choose <strong>Configure Kroger?</strong>, or set
       {' '}<code>KROGER_CLIENT_ID</code>, <code>KROGER_CLIENT_SECRET</code>, and <code>KROGER_LOCATION_ID</code> in <code>.env</code>.
-      {' '}<code>KROGER_FULFILLMENT</code> is optional.</li>
-    <li><ApplyProviderSettings /> Test the connection.</li>
+      {' '}<code>KROGER_FULFILLMENT</code> is optional. <ApplyProviderSettings /></li>
+    <li>Test the connection.</li>
   </>,
   themealdb: <>
     <li>Run <code>./setup.sh</code> and enable TheMealDB, or set <code>THEMEALDB_ENABLED=true</code> in <code>.env</code>.</li>
@@ -124,8 +125,9 @@ function ApplyProviderSettings() {
 export function SetupGuide({ provider, redirectUri }: { provider: SetupProvider | 'google'; redirectUri?: string }) {
   return <details className="setup-guide">
     <summary>Setup guide</summary>
-    {provider === 'keep' && <p className="setup-guide-intro">Google Keep has no official personal API, so PantryDB uses a Google Keep master token
-      via <code>gkeepapi</code>. Your Gmail password is never stored in PantryDB. Google Sign-In does not authorize Keep.</p>}
+    {provider === 'keep' && <p className="setup-guide-intro">Google Keep is optional; Google Tasks is recommended for list sync.
+      Google Keep has no official personal API, so PantryDB uses a Google Keep master token via <code>gkeepapi</code>.
+      Your Gmail password is never stored in PantryDB. Google Sign-In does not authorize Keep.</p>}
     {provider === 'google' ? <GoogleSetupSteps /> : <ol className="setup-steps">
       {provider === 'google_tasks' ? <>
         <li>In Google Cloud, enable the free <a href="https://console.cloud.google.com/apis/library/tasks.googleapis.com"

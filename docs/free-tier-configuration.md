@@ -11,7 +11,7 @@ instead of provisioning paid resources.
 | Private HTTPS | Tailscale free tier with MagicDNS and Serve | Tailnet-only Serve helper merged in #24. |
 | Sign-in | Google Cloud OAuth Web client in Testing mode | Google Sign-In and the setup wizard are available. |
 | Backup and recovery | Personal Google Drive free storage, rclone, and age | Scheduled encrypted database and configuration backups, freshness checks, and fresh-VM rebuild are on `main`. |
-| Checks and deployments | GitHub Actions and free security checks for a public repository | CI ([#23](https://github.com/danielrp90/PantryDB/pull/23)) and CodeQL are on `main`. Deployment is manual while GHCR CD is open. |
+| Checks and deployments | GitHub Actions and free security checks for a public repository | CI and CodeQL run on `main`. Deploy from source or opt into prebuilt GHCR images. |
 | Grocery and recipe lookup | Azure Standard public catalog and TheMealDB development/test key | Both opt-in in Compose; enabled by default on a fresh wizard run. |
 | Suggestions | Local Ollama on the VM | Optional Compose profile; no paid inference API. |
 
@@ -67,8 +67,9 @@ while connected to Tailscale; the mobile layout from
    Enforce household-only sign-in with PantryDB's `ALLOWED_EMAILS`.
 2. Create a **Web application** OAuth Client ID. Under **Authorized JavaScript
    origins**, add the exact Tailscale HTTPS origin (scheme and hostname, no
-   path or trailing slash). PantryDB does not use a callback URI or a client
-   secret: the browser sends a Google ID token to PantryDB for verification.
+   path or trailing slash). Google Sign-In alone does not use a callback
+   URI or a client secret: the browser sends a Google ID token to PantryDB
+   for verification.
 3. Run [`./setup.sh`](../setup.sh) as `ubuntu` in `/opt/pantrydb`. Enter
    the OAuth client ID (`GOOGLE_CLIENT_ID`), the allowed Google accounts as
    a comma-separated list (`ALLOWED_EMAILS`), and the Tailscale HTTPS origin.
@@ -82,6 +83,10 @@ controls whose Google sign-in it accepts. Keep both restricted to your
 household. The Google Drive backup remote uses its own rclone authorization,
 not the app's OAuth client or sign-in token.
 
+For optional list sync, [set up Google Tasks](deployment.md#google-tasks-recommended-list-sync)
+after deployment. Tasks does require a redirect URI and the Web client's
+secret; copy the HTTPS redirect URI from Settings.
+
 ## 4. Enable the $0 providers
 
 | Provider | Configuration |
@@ -89,6 +94,7 @@ not the app's OAuth client or sign-in token.
 | Azure Standard | Answer Yes in the wizard or set `DEFAULT_GROCERY_PROVIDER=azure_standard` and `AZURE_STANDARD_ENABLED=true` for live public catalog lookup. No catalog credentials are required. |
 | TheMealDB | Answer Yes or set `THEMEALDB_ENABLED=true`. If `THEMEALDB_API_KEY` is unset, PantryDB falls back to `1`, which [TheMealDB](https://www.themealdb.com/api.php) documents as a development/educational test key, not a production entitlement. Leave the integration off if your use requires a paid key. |
 | Local Ollama (optional) | Enable Ollama in the wizard or set `LLM_PROVIDER=ollama`. Add `COMPOSE_PROFILES=llm` to `.env` to keep the profile enabled across systemd restarts and reloads. Alternatively, run `./deploy/deploy.sh --with-llm` for one deployment. |
+| OpenAI-compatible suggestions (optional) | Use a provider with a free tier only after checking its current quotas and billing settings. See [provider setup](deployment.md#optional-openai-compatible-suggestions). |
 
 For Ollama, `ollama-init` pulls the default model `llama3.2` if needed
 and preloads it. The backend uses `http://ollama:11434` on the Compose
@@ -171,8 +177,9 @@ configuration offline and make sure you can reauthorize Drive on a new VM.
    configured stack. See the [recovery runbook](oracle-tailscale-runbook.md#rebuild-after-vm-reclamation)
    for details, including selecting a compatible app revision for older backups.
 3. If the hostname changed, update the Google client's Authorized
-   JavaScript origin and the host's `CORS_ORIGINS` to match the new HTTPS
-   origin, then rerun `./deploy/deploy.sh` to apply the app configuration.
+   JavaScript origin, the Tasks redirect URI (if enabled), and the host's
+   `CORS_ORIGINS` to match the new HTTPS origin, then rerun
+   `./deploy/deploy.sh` to apply the app configuration.
    Configure Serve, sign in as a household member, and verify
    expected pantry items and planned meals before restoring household access.
    Remove the key from the VM and return it to offline storage. Install the
@@ -189,7 +196,7 @@ configuration offline and make sure you can reauthorize Drive on a new VM.
    Verify the fresh encrypted pair with `./deploy/verify-backup.sh`, then run
    `sudo systemctl enable --now pantrydb-backup.timer`.
 
-## 6. Use free GitHub Actions CI, code scanning, and manual deployments
+## 6. Use free GitHub Actions CI, code scanning, and deployments
 
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) (merged in
 [#23](https://github.com/danielrp90/PantryDB/pull/23)) runs on pushes and
@@ -212,24 +219,14 @@ Set up → Default**. PantryDB instead uses the checked-in workflow from
   Gitleaks download checksum and scans incoming commits with redacted output.
 - [`dependabot.yml`](../.github/dependabot.yml) configures weekly dependency updates.
 
-**Open [PR #29](https://github.com/danielrp90/PantryDB/pull/29) — not on
-`main`:** It proposes `.github/workflows/cd.yml` to publish
-`pantrydb-backend` and `pantrydb-frontend` images for amd64 and arm64
-to GHCR from `main`, tagged `latest` and `sha-<shortsha>`. The
-`deploy/docker-compose.ghcr.yml` overlay selects images with
-`PANTRYDB_IMAGE_TAG`, `PANTRYDB_BACKEND_IMAGE`, and
-`PANTRYDB_FRONTEND_IMAGE`. The VM would pull them with
-`deploy/rollout.sh` (optionally `--tag` for a pinned revision), with
-revision matching and health checks. On failed startup or health checks,
-rollback requires both previous backend and frontend images. Without a
-complete previous pair, including on a first deployment, the script exits
-with an error without rolling back. Changes to Alembic heads require a
-backup and an explicit `--allow-migrations` rollout; image rollback does
-not undo database migrations. The proposed `deploy/pantrydb-rollout.service` and
-`deploy/pantrydb-rollout.timer` support opt-in, 15-minute polling for
-`latest` without opening a public port.
+[`cd.yml`](../.github/workflows/cd.yml) publishes `pantrydb-backend` and
+`pantrydb-frontend` images for amd64 and arm64 to GHCR on pushes to
+`main` (or manual runs on `main`). It publishes SHA tags and promotes both
+images to `latest` after the builds succeed if that commit is still the
+head of `main`. On the VM, [GHCR rollout](oracle-tailscale-runbook.md#roll-out-prebuilt-images-from-ghcr-opt-in)
+is optional and supports pinned releases or a timer that tracks `latest`.
 
-After CI is green, deploy manually on the VM as `ubuntu`. From the
+To deploy from source after CI is green, connect to the VM as `ubuntu`. From the
 `main` checkout in `/opt/pantrydb`, take a backup first, then pull and reload:
 
 ```sh

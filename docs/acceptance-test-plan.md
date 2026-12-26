@@ -4,18 +4,18 @@ This plan defines the browser-driven acceptance checks for the PantryDB rebuild 
 
 ## How to Run Against Partial PRs
 
-Each case tags its **PR Area** and **Credentials** requirement so QA can test partial PRs from Product Engineer (backend/integrations) or Robin (workflow/frontend):
+Each case tags its **PR Area** and **Credentials** requirement so contributors can test the workflows relevant to a PR:
 
 - **`fakes`**: Runnable offline with seeded data or stubbed/mocked external adapters (no external credentials required).
-- **`live`**: Requires real Google, Azure Standard, or Kroger credentials in local `.env` (never committed). Skip or run with fakes when testing partial PRs without live secrets.
+- **`live`**: Uses real provider access; some services need credentials. Store them in the app or local `.env`, never in Git. Skip or run with fakes when testing without live access.
 
 | PR Scope | Cases to Run |
 | --- | --- |
 | Infra / Compose / DB migrations | AT-1 |
-| Backend-only (API / data model) | AT-1 through AT-10 via API / Swagger (`fakes`) |
+| Backend-only (API / data model) | Relevant case(s) via API / Swagger (`fakes`) |
 | Frontend-only (UI / workflow) | AT-2 through AT-6, AT-9, AT-10 in browser (`fakes`) |
-| Integration PR (Google / Azure Standard / Kroger) | Relevant case(s) in AT-2, AT-7, AT-8, AT-11 (`fakes`, then `live` when creds are available) |
-| Full-stack / Release check | AT-1 through AT-11 in browser |
+| Integration PR (Google / Azure Standard / Kroger) | Relevant case(s) in AT-2, AT-7, AT-8, AT-12 (`fakes`, then `live` when creds are available) |
+| Full-stack / Release check | AT-1 through AT-12 in browser |
 
 ---
 
@@ -25,7 +25,7 @@ Each case tags its **PR Area** and **Credentials** requirement so QA can test pa
 - **Flow / PR Area:** Infrastructure (`docker-compose.yml`, `frontend`, `backend`, `db`)
 - **Credentials:** `fakes`
 - **Steps:**
-  1. Run `docker compose up --build` from the repo root.
+  1. Run `./setup.sh` from the repo root to generate `.env` and enable local demo sign-in. If you decline the wizard's Compose launch, run `docker compose up --build` afterward.
   2. Open the frontend URL in the browser and hit the backend health endpoint.
   3. Create a grocery or pantry item, restart the containers (`docker compose restart`), and reload the page.
 - **Expected Result:** All three containers start cleanly using free images, DB migrations apply without error, the frontend loads and talks to FastAPI, and the created item persists in PostgreSQL across restarts.
@@ -37,7 +37,7 @@ Each case tags its **PR Area** and **Credentials** requirement so QA can test pa
   1. Visit the app while signed out and attempt to view pantry or grocery lists.
   2. Complete Google Sign-In as User A and add a grocery item.
   3. Sign out, sign in as User B, and view the grocery and pantry lists.
-- **Expected Result:** Unauthenticated access to user records is blocked. User A's Google identity maps to a local `users` record and active session/JWT. User B cannot see User A's items (all records scoped by `user_id`). Signing in does not automatically authorize Google Keep or Google Calendar.
+- **Expected Result:** Unauthenticated access to user records is blocked. User A's Google identity maps to a local `users` record and active session/JWT. User B cannot see User A's items (all records scoped by `user_id`). Signing in does not authorize Google Tasks or Google Keep.
 
 ### AT-3: Grocery list — add low/out item & estimate total
 - **Flow / PR Area:** Grocery List (`frontend` + `backend`, `grocery_items`)
@@ -80,11 +80,11 @@ Each case tags its **PR Area** and **Credentials** requirement so QA can test pa
   3. Test an item whose catalog results include out-of-stock/low-stock matches and multiple in-stock sizes, plus an item with no catalog match.
 - **Expected Result:** In-stock matches populate `products` (product ID, category, description, price, package size, unit price, stock status). Low-stock and out-of-stock matches are filtered out, the lowest nonzero unit price is preferred, and unmatched items remain usable on lists.
 
-### AT-8: Google Assistant / Keep bidirectional sync
+### AT-8: Optional Google Keep bidirectional sync
 - **Flow / PR Area:** Google Keep Sync (`backend` + `frontend` sync trigger, `sync_state`)
 - **Credentials:** `fakes` (mocked Keep client) and `live` (real Google Keep credentials)
 - **Steps:**
-  1. Add an item to the Google Keep `Grocery List` (as Google Assistant does) and trigger sync in PantryDB.
+  1. Add an item to the configured Google Keep grocery checklist and choose **Sync now** under **Settings → Setup Checklist → Google Keep**.
   2. Check off an item in PantryDB and trigger sync again.
   3. Verify `Grocery List`, `Pantry List`, and `MealPlannerMains` after repeated syncs with no new edits.
 - **Expected Result:** Keep additions appear in PantryDB's Grocery List; PantryDB check-offs reflect back in Keep. Timestamps in `sync_state` prevent duplicate entries and avoid overwriting newer changes.
@@ -105,9 +105,19 @@ Each case tags its **PR Area** and **Credentials** requirement so QA can test pa
   2. Trigger "Add missing ingredients to Grocery List".
 - **Expected Result:** The meal is saved in `meal_plans` for the scheduled date, and only the recipe's missing ingredients are added to the user's Grocery List.
 
-### AT-11: Google Calendar export
-- **Flow / PR Area:** Calendar Integration (`backend` + `frontend`, Google Calendar API v3)
-- **Credentials:** `fakes` (stubbed Calendar client) and `live` (separately authorized Google Calendar OAuth or service account)
+### AT-11: Calendar file export
+- **Flow / PR Area:** Calendar export (`backend` + `frontend`, iCalendar)
+- **Credentials:** `fakes` (no external calendar credentials)
 - **Steps:**
-  1. With at least one meal scheduled in the weekly plan, trigger Export to Google Calendar.
-- **Expected Result:** An event is created on the target calendar for each scheduled meal's date using the separately authorized Calendar credentials (distinct from PantryDB sign-in).
+  1. With at least one meal scheduled, choose **Export .ics** in **Meal Planner**.
+  2. Open the downloaded file in a calendar app or inspect it for the scheduled dates.
+- **Expected Result:** The file includes an all-day event for each scheduled meal. PantryDB does not write to an external calendar.
+
+### AT-12: Recommended Google Tasks list sync
+- **Flow / PR Area:** Google Tasks Sync (`backend` + `frontend`, `google_tasks_connections`)
+- **Credentials:** `fakes` (mocked Tasks/OAuth) or `live` ([Google Tasks setup](deployment.md#google-tasks-recommended-list-sync))
+- **Steps:**
+  1. Connect Google Tasks, load lists, and save a test list in **Settings → Google Tasks**.
+  2. Create an open task there and run **Sync now** in PantryDB. Complete the task in Google Tasks and sync again.
+  3. Reopen the task in Google Tasks and sync, then run another sync without changing anything.
+- **Expected Result:** The open task appears in Grocery, completion moves it to Pantry, and reopening moves it back to Grocery. Repeated syncs do not duplicate it.

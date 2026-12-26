@@ -51,7 +51,7 @@ class LLMProvider(Protocol):
   ingredients. The backend normalizes and scores them with the saved recipes.
   To opt in to live TheMealDB search, set `THEMEALDB_ENABLED=true` in the
   local Compose `.env` or the backend process environment. The adapter
-  uses TheMealDB's public key `1` for personal use unless you set
+  uses TheMealDB's public development and educational key `1` unless you set
   `THEMEALDB_API_KEY`. Without the opt-in, recipe search stays offline.
 - **Suggestions:** Only ingredient names, optional preferences, optional
   source, and candidate names are passed to the LLM. Suggested source labels
@@ -64,15 +64,18 @@ class LLMProvider(Protocol):
 
 ### Google Tasks sync
 
-Google Tasks uses the official API with per-account OAuth, separate from
-PantryDB sign-in and from Keep. In the Google Cloud project that owns the
+Google Tasks is the recommended list-sync integration. It uses the official
+API with per-account OAuth, separate from PantryDB sign-in and from Keep.
+In the Google Cloud project that owns the
 sign-in client ID, enable the Google Tasks API, add the
 `https://www.googleapis.com/auth/tasks` scope to the consent screen, and add
 `<origin>/api/sync/tasks/oauth/callback` as an authorized redirect URI
 (`GET /api/sync/tasks/config` returns the exact value; it is `https` when
 `SECURE_COOKIES=true`). Then set `GOOGLE_CLIENT_SECRET` in `.env`, or save
-`google_client_secret` with `PUT /api/setup/credentials`. There are no
-Settings screen controls yet; use the API.
+`google_client_secret` in **Settings → Setup Checklist → Google Tasks** or
+with `PUT /api/setup/credentials`. See the
+[browser setup guide](../docs/deployment.md#google-tasks-recommended-list-sync)
+for enabling, connecting, selecting a list, and syncing from Settings.
 
 ```text
 All endpoints require a session.
@@ -110,6 +113,19 @@ Sync matches names without regard to case or spacing:
 - Deleting an open task removes its grocery item unless that was renamed.
 - Tasks with blank titles or titles over 200 characters are ignored.
 
+### Google Keep token exchange
+
+Google Keep is an optional integration that uses an unofficial adapter.
+`POST /api/setup/keep/exchange` accepts `{"email":"you@example.com","oauth_token":"oauth2_4/<short-lived-token>"}`
+from a signed-in account permitted to manage installation credentials. It
+exchanges a token obtained through the
+[gpsoauth Alternative Flow](https://github.com/simon-weber/gpsoauth#alternative-flow),
+saves the email and encrypted master token, enables Keep, and returns
+credential status rather than the token. Send the request over localhost
+or HTTPS and treat both tokens as secrets. The browser setup guide uses
+the local helper instead of this endpoint. See
+[Google Keep setup](../docs/deployment.md#google-keep-optional-list-sync).
+
 ### Setup health checks
 
 The app wires a live checker into `app.setup.get_provider_health_checker`.
@@ -122,7 +138,9 @@ It can be overridden with a FastAPI dependency that returns a
   only; do not contact providers or include credentials in messages.
 - `test(provider)` is used by the signed-in check endpoint. Configured
   providers are probed with short timeouts; responses include elapsed time
-  and a sanitized message. Ollama must list the configured model. The Keep
+  and a sanitized message. The Google Tasks probe checks OAuth client
+  credentials without using an account's refresh token. Ollama must list
+  the configured model. The Keep
   check uses `gkeepapi` from the backend image and authenticates without
   syncing notes.
 
@@ -220,7 +238,8 @@ leaves the generation limit to Ollama. Set `OLLAMA_MODEL` in
 the ignored `.env` file to use another local model. Ollama has no published
 port: the backend reaches it via `http://ollama:11434` on the Compose
 network by default. Without the profile, that internal service is not
-started. If `LLM_PROVIDER` is unset or empty, the backend uses the offline stub.
+started. If `LLM_PROVIDER` is unset or empty and Ollama is not enabled in
+Settings, the backend uses the offline stub.
 The LLM request timeout defaults to 180 seconds to accommodate CPU-only
 inference. Set `LLM_TIMEOUT` in seconds to override it, including in Compose.
 
@@ -250,11 +269,7 @@ To enable Kroger, set `KROGER_CLIENT_ID`, `KROGER_CLIENT_SECRET`, and
 `KROGER_LOCATION_ID`. Optionally set `KROGER_FULFILLMENT` to a Kroger
 fulfillment filter. Disabled providers remain offline stubs.
 `DEFAULT_GROCERY_PROVIDER=kroger` changes the initial selection; users can
-still select either provider for their account. Restart the backend after
-changing the Compose environment.
+still select either provider for their account. Run `docker compose up -d`
+after editing `.env` so Compose applies the updated environment.
 
-The exploratory live adapters and their tests are preserved on the
-[`devin/integrations-handoff` branch](https://github.com/danielrp90/PantryDB/tree/devin/integrations-handoff):
-`backend/app/providers.py`, `backend/app/keep.py`, `backend/app/recipes.py`,
-and `backend/tests/test_integrations.py`. The runtime grocery adapters live
-in `backend/app/grocery_providers.py`.
+The runtime grocery adapters live in [`app/grocery_providers.py`](app/grocery_providers.py).
