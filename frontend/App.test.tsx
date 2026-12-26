@@ -443,6 +443,50 @@ describe('kitchen navigation', () => {
 });
 
 describe('lists', () => {
+  describe.each(['grocery', 'pantry'] as const)('%s add form', (list) => {
+    it.each(['edited', 'unchanged', 'failed'] as const)('handles a save with a %s draft', async (scenario) => {
+      const pending = deferredReply();
+      fakeApi({ routes: { [`POST /${list}`]: pending.handler } });
+      render(<App />);
+      await screen.findByRole('heading', { name: 'Cart Decisions' });
+      selectPage(new RegExp(`^${list}$`, 'i'));
+
+      const draft = {
+        'Item name': 'Leeks', Category: 'Produce', Quantity: '2', Price: '1.5', 'Package size': '12 oz', 'Unit price': '0.125',
+      };
+      const defaults = {
+        'Item name': '', Category: '', Quantity: '1', Price: '', 'Package size': '', 'Unit price': '',
+      };
+      for (const [label, value] of Object.entries(draft)) field(label, value);
+      const add = screen.getByRole('button', { name: 'Add item' });
+      add.focus();
+      fireEvent.click(add);
+      expect(pending.handler).toHaveBeenCalledWith({
+        name: 'Leeks', category: 'Produce', quantity: '2', price: '1.5', size: '12 oz', unit_price: '0.125',
+      });
+      expect(add).toHaveAttribute('aria-disabled', 'true');
+      expect(add).not.toBeDisabled();
+      expect(add).toHaveFocus();
+
+      if (scenario === 'edited') {
+        field('Item name', 'Carrots');
+        field('Package size', '16 oz');
+        fireEvent.click(add);
+        expect(pending.handler).toHaveBeenCalledTimes(1);
+      }
+      await act(async () => pending.respond(scenario === 'failed' ? [503, { detail: 'Not configured' }] : [201, item(1, 'Leeks')]));
+      expect(add).toHaveAttribute('aria-disabled', 'false');
+      if (scenario === 'failed') expect(screen.getByRole('alert')).toHaveTextContent('Not configured');
+
+      const expected = scenario === 'unchanged' ? defaults : scenario === 'edited' ? {
+        ...draft, 'Item name': 'Carrots', 'Package size': '16 oz',
+      } : draft;
+      for (const [label, value] of Object.entries(expected)) {
+        expect((screen.getByLabelText(label) as HTMLInputElement).value).toBe(value);
+      }
+    });
+  });
+
   it('creates, edits, enriches, transfers, filters, and deletes grocery and pantry items', async () => {
     fakeApi();
     render(<App />);
