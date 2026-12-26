@@ -15,8 +15,9 @@ export type RuntimeConfig = {
   features: Record<SetupProvider, boolean>;
 };
 export type BootstrapResponse = Pick<RuntimeConfig, 'google_client_id' | 'allowed_emails_configured'> & {
-  bootstrap_available: false;
+  bootstrap_available: true;
 };
+export type BootstrapRequest = { google_client_id: string; allowed_emails?: string };
 export type SecretFieldState = { configured: boolean; hint: string | null };
 export type SetupCredentials = Pick<RuntimeConfig, 'google_client_id' | 'allowed_emails_configured'> & {
   allowed_emails_count: number;

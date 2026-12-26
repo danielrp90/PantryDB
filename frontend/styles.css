@@ -167,6 +167,7 @@ footer span { margin: 0 .25rem; }
 }
 .signin-card { width: min(100%, 35rem); display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 1rem; background: var(--paper); border: 1px solid var(--line); padding: clamp(1.5rem, 7vw, 4rem); border-radius: 1.2rem; box-shadow: 0 .5rem 2rem #38292415; }
 .signin-setup { width: 100%; border-top: 1px solid var(--line); padding-top: 1rem; }
+.signin-clear-emails { display: flex; min-height: 44px; align-items: center; }
 .signin-card button[aria-disabled="true"] { cursor: default; opacity: .55; filter: none; }
 .google-signin { zoom: 1.1; }
 .google-signin:empty { display: none; }
