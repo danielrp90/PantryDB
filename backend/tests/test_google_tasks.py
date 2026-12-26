@@ -578,6 +578,6 @@ def test_migration_0003_is_idempotent_and_drops_rows_that_outlived_a_restore(mon
             command.upgrade(config, "head")
             with engine.connect() as conn:
                 assert conn.scalar(text("SELECT count(*) FROM google_tasks_connections")) == 0
-                assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0003"
+                assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0004"
     finally:
         engine.dispose()
