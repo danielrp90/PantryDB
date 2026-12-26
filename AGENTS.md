@@ -7,8 +7,7 @@ grocery lists, finding recipes based on what's on hand, and planning meals.
 Keep it simple, usable, and easy to maintain. The budget is strictly $0:
 use free/open-source container images and free tiers only. Run locally with
 Docker Compose or use the [private $0 Oracle Cloud Always Free and Tailscale
-deployment](docs/free-tier-configuration.md); no paid hosting. Rattle was
-considered and rejected.
+deployment](docs/free-tier-configuration.md); no paid hosting.
 
 ## Local Architecture (Three Core Containers)
 
@@ -25,26 +24,24 @@ probes via `POST /api/setup/test/{provider}` ([PR #20](https://github.com/daniel
 The backend implements Google Sign-In and the local workflows. Grocery and
 recipe adapters use [typed contracts](backend/INTEGRATIONS.md). TheMealDB is
 registered in `backend/app/main.py` and controlled by `THEMEALDB_ENABLED`.
-Google Keep credentials (`KEEP_EMAIL`, `KEEP_MASTER_TOKEN`) can be configured
-via `./setup.sh` (using `scripts/keep_token_helper.py` interactively) and
-probed via `POST /api/setup/test/keep`. The matching Google account can
-run live list sync from Settings. Local Ollama suggestions are
-implemented ([PR #5](https://github.com/danielrp90/PantryDB/pull/5)) but off by
-default. The backend also syncs a Google Tasks list over per-account OAuth
-([API only](backend/INTEGRATIONS.md#google-tasks-sync); no Settings controls yet). Direct Google Calendar export remains a target;
-the implemented calendar export is an iCalendar download.
+The [recommended list sync](docs/deployment.md#google-tasks-recommended-list-sync)
+is Google Tasks over per-account OAuth, configured and run in Settings.
+Google Keep is an optional alternative, with setup via Settings, the wizard,
+or `POST /api/setup/keep/exchange`. Local Ollama and OpenAI-compatible
+suggestions are optional and off by default. Calendar export is an
+iCalendar download; direct Google Calendar export is not implemented.
 
-| Service | Owner | Responsibility |
-| --- | --- | --- |
-| `frontend` | Robin (Bot) | React, TypeScript, and Vite single-page app built with `node:22-alpine` and served by `nginx:alpine`, which proxies `/api/`. |
-| `backend` | Product Engineer (Bot) (FastAPI backend & compose); Ken (Bot) (integrations) | Product Engineer owns the FastAPI REST API on Python 3.11+, authentication, application rules, database access, and Docker Compose. Ken owns the Kroger, Azure Standard, and recipe integrations, a zero-cost LLM for suggestions and search, and scheduled or on-demand Google Keep sync. |
-| `db` | Product Engineer (Bot) | PostgreSQL using the official `postgres:16-alpine` image and a persistent volume. Replaces SQL Server and its legacy `pyodbc` / Windows `Trusted_Connection` setup. Manage schema changes with migrations, such as Alembic. |
+| Service | Responsibility |
+| --- | --- |
+| `frontend` | React, TypeScript, and Vite single-page app built with `node:22-alpine` and served by `nginx:alpine`, which proxies `/api/`. |
+| `backend` | FastAPI REST API on Python 3.11+, authentication, application rules, database access, and integration adapters. |
+| `db` | PostgreSQL using the official `postgres:16-alpine` image and a persistent volume. Replaces SQL Server and its legacy `pyodbc` / Windows `Trusted_Connection` setup. Manage schema changes with Alembic migrations. |
 
 Run `./setup.sh` to create or update the ignored `.env` and start `docker-compose.yml`.
 To opt in to suggestions, enable Ollama in `./setup.sh` (or set `LLM_PROVIDER=ollama`
 and run `docker compose --profile llm up -d --build`). The profile adds internal
 `ollama` and one-shot `ollama-init` to load `llama3.2`. A blank provider keeps
-suggestions offline even when the profile is active. The request timeout
+suggestions offline unless the Ollama toggle is enabled. The request timeout
 defaults to 180 seconds (`LLM_TIMEOUT`, [PR #14](https://github.com/danielrp90/PantryDB/pull/14)). See the
 [deployment guide](docs/deployment.md#optional-local-ollama-suggestions).
 
@@ -53,8 +50,8 @@ defaults to 180 seconds (`LLM_TIMEOUT`, [PR #14](https://github.com/danielrp90/P
 Use Google Sign-In (OAuth 2.0 / OpenID Connect) for PantryDB accounts. The
 backend verifies the Google identity, maps it to a local user, and manages
 the app session or JWT. Scope account-owned records and queries by `user_id`.
-Signing in to PantryDB does not grant access to Google Keep or Google
-Calendar; configure and authorize those integrations separately.
+Signing in to PantryDB does not grant access to Google Tasks, Keep, or
+Calendar. Configure and authorize list sync separately.
 
 ## Core Features & Workflows
 
@@ -71,13 +68,15 @@ Calendar; configure and authorize those integrations separately.
   the Vite proxy to `/api/`, added a warning before deleting recipes with
   scheduled meals, and made the app clear stale decisions and quotes after
   a normalized name change.
-- **Google Assistant / Google Keep Sync:** The user's grocery list lives in
-  Google Assistant / Google Keep. Sync `Grocery List`, `Pantry List`, and
-  `MealPlannerMains` from Settings. Keep item IDs and the last synced state
+- **Google Tasks Sync (recommended):** Connect a Google account, select a
+  Tasks list, and sync it with PantryDB's grocery list from Settings.
+  Completing a task moves the item to the pantry; reopening it moves the
+  item back to the grocery list.
+- **Google Keep Sync (optional):** Sync the grocery and pantry checklists
+  and import mains from Settings. Keep item IDs and the last synced state
   detect inventory changes.
   Checking off a grocery item moves it to the pantry; checking off a pantry
-  item moves it to the grocery list. Group list entries by category. Alexa
-  lists are not needed. PantryDB sign-in does not grant Keep access; the
+  item moves it to the grocery list. PantryDB sign-in does not grant Keep access; the
   adapter authenticates separately with the configured master token.
 - **Product Enrichment:** Use a pluggable `GroceryProvider` interface to
   look up product ID, category, description, price, package size, unit price,
@@ -88,8 +87,8 @@ Calendar; configure and authorize those integrations separately.
   is opt-in via `AZURE_STANDARD_ENABLED=true`. The adapter ranks packs
   before trimming results and caches direct category lookups instead of
   paging the category catalog. Kroger remains optional.
-- **Recipe Finder:** [TheMealDB](https://www.themealdb.com/) is the chosen
-  source in place of AllRecipes (blocked; paid API only). Its default key
+- **Recipe Finder:** [TheMealDB](https://www.themealdb.com/) is the optional
+  external recipe source. Its default key
   `1` is for development and education.
   [PR #7](https://github.com/danielrp90/PantryDB/pull/7) added the adapter.
   `GET /api/recipes/search?q=...` searches saved recipes by default and
@@ -134,6 +133,6 @@ in SQL Server. Legacy rows are not imported automatically.
   `npm test`, and `npm run build` (Node 22), and
   `docker compose --env-file .env.example config --quiet`.
 - Run the LLM adapter tests from the repo root: `python -m unittest tests.test_LlmApi`.
-- QA Engineer (Bot) tests PRs against [PR #2](https://github.com/danielrp90/PantryDB/pull/2).
+- Use the [acceptance test plan](docs/acceptance-test-plan.md) for manual workflow checks.
 - Update this file as architectural decisions evolve. Keep proposed and
   implemented behavior distinct.

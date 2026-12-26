@@ -63,8 +63,8 @@ chmod 600 .env
 sudo ./deploy/tailscale-serve.sh
 ```
 
-In `setup.sh`, register the exact `https://<machine>.<tailnet>.ts.net`
-origin in your Google OAuth web client and enter it as the Tailscale HTTPS
+Register the exact `https://<machine>.<tailnet>.ts.net` origin in your
+Google OAuth Web client, then enter it in `./setup.sh` as the Tailscale HTTPS
 origin. Configure a Google sign-in email allowlist, keep demo sign-in off,
 and decline the wizard's offer to start the base Compose stack. If opting
 into Ollama, add `COMPOSE_PROFILES=llm` to `.env` so systemd preserves the
@@ -169,8 +169,8 @@ header before installing `.env` (and optionally `backup.env`) with mode 600.
 If the database restore fails, it rolls back the config changes. On success,
 it builds and starts the app and checks its local health. Verify expected pantry entries and
 planned meals before cutover. If the Tailscale HTTPS origin changed,
-update the Google OAuth client's allowed origin and the restored
-`.env` accordingly, then redeploy. Follow section 2 to re-enable
+update the Google OAuth client's allowed origin, the Tasks redirect URI
+(if enabled), and the restored `.env`, then redeploy. Follow section 2 to re-enable
 Tailscale Serve and the app service, check `RCLONE_CONFIG` in the restored
 backup config, and repeat the backup service/timer steps above. Remove
 the age identity from the VM and return it to offline storage once
@@ -205,14 +205,16 @@ with only `read:packages` and access to both packages. Run
 at the password prompt; don't put it in `.env` or a unit file.
 
 ```sh
-cd /opt/pantrydb
-sudo systemctl start pantrydb-backup.service
-git pull --ff-only  # first install, or to update the rollout scripts and Compose files
-./deploy/rollout.sh  # pull and apply the latest published pair
+cd /opt/pantrydb &&
+  sudo systemctl start pantrydb-backup.service &&
+  ./deploy/verify-backup.sh &&
+  git pull --ff-only &&
+  ./deploy/rollout.sh
 ```
 
-To select a particular release, run `./deploy/rollout.sh --tag sha-<shortsha>`
-using the tag shown in GHCR. Use `--with-llm` for a one-off or keep
+To select a particular release, add `--tag 'sha-<shortsha>'` to the rollout
+command, replacing the placeholder with the tag shown in GHCR. Use
+`--with-llm` for a one-off or keep
 `COMPOSE_PROFILES=llm` in `.env` for unattended runs. Use `--force` to
 apply configuration changes when the images are unchanged. The rollout will not
 apply images from different commits; if a release is still publishing,
@@ -223,12 +225,16 @@ later runs skip the failed revision unless you pass `--force`. This does
 not restore the database or undo migrations; keep a recent backup.
 
 The timer will not roll out a release that changes the deployed backend's
-Alembic heads. For these releases, take and verify a fresh backup before
-running the rollout manually with the release's SHA tag:
+Alembic heads. For these releases, replace `sha-<shortsha>` with the release
+tag shown in GHCR, then take and verify a fresh backup before running the
+rollout manually:
 
 ```sh
-sudo systemctl start pantrydb-backup.service
-./deploy/rollout.sh --tag sha-<shortsha> --allow-migrations
+cd /opt/pantrydb &&
+  sudo systemctl start pantrydb-backup.service &&
+  ./deploy/verify-backup.sh &&
+  git pull --ff-only &&
+  ./deploy/rollout.sh --tag 'sha-<shortsha>' --allow-migrations
 ```
 
 When no backend container exists, such as on a fresh bootstrap or after

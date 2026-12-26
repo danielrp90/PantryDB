@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import type { GoogleTasksConfig, Item, ItemInput, ListName, MealPlan, Product, ProviderCheck, Recipe, RuntimeConfig, SetupCredentials, SetupProvider, SetupStatus } from './api';
 
-const user = { id: 9, name: 'Daniel', email: 'daniel@example.com' };
+const user = { id: 9, name: 'Demo User', email: 'user@example.com' };
 const item = (id: number, name: string, fields: Partial<Item> = {}): Item => ({
   id, name, simple_id: name.toLowerCase(), quantity: '2', category: 'Produce',
   product_id: null, price: null, size: null, unit_price: null, ...fields,
@@ -162,7 +162,7 @@ describe('sign-in gate', () => {
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
     click('Local Demo Login');
     await screen.findByRole('heading', { name: 'Cart Decisions' });
-    expect(screen.getByText('Daniel')).toBeInTheDocument();
+    expect(screen.getByText('Demo User')).toBeInTheDocument();
     click('Sign out');
     await screen.findByRole('button', { name: 'Local Demo Login' });
     expect(api.request('/auth/logout', 'POST')).toBeDefined();
@@ -204,7 +204,7 @@ describe('sign-in gate', () => {
     expect(credentials).toHaveAttribute('target', '_blank');
     expect(credentials).toHaveAttribute('rel', 'noopener noreferrer');
     expect(guide.getByText('Testing')).toBeInTheDocument();
-    expect(guide.getByText(/add your Gmail address/)).toBeInTheDocument();
+    expect(guide.getByText(/add your Google account/)).toBeInTheDocument();
     expect(guide.getByText('Test users')).toBeInTheDocument();
     expect(guide.getByText('./setup.sh')).toBeInTheDocument();
     expect(guide.getAllByText('GOOGLE_CLIENT_ID')).toHaveLength(2);
@@ -249,11 +249,11 @@ describe('sign-in gate', () => {
     expect(api.request('/setup/bootstrap', 'POST')).toBeUndefined();
 
     field('Google OAuth client ID', ' ' + googleClientId + ' ', guide);
-    field('Allowed emails (optional)', ' daniel@example.com, family@example.com ', guide);
+    field('Allowed emails (optional)', ' user@example.com, family@example.com ', guide);
     click('Save and enable Google Sign-In');
     expect(await screen.findByRole('button', { name: 'Sign in with Google' })).toBeInTheDocument();
     expect(api.request('/setup/bootstrap', 'POST')?.body).toEqual({
-      google_client_id: googleClientId, allowed_emails: 'daniel@example.com, family@example.com',
+      google_client_id: googleClientId, allowed_emails: 'user@example.com, family@example.com',
     });
     expect(initialize).toHaveBeenCalledWith(expect.objectContaining({ client_id: googleClientId }));
     expect(getConfig).toHaveBeenCalledTimes(1);
