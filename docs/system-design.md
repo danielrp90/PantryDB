@@ -2,7 +2,7 @@
 
 ## Purpose and constraints
 
-PantryDB helps a household track what it has, shop for what it is running low on, and decide what to cook with what is already in the pantry. Daniel keeps his grocery list in Google Assistant / Google Keep. Being on that list means an item is low or out. Checking it off or buying it through Azure Standard, Kroger, or manually puts it into pantry inventory. PantryDB uses that inventory to suggest meals and can send missing ingredients back to the grocery list.
+PantryDB helps a household track what it has, shop for what it is running low on, and decide what to cook with what is already in the pantry. Users can keep their grocery list in Google Assistant / Google Keep. Being on that list means an item is low or out. Checking it off or buying it through Azure Standard, Kroger, or manually puts it into pantry inventory. PantryDB uses that inventory to suggest meals and can send missing ingredients back to the grocery list.
 
 The budget is **$0**: use free/open-source images and dependencies and free service tiers only. Run the rebuild locally with Docker Compose; no paid hosting. Rattle was considered and rejected.
 
@@ -91,7 +91,7 @@ PR #4 expands Azure Standard product results into packs and ranks available pack
 
 ### Recipe finder and meal planner
 
-Daniel chose [TheMealDB](https://www.themealdb.com/) (free, public key `1`) in place of AllRecipes (blocked; paid API only). [PR #7](https://github.com/danielrp90/PantryDB/pull/7) added the adapter. By default, `GET /api/recipes/search?q=...` searches saved recipes only. With [`THEMEALDB_ENABLED=true`](deployment.md#external-recipe-search), nonblank searches combine matching saved and remote recipes, de-duplicate remote results by URL, and fall back to matching saved recipes with a warning if TheMealDB is unavailable. Ingredient names normalize to lowercase `simple_id`; results show found and missing ingredients and a pantry score of `found / total` (zero if there are no ingredients).
+PantryDB uses [TheMealDB](https://www.themealdb.com/) (free, public key `1`) in place of AllRecipes (blocked; paid API only). [PR #7](https://github.com/danielrp90/PantryDB/pull/7) added the adapter. By default, `GET /api/recipes/search?q=...` searches saved recipes only. With [`THEMEALDB_ENABLED=true`](deployment.md#external-recipe-search), nonblank searches combine matching saved and remote recipes, de-duplicate remote results by URL, and fall back to matching saved recipes with a warning if TheMealDB is unavailable. Ingredient names normalize to lowercase `simple_id`; results show found and missing ingredients and a pantry score of `found / total` (zero if there are no ingredients).
 
 Pick a scored recipe, schedule it in the weekly plan, and add its missing ingredients to the grocery list. Export scheduled meals as an iCalendar file for manual import. Direct Google Calendar API v3 export remains a target.
 

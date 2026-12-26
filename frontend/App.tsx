@@ -120,15 +120,16 @@ function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
     </header>
     <nav className="navigation" aria-label="Kitchen">
       {pages.map((name) => <button key={name} aria-current={page === name ? 'page' : undefined}
+        aria-label={name === 'Decisions' && pending != null ? `Decisions ${pending}` : name}
         className={page === name ? 'active' : ''} onClick={() => changePage(name)}>
         <svg className="nav-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none"
           stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
           <path d={navPaths[name]} />
         </svg>
         <span className="nav-label">{name === 'Meal Planner' ? <><span className="nav-label-prefix">Meal </span>Planner</> : name}</span>
-        {name === 'Decisions' && pending != null && (pending > 99 ? <>
-          <span className="nav-count" aria-hidden="true">99+</span><span className="visually-hidden">{pending}</span>
-        </> : <span className="nav-count">{pending}</span>)}
+        {name === 'Decisions' && pending != null && (
+          <span className="nav-count" aria-hidden="true">{pending > 99 ? '99+' : pending}</span>
+        )}
       </button>)}
     </nav>
     <main id="workspace" className="workspace" ref={workspace} tabIndex={-1}>

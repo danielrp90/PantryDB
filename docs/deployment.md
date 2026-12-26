@@ -123,7 +123,7 @@ with a one-hour cache (including 404s) instead of paging `/categories`.
 
 ### External recipe search
 
-Daniel chose [TheMealDB](https://www.themealdb.com/) in place of AllRecipes
+PantryDB uses [TheMealDB](https://www.themealdb.com/) in place of AllRecipes
 (blocked; paid API only).
 The setup wizard enables it by default. Change `THEMEALDB_ENABLED` in `.env`
 and apply it with `docker compose up -d`. PantryDB defaults to key `1` if

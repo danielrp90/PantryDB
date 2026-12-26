@@ -111,7 +111,7 @@ Google Tasks is probed through the API only
   Azure Standard lookups (`AZURE_STANDARD_ENABLED=true`, no credentials)
   and optional Kroger lookups. See the
   [provider setup](docs/deployment.md#grocery-catalogs).
-- **Recipes:** Daniel chose [TheMealDB](https://www.themealdb.com/) to replace
+- **Recipes:** PantryDB uses [TheMealDB](https://www.themealdb.com/) instead of
   AllRecipes (blocked; paid API only). The default key `1` is for
   development and education.
   Setup enables it by default. With
