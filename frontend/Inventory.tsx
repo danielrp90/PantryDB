@@ -1,11 +1,15 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { money, unitMoney, type GrocerySummary, type Item, type ItemInput, type ListName } from './api';
 
 export function ItemForm({ item, busy, onSave, onCancel }: {
   item?: Item; busy: boolean; onSave: (item: ItemInput & { product_id?: null }) => Promise<boolean>; onCancel?: () => void;
 }) {
+  const saving = useRef(false);
+  const dirty = useRef(false);
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy || saving.current) return;
     const form = event.currentTarget;
     const fields = new FormData(form);
     const value = (key: string) => String(fields.get(key) ?? '').trim();
@@ -18,15 +22,22 @@ export function ItemForm({ item, busy, onSave, onCancel }: {
     const sizeChanged = (size || null) !== (item?.size?.trim() || null);
     const unitPriceChanged = (unitPrice ? Number(unitPrice) : null) !== (item?.unit_price == null ? null : Number(item.unit_price));
     const unlink = item?.product_id != null && (renamed || priceChanged || sizeChanged || unitPriceChanged);
-    if (await onSave({
-      name, category: value('category') || 'Uncategorized', quantity: value('quantity'),
-      price: price && (!renamed || priceChanged) ? price : null,
-      size: size && (!renamed || sizeChanged) ? size : null,
-      unit_price: unitPrice && (!renamed || unitPriceChanged) ? unitPrice : null,
-      ...(unlink ? { product_id: null } : {}),
-    })) form.reset();
+    saving.current = true;
+    try {
+      dirty.current = false;
+      const saved = await onSave({
+        name, category: value('category') || 'Uncategorized', quantity: value('quantity'),
+        price: price && (!renamed || priceChanged) ? price : null,
+        size: size && (!renamed || sizeChanged) ? size : null,
+        unit_price: unitPrice && (!renamed || unitPriceChanged) ? unitPrice : null,
+        ...(unlink ? { product_id: null } : {}),
+      });
+      if (saved && !item && !dirty.current) form.reset();
+    } finally {
+      saving.current = false;
+    }
   }
-  return <form className="form-grid" onSubmit={submit}>
+  return <form className="form-grid" onSubmit={submit} onInput={() => { dirty.current = true; }}>
     <label>Item name<input name="name" defaultValue={item?.name} maxLength={200} required /></label>
     <label>Category<input name="category" defaultValue={item?.category} placeholder="Uncategorized" maxLength={120} /></label>
     <label>Quantity<input name="quantity" type="number" min="0.001" step="0.001" defaultValue={item?.quantity ?? 1} required /></label>
@@ -34,7 +45,7 @@ export function ItemForm({ item, busy, onSave, onCancel }: {
     <label>Package size<input name="size" defaultValue={item?.size ?? ''} maxLength={80} placeholder="e.g. 16 oz" /></label>
     <label>Unit price<input name="unit_price" type="number" min="0" step="0.000001" defaultValue={item?.unit_price ?? ''} /></label>
     <div className="actions">
-      <button disabled={busy}>{item ? 'Save changes' : 'Add item'}</button>
+      <button disabled={Boolean(item) && busy} aria-disabled={!item && busy}>{item ? 'Save changes' : 'Add item'}</button>
       {onCancel && <button type="button" className="quiet" onClick={onCancel}>Cancel</button>}
     </div>
   </form>;
