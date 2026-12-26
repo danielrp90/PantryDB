@@ -444,7 +444,7 @@ describe('kitchen navigation', () => {
 
 describe('lists', () => {
   describe.each(['grocery', 'pantry'] as const)('%s add form', (list) => {
-    it.each(['edited', 'unchanged', 'failed'] as const)('handles a save with a %s draft', async (scenario) => {
+    it.each(['edited', 'unchanged', 'failed', 'partial decimal'] as const)('handles a save with a %s draft', async (scenario) => {
       const pending = deferredReply();
       fakeApi({ routes: { [`POST /${list}`]: pending.handler } });
       render(<App />);
@@ -469,10 +469,16 @@ describe('lists', () => {
       expect(add).toHaveFocus();
 
       if (scenario === 'edited') {
-        field('Item name', 'Carrots');
-        field('Package size', '16 oz');
+        fireEvent.input(screen.getByLabelText('Item name'), { target: { value: 'Carrots' } });
+        fireEvent.input(screen.getByLabelText('Package size'), { target: { value: '16 oz' } });
         fireEvent.click(add);
         expect(pending.handler).toHaveBeenCalledTimes(1);
+      }
+      if (scenario === 'partial decimal') {
+        const quantity = screen.getByLabelText('Quantity') as HTMLInputElement;
+        fireEvent.input(quantity, { data: '.', inputType: 'insertText' });
+        expect(quantity).toBeValid();
+        expect(quantity).toHaveValue(2);
       }
       await act(async () => pending.respond(scenario === 'failed' ? [503, { detail: 'Not configured' }] : [201, item(1, 'Leeks')]));
       expect(add).toHaveAttribute('aria-disabled', 'false');

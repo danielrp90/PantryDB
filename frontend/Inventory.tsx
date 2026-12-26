@@ -5,6 +5,7 @@ export function ItemForm({ item, busy, onSave, onCancel }: {
   item?: Item; busy: boolean; onSave: (item: ItemInput & { product_id?: null }) => Promise<boolean>; onCancel?: () => void;
 }) {
   const saving = useRef(false);
+  const dirty = useRef(false);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -23,6 +24,7 @@ export function ItemForm({ item, busy, onSave, onCancel }: {
     const unlink = item?.product_id != null && (renamed || priceChanged || sizeChanged || unitPriceChanged);
     saving.current = true;
     try {
+      dirty.current = false;
       const saved = await onSave({
         name, category: value('category') || 'Uncategorized', quantity: value('quantity'),
         price: price && (!renamed || priceChanged) ? price : null,
@@ -30,15 +32,12 @@ export function ItemForm({ item, busy, onSave, onCancel }: {
         unit_price: unitPrice && (!renamed || unitPriceChanged) ? unitPrice : null,
         ...(unlink ? { product_id: null } : {}),
       });
-      if (saved && !item && !form.querySelector('input:invalid')) {
-        const draft = new FormData(form);
-        if ([...fields].every(([key, submitted]) => draft.get(key) === submitted)) form.reset();
-      }
+      if (saved && !item && !dirty.current) form.reset();
     } finally {
       saving.current = false;
     }
   }
-  return <form className="form-grid" onSubmit={submit}>
+  return <form className="form-grid" onSubmit={submit} onInput={() => { dirty.current = true; }}>
     <label>Item name<input name="name" defaultValue={item?.name} maxLength={200} required /></label>
     <label>Category<input name="category" defaultValue={item?.category} placeholder="Uncategorized" maxLength={120} /></label>
     <label>Quantity<input name="quantity" type="number" min="0.001" step="0.001" defaultValue={item?.quantity ?? 1} required /></label>
