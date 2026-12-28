@@ -601,6 +601,8 @@ def ingest_order_lines(
                 item.size = line.size
             if line.unit_price is not None:
                 item.unit_price = line.unit_price
+            elif line.price is not None or line.size is not None:
+                item.unit_price = price_per_size(item.price, item.size)
             if item.id not in created_ids:
                 updated_ids.add(item.id)
 

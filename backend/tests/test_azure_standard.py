@@ -559,6 +559,24 @@ def test_line_fetch_budget_skips_already_imported_orders_to_reach_older_history(
     assert {item["name"] for item in signed_in.get("/api/pantry").json()} == {"Newer Beans", "Older Rice"}
 
 
+def test_price_change_without_size_recalculates_unit_price(signed_in, azure):
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    assert signed_in.post("/api/pantry", json={
+        "name": "Organic Brown Rice", "quantity": 1, "size": "5 lb", "price": "10.00", "unit_price": "0.125000",
+    }).status_code == 201
+
+    azure.orders = [{
+        "id": "ORD-PRICE",
+        "status": "delivered",
+        "lines": [{"id": "L-PRICE", "name": "Organic Brown Rice", "quantity": 1, "price": "20.00"}],
+    }]
+    assert signed_in.post(f"{BASE}/orders/sync").status_code == 200
+    row = signed_in.get("/api/pantry").json()[0]
+    assert Decimal(row["price"]) == Decimal("20.00")
+    assert row["size"] == "5 lb"
+    assert Decimal(row["unit_price"]) == Decimal("0.250000")
+
+
 def test_alembic_migration_0005_upgrade_and_downgrade(monkeypatch):
     engine = create_engine("sqlite://")
     monkeypatch.setattr(database, "engine", engine)
