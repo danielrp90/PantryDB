@@ -1,4 +1,5 @@
 import '@testing-library/jest-dom/vitest';
+import type { EventEmitter } from 'node:events';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { App } from './App';
@@ -2137,7 +2138,9 @@ describe('Gmail Receipt Sync', () => {
     expect(settings().getByText('Last receipt sync: Never')).toBeVisible();
     expect(settings().getByRole('button', { name: 'Connect Gmail' })).toBeDisabled();
     expect(settings().getByText(gmailDisconnected.redirect_uri)).toBeVisible();
-    click('Copy Gmail OAuth redirect URI');
+    const copy = settings().getByRole('button', { name: 'Copy redirect URI for Gmail OAuth' });
+    expect(copy).toHaveTextContent('Copy redirect URI');
+    fireEvent.click(copy);
     expect(writeText).toHaveBeenCalledWith(gmailDisconnected.redirect_uri);
     expect(await settings().findByText('Redirect URI copied.')).toBeVisible();
   });
@@ -2189,6 +2192,29 @@ describe('Gmail Receipt Sync', () => {
     oauth.respond([200, { auth_url, redirect_uri: gmailDisconnected.redirect_uri }]);
     expect(await settings().findByRole('alert')).toHaveTextContent('Could not open Google authorization.');
     expect(window.location.href).toBe(initialUrl);
+  });
+
+  it.each([false, true])('opens a valid Gmail OAuth URL only if Settings is still mounted (left: %s)', async (leftSettings) => {
+    const oauth = deferredReply();
+    const { jsdom } = globalThis as typeof globalThis & { jsdom: { virtualConsole: EventEmitter } };
+    const browserEvents = vi.spyOn(jsdom.virtualConsole, 'emit');
+    await renderGmail({
+      ['GET ' + gmailBase + '/status']: success({ ...gmailDisconnected, configured: true }),
+      ['GET ' + gmailBase + '/oauth/start']: oauth.handler,
+    });
+    fireEvent.click(await settings().findByRole('button', { name: 'Connect Gmail' }));
+    expect(oauth.handler).toHaveBeenCalledTimes(1);
+    if (leftSettings) {
+      selectPage('Grocery');
+      expect(screen.queryByRole('region', { name: 'Gmail Receipt Sync' })).not.toBeInTheDocument();
+    }
+
+    await act(async () => {
+      oauth.respond([200, { auth_url: 'https://accounts.google.com/o/oauth2/v2/auth', redirect_uri: gmailDisconnected.redirect_uri }]);
+    });
+    const navigationAttempts = browserEvents.mock.calls.filter(([event, error]) =>
+      event === 'jsdomError' && String(error).includes('Not implemented: navigation to another Document'));
+    expect(navigationAttempts).toHaveLength(leftSettings ? 0 : 1);
   });
 
   it('explains when Google credentials disappear before starting OAuth', async () => {

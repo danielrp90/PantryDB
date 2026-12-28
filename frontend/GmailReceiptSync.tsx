@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { api, errorMessage, type GmailOAuthStart, type GmailReceiptStatus, type GmailReceiptSyncInput, type GmailReceiptSyncResult } from './api';
 import { CopySnippet } from './SetupGuides';
 
@@ -13,9 +13,15 @@ export function GmailReceiptSync({ refreshLists, configVersion }: { refreshLists
   const [action, setAction] = useState<Action>();
   const [feedback, setFeedback] = useState<Feedback>();
   const [summary, setSummary] = useState<GmailReceiptSyncResult>();
+  const mounted = useRef(false);
   const running = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const canSync = status?.configured && status.connected && status.scope_granted;
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -48,16 +54,17 @@ export function GmailReceiptSync({ refreshLists, configVersion }: { refreshLists
     try {
       await work();
     } catch (failure) {
-      setFeedback({ message: errorMessage(failure), error: true });
+      if (mounted.current) setFeedback({ message: errorMessage(failure), error: true });
     } finally {
       running.current = false;
-      setAction(undefined);
+      if (mounted.current) setAction(undefined);
     }
   }
 
   function connect() {
     void run('connect', async () => {
       const { auth_url } = await api<GmailOAuthStart>(gmailPath + '/oauth/start');
+      if (!mounted.current) return;
       let destination: URL | undefined;
       try { destination = new URL(auth_url); }
       catch { destination = undefined; }
@@ -146,7 +153,7 @@ export function GmailReceiptSync({ refreshLists, configVersion }: { refreshLists
       </div>}
       {status.redirect_uri && <div>
         <p className="muted">Add this Gmail redirect URI to the authorized redirect URIs for your Web OAuth client in Google Cloud Console.</p>
-        <CopySnippet label="redirect URI" copyLabel="Copy Gmail OAuth redirect URI" value={status.redirect_uri} />
+        <CopySnippet label="redirect URI" copyLabel="Copy redirect URI for Gmail OAuth" value={status.redirect_uri} />
       </div>}
     </>}
   </section>;
