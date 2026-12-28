@@ -1455,6 +1455,36 @@ describe('recipes and meal planner', () => {
     expect(trigger).toHaveFocus();
   });
 
+  it('moves focus after removing an ingredient or step from the preview', async () => {
+    fakeApi({ routes: {
+      'GET /recipes': success([]),
+      'POST /recipes/import/preview': success({
+        name: 'Bean Bowl', url: 'https://example.com/recipe', source: 'example.com',
+        ingredients: ['beans', 'rice', 'parsley'].map((name) => ({ name, original: name })),
+        servings: null, instructions: ['Warm the beans.', 'Cook the rice.', 'Top with parsley.'],
+      } satisfies RecipePreview),
+    } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Recipes' }));
+    field('Recipe URL', 'https://example.com/recipe');
+    click('Preview recipe');
+    const dialog = within(await screen.findByRole('dialog', { name: 'Review recipe' }));
+    for (const row of ['Ingredient', 'Step']) {
+      function remove(index: number) {
+        const button = dialog.getByRole('button', { name: `Remove ${row.toLowerCase()} ${index}` });
+        button.focus();
+        fireEvent.click(button);
+      }
+      const [first, third] = [1, 3].map((index) => dialog.getByLabelText(`${row} ${index}`));
+      remove(2);
+      expect(third).toHaveFocus();
+      remove(2);
+      expect(first).toHaveFocus();
+      remove(1);
+      expect(dialog.getByRole('button', { name: `Add ${row.toLowerCase()}` })).toHaveFocus();
+    }
+  });
+
   it.each([
     [401, 'Sign-in required.'],
     [403, 'Cross-origin request rejected.'],

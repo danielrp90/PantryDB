@@ -24,6 +24,15 @@ function useDraftRows(values: Omit<DraftRow, 'id'>[]) {
   };
 }
 
+function focusBeforeRemovingRow(button: HTMLButtonElement) {
+  const row = button.closest('.recipe-preview-row');
+  const next = row?.nextElementSibling;
+  const target = next?.querySelector<HTMLElement>('input, textarea')
+    ?? row?.previousElementSibling?.querySelector<HTMLElement>('input, textarea')
+    ?? next?.querySelector('button');
+  target?.focus();
+}
+
 export function RecipePreviewSheet({ preview, onSave, onDismiss }: {
   preview: RecipePreview; onSave: (recipe: RecipeInput) => Promise<void>; onDismiss: () => void;
 }) {
@@ -102,7 +111,10 @@ export function RecipePreviewSheet({ preview, onSave, onDismiss }: {
               <label>Ingredient {index + 1}<input value={value} maxLength={200} readOnly={saving}
                 aria-describedby={original ? hintId : undefined} onChange={(event) => ingredients.edit(id, event.target.value)} /></label>
               <button type="button" className="quiet danger" aria-label={`Remove ingredient ${index + 1}`}
-                disabled={saving} onClick={() => ingredients.remove(id)}>Remove</button>
+                disabled={saving} onClick={(event) => {
+                  focusBeforeRemovingRow(event.currentTarget);
+                  ingredients.remove(id);
+                }}>Remove</button>
               {original && <p className="muted recipe-preview-hint" id={hintId}>{original}</p>}
             </div>;
           })}
@@ -116,7 +128,10 @@ export function RecipePreviewSheet({ preview, onSave, onDismiss }: {
             <label>Step {index + 1}<textarea rows={2} value={value} maxLength={2000} readOnly={saving}
               onChange={(event) => steps.edit(id, event.target.value)} /></label>
             <button type="button" className="quiet danger" aria-label={`Remove step ${index + 1}`}
-              disabled={saving} onClick={() => steps.remove(id)}>Remove</button>
+              disabled={saving} onClick={(event) => {
+                focusBeforeRemovingRow(event.currentTarget);
+                steps.remove(id);
+              }}>Remove</button>
           </div>)}
           <div className="actions"><button type="button" className="secondary"
             disabled={saving || steps.rows.length >= maxEntries} onClick={steps.add}>Add step</button></div>
