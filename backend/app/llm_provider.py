@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from base64 import b64encode
 from configparser import ConfigParser
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -72,6 +73,34 @@ class LlmProviderError(IntegrationUnavailable):
     pass
 
 
+class LlmResponseError(LlmProviderError):
+    pass
+
+
+class VisionUnsupportedError(LlmProviderError):
+    pass
+
+
+def _vision_unsupported(response: requests.Response) -> bool:
+    if response.status_code not in {400, 404, 415, 422}:
+        return False
+    try:
+        error = response.json()["error"]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return False
+    if isinstance(error, dict):
+        if error.get("code") in ("vision_not_supported", "unsupported_image", "unsupported_modality"):
+            return True
+        error = error.get("message")
+    return isinstance(error, str) and bool(re.search(
+        r"(?:does not support|doesn't support|not support|only supports text).{0,50}"
+        r"(?:vision|image|multimodal|modality)|"
+        r"(?:vision|image|multimodal).{0,50}(?:not supported|not enabled|not available)|"
+        r"missing vision support|no endpoints found that support image",
+        error, re.IGNORECASE,
+    ))
+
+
 class LlmClient:
     def __init__(self, config: LlmConfig | None = None):
         self.config = config if config is not None else LlmConfig.from_env()
@@ -81,7 +110,6 @@ class LlmClient:
         response_format_json: bool = True,
     ) -> str:
         payload = {"model": self.config.model, "messages": messages}
-        headers = {"Authorization": f"Bearer {self.config.api_key}"} if self.config.api_key else {}
         ollama = self.config.provider == "ollama"
         if ollama:
             endpoint = "/api/chat"
@@ -93,14 +121,34 @@ class LlmClient:
             payload["temperature"] = temperature
             if response_format_json:
                 payload["response_format"] = {"type": "json_object"}
+        return self._chat(f"{self.config.base_url}{endpoint}", payload, ollama=ollama)
+
+    def chat_image_json(self, prompt: str, image: bytes, mime_type: str) -> dict:
+        base_url = self.config.base_url
+        if self.config.provider == "ollama" and not base_url.endswith("/v1"):
+            base_url += "/v1"
+        payload = {
+            "model": self.config.model,
+            "temperature": 0,
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64encode(image).decode()}"}},
+            ]}],
+        }
+        return self._parse_json(self._chat(f"{base_url}/chat/completions", payload, vision=True))
+
+    def _chat(self, url: str, payload: dict, *, ollama: bool = False, vision: bool = False) -> str:
+        headers = {"Authorization": f"Bearer {self.config.api_key}"} if self.config.api_key else {}
         try:
             response = requests.post(
-                f"{self.config.base_url}{endpoint}", json=payload, headers=headers,
+                url, json=payload, headers=headers,
                 timeout=self.config.timeout, allow_redirects=False,
             )
         except requests.RequestException:
             raise LlmProviderError("Could not reach the LLM provider.") from None
         if not 200 <= response.status_code < 300:
+            if vision and _vision_unsupported(response):
+                raise VisionUnsupportedError("The configured LLM does not support images.")
             raise LlmProviderError(f"LLM provider returned HTTP {response.status_code}.")
 
         try:
@@ -108,20 +156,24 @@ class LlmClient:
             message = result["message"] if ollama else result["choices"][0]["message"]
             content = message["content"]
         except (ValueError, KeyError, IndexError, TypeError, RecursionError):
-            raise LlmProviderError("Invalid LLM provider response.") from None
+            raise LlmResponseError("Invalid LLM provider response.") from None
         if not isinstance(content, str) or not content.strip():
-            raise LlmProviderError("LLM provider returned no message content.")
+            raise LlmResponseError("LLM provider returned no message content.")
         return content
 
     def chat_json(self, messages: list[dict[str, str]], temperature: float = 0.2) -> dict:
-        content = self.chat(messages, temperature=temperature).strip()
+        return self._parse_json(self.chat(messages, temperature=temperature))
+
+    @staticmethod
+    def _parse_json(content: str) -> dict:
+        content = content.strip()
         fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", content, re.IGNORECASE | re.DOTALL)
         try:
             data = json.loads(fenced[1] if fenced else content)
         except (ValueError, RecursionError):
-            raise LlmProviderError("LLM message was not valid JSON.") from None
+            raise LlmResponseError("LLM message was not valid JSON.") from None
         if not isinstance(data, dict):
-            raise LlmProviderError("LLM message must be a JSON object.")
+            raise LlmResponseError("LLM message must be a JSON object.")
         return data
 
 
