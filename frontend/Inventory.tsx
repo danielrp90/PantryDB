@@ -52,8 +52,8 @@ export function ItemForm({ item, busy, onSave, onCancel }: {
   </form>;
 }
 
-export function Inventory({ name, items, summary, busy, write, review, refreshLists, onOpenAiSettings }: {
-  name: ListName; items: Item[]; summary?: GrocerySummary; busy: boolean;
+export function Inventory({ name, items, summary, busy, active, write, review, refreshLists, onOpenAiSettings }: {
+  name: ListName; items: Item[]; summary?: GrocerySummary; busy: boolean; active: boolean;
   write: (suffix: string, method: string, body?: unknown) => Promise<boolean>;
   review?: (item: Item) => void;
   refreshLists: () => Promise<void>; onOpenAiSettings: () => void;
@@ -66,18 +66,19 @@ export function Inventory({ name, items, summary, busy, write, review, refreshLi
   for (const item of filtered) categories.set(item.category, [...(categories.get(item.category) ?? []), item]);
 
   return <>
-    <div className="page-heading">
+    {active && <div className="page-heading">
       <p className="eyebrow">{grocery ? 'THE SHOPPING LIST' : 'THE CUPBOARD'}</p>
       <h1>{grocery ? 'Grocery List' : 'Pantry Inventory'}</h1>
       <p>{grocery ? 'Keep track of what you need and what it might cost.' : 'See what’s on hand and send running-low items to the grocery list.'}</p>
-    </div>
+    </div>}
     {summary && <section className="panel summary" aria-label="Grocery cost estimate">
       <div><p className="eyebrow">ESTIMATED TOTAL</p><strong className="total">{money(summary.estimated_total)}</strong></div>
       <div><p>{summary.unpriced_items} unpriced {summary.unpriced_items === 1 ? 'item' : 'items'}</p>
         <ul className="pills">{Object.entries(summary.categories).map(([category, cost]) => <li key={category}>{category} · {money(cost)}</li>)}</ul>
       </div>
     </section>}
-    {!grocery && <PhotoScanner onSaved={refreshLists} onOpenSettings={onOpenAiSettings} />}
+    {!grocery && <PhotoScanner active={active} onSaved={refreshLists} onOpenSettings={onOpenAiSettings} />}
+    {active && <>
     <section className="panel"><h2>Add to {grocery ? 'grocery' : 'pantry'}</h2>
       <ItemForm busy={busy} onSave={(item) => write('', 'POST', item)} />
     </section>
@@ -102,5 +103,6 @@ export function Inventory({ name, items, summary, busy, write, review, refreshLi
         </div>}
       </article>)}
     </section>)}
+    </>}
   </>;
 }

@@ -187,7 +187,7 @@ describe('pantry photo scanner', () => {
     selectPage('Grocery');
     expect(screen.queryByRole('button', { name: 'Scan Photo' })).not.toBeInTheDocument();
     selectPage('Pantry');
-    click('Scan Photo');
+    expect(screen.getByRole('button', { name: 'Scan Photo' })).toHaveAttribute('aria-expanded', 'true');
     const scanner = within(screen.getByRole('region', { name: 'Pantry photo scanner' }));
     expect(scanner.getByRole('button', { name: 'Fridge / Pantry' })).toHaveAttribute('aria-pressed', 'true');
     const receipt = scanner.getByRole('button', { name: 'Receipt' });
@@ -245,6 +245,22 @@ describe('pantry photo scanner', () => {
     expect(await screen.findByRole('article', { name: 'Oat milk' })).toBeInTheDocument();
     expect(pantry).toHaveBeenCalledTimes(2);
     expect(scanner.getByRole('status')).toHaveTextContent('Added 2 items to your pantry.');
+  });
+
+  it('preserves an edited scan review when navigating away from Pantry', async () => {
+    fakeApi({ routes: {
+      'POST /pantry/scan-photo': success({ items: [{ name: 'Milk', quantity: '1', unit: null, category: 'Dairy' }] }),
+    } });
+    const scanner = await openScanner();
+    fireEvent.change(scanner.getByLabelText('Take photo'), { target: { files: [photo] } });
+    click('Scan for items');
+    const review = within(await scanner.findByRole('region', { name: 'Review scanned items' }));
+    field('Item name', 'Oat milk', review);
+    selectPage('Grocery');
+    expect(screen.queryByRole('region', { name: 'Review scanned items' })).not.toBeInTheDocument();
+    selectPage('Pantry');
+    expect(within(screen.getByRole('region', { name: 'Review scanned items' })).getByLabelText('Item name'))
+      .toHaveValue('Oat milk');
   });
 
   it('allows a missed item after an empty scan and preserves edits when bulk save fails', async () => {

@@ -4,8 +4,8 @@ import { api, ApiError, errorMessage, type BulkPantryItemInput, type Item, type 
 type ReviewItem = ScannedItem & { id: number; selected: boolean };
 const photoTypes = 'image/jpeg,image/png,image/webp';
 
-export function PhotoScanner({ onSaved, onOpenSettings }: {
-  onSaved: () => Promise<void>; onOpenSettings: () => void;
+export function PhotoScanner({ active, onSaved, onOpenSettings }: {
+  active: boolean; onSaved: () => Promise<void>; onOpenSettings: () => void;
 }) {
   const panelId = useId();
   const nextId = useRef(0);
@@ -94,6 +94,8 @@ export function PhotoScanner({ onSaved, onOpenSettings }: {
       setAction(undefined);
     }
   }
+
+  if (!active) return null;
 
   return <section className="panel stack photo-scanner" aria-label="Pantry photo scanner">
     <div className="actions">
