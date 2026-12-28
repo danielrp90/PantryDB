@@ -102,6 +102,7 @@ Calendar. Configure and authorize list sync separately.
 - **Recipe URL import:** `POST /api/recipes/import/preview` returns an editable
   preview of a public recipe page, saved with `POST /api/recipes`. See the
   [contract and URL restrictions](backend/INTEGRATIONS.md#recipe-url-import).
+  [Recipe photo scanning](backend/INTEGRATIONS.md#recipe-photo-scanning) uses a vision model to return the same editable preview from a photo.
 - **Meal Picker & Planner:** Suggest meals from current pantry inventory,
   pick from scored recipe options, schedule meals for the week, and add
   missing ingredients to the grocery list.

@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Literal, TypeVar
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
@@ -21,6 +21,7 @@ MAX_IMAGE_SIZE = 10 * 1024 * 1024
 MAX_BODY_SIZE = MAX_IMAGE_SIZE + 64 * 1024
 KEY_REQUIRED_HOSTS = {"api.groq.com", "api.openai.com", "generativelanguage.googleapis.com", "openrouter.ai"}
 ScanMode = Literal["pantry", "receipt"]
+ScanOutput = TypeVar("ScanOutput", bound=BaseModel)
 PANTRY_PROMPT = (
     'Identify only recognizable groceries visible in this fridge or pantry photo. '
     'Estimate the number of visible packages or individual items, not their weight. '
@@ -80,7 +81,7 @@ def too_large() -> HTTPException:
     return scan_error(413, "image_too_large", "Take a smaller photo or resize it to at most 10 MiB.")
 
 
-async def read_photo(request: Request) -> tuple[bytes, str, ScanMode]:
+async def read_photo(request: Request, *, allow_mode: bool = True) -> tuple[bytes, str, ScanMode]:
     content_type, _ = parse_options_header(request.headers.get("content-type", ""))
     if content_type != b"multipart/form-data":
         raise scan_error(415, "invalid_media_type", "Upload the photo as multipart/form-data.")
@@ -93,15 +94,19 @@ async def read_photo(request: Request) -> tuple[bytes, str, ScanMode]:
                 raise too_large()
             yield chunk
 
-    parser = InMemoryMultipart(request.headers, bounded_stream(), max_files=1, max_fields=1, max_part_size=1024)
-    invalid = scan_error(422, "invalid_upload", "Upload one image and, optionally, a mode field.")
+    fields = {"image", "mode"} if allow_mode else {"image"}
+    parser = InMemoryMultipart(request.headers, bounded_stream(), max_files=1, max_fields=int(allow_mode),
+                               max_part_size=1024)
+    invalid = scan_error(
+        422, "invalid_upload", "Upload one image and, optionally, a mode field." if allow_mode else "Upload one image.",
+    )
     try:
         form = await parser.parse()
     except MultiPartException:
         raise invalid from None
     try:
         photo = form.get("image")
-        if not parser.complete or not isinstance(photo, UploadFile) or form.keys() - {"image", "mode"}:
+        if not parser.complete or not isinstance(photo, UploadFile) or form.keys() - fields:
             raise invalid
         mode = form.get("mode", "pantry")
         if mode not in ("pantry", "receipt"):
@@ -122,18 +127,17 @@ async def read_photo(request: Request) -> tuple[bytes, str, ScanMode]:
         await form.close()
 
 
-def scan_candidates(config: LlmConfig, image: bytes, mime: str, mode: ScanMode) -> ScanResult:
-    prompt = (RECEIPT_PROMPT if mode == "receipt" else PANTRY_PROMPT) + OUTPUT_PROMPT
+def scan_image(
+    config: LlmConfig, image: bytes, mime: str, prompt: str, output_model: type[ScanOutput], invalid_message: str,
+) -> ScanOutput:
     try:
-        return ScanResult.model_validate(LlmClient(config).chat_image_json(prompt, image, mime))
+        return output_model.model_validate(LlmClient(config).chat_image_json(prompt, image, mime))
     except VisionUnsupportedError:
         raise scan_error(
             409, "vision_not_supported", "Select an AI model that supports image input, then try again.",
         ) from None
     except (LlmResponseError, ValidationError):
-        raise scan_error(
-            502, "invalid_model_output", "The AI did not return a valid item list. Try again or add items manually.",
-        ) from None
+        raise scan_error(502, "invalid_model_output", invalid_message) from None
     except LlmProviderError:
         raise scan_error(
             502, "ai_provider_unavailable", "Photo analysis failed. Check the AI provider, model, and API key.",
@@ -145,6 +149,26 @@ def photo_provider(db: Session) -> str:
         return get_merged_config(db).llm_provider
     finally:
         db.rollback()
+
+
+def photo_config(provider: str) -> LlmConfig:
+    unavailable = scan_error(
+        503, "ai_not_configured", "Configure a vision-capable AI provider and API key, or enable local Ollama.",
+    )
+    if not provider:
+        raise unavailable
+    try:
+        config = LlmConfig.from_env(provider_override=provider)
+    except ValueError:
+        raise unavailable from None
+    if config.provider == "openai_compatible" and not (config.api_key or "").strip():
+        try:
+            host = urlsplit(config.base_url).hostname
+        except ValueError:
+            raise unavailable from None
+        if host in KEY_REQUIRED_HOSTS:
+            raise unavailable
+    return config
 
 
 @router.post(
@@ -166,20 +190,8 @@ def photo_provider(db: Session) -> str:
 async def scan_photo(request: Request, user: CurrentUser, db: DB):
     provider = await run_in_threadpool(photo_provider, db)
     image, mime, mode = await read_photo(request)
-    unavailable = scan_error(
-        503, "ai_not_configured", "Configure a vision-capable AI provider and API key, or enable local Ollama.",
+    prompt = (RECEIPT_PROMPT if mode == "receipt" else PANTRY_PROMPT) + OUTPUT_PROMPT
+    return await run_in_threadpool(
+        scan_image, photo_config(provider), image, mime, prompt, ScanResult,
+        "The AI did not return a valid item list. Try again or add items manually.",
     )
-    if not provider:
-        raise unavailable
-    try:
-        config = LlmConfig.from_env(provider_override=provider)
-    except ValueError:
-        raise unavailable from None
-    if config.provider == "openai_compatible" and not (config.api_key or "").strip():
-        try:
-            host = urlsplit(config.base_url).hostname
-        except ValueError:
-            raise unavailable from None
-        if host in KEY_REQUIRED_HOSTS:
-            raise unavailable
-    return await run_in_threadpool(scan_candidates, config, image, mime, mode)

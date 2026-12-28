@@ -1477,11 +1477,11 @@ describe('recipes and meal planner', () => {
   });
 
   it('previews a recipe URL, saves edited details, and shows them on the saved card', async () => {
-    const preview: RecipePreview = {
+    const preview = {
       name: 'Bean Bowl', url: 'https://example.com/bean-bowl', source: 'example.com',
       ingredients: [{ original: '2 cups of cooked beans', name: 'beans' }, { original: '1 cup rice', name: 'rice' }],
       servings: '2 bowls', instructions: ['Simmer the beans.', 'Serve over rice.'],
-    };
+    } satisfies RecipePreview;
     const loading = deferredReply();
     const saving = deferredReply();
     const api = fakeApi({ routes: {
