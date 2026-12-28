@@ -1,3 +1,4 @@
+import logging
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request
@@ -6,7 +7,10 @@ from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from . import auth, azure_standard, google_tasks, items, keep, photo_scan, planner, recipes, setup, suggestions
+from . import (
+    auth, azure_standard, gmail_receipts, google_tasks, items, keep, photo_scan, planner, recipes, setup, suggestions,
+    walmart_cart,
+)
 from .db import DB, database_available, settings
 from .grocery_providers import configured_grocery_providers
 from .integrations import get_grocery_providers, get_keep_client, get_llm_provider, get_recipe_provider
@@ -28,9 +32,24 @@ app.dependency_overrides[get_recipe_provider] = configured_recipe_provider
 app.dependency_overrides[setup.get_provider_health_checker] = configured_provider_health_checker
 for router in (
     auth.router, items.router, photo_scan.router, keep.router, recipes.router, planner.router, setup.router,
-    suggestions.router, google_tasks.router, azure_standard.router,
+    suggestions.router, google_tasks.router, azure_standard.router, gmail_receipts.router, walmart_cart.router,
 ):
     app.include_router(router, prefix="/api")
+
+
+GMAIL_CALLBACK_PATH = "/api/integrations/gmail/oauth/callback"
+
+
+class GmailCallbackLogFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple) and len(record.args) == 5 and isinstance(record.args[2], str):
+            path = record.args[2].partition("?")[0]
+            if path.rstrip("/") == GMAIL_CALLBACK_PATH:
+                record.args = (*record.args[:2], path, *record.args[3:])
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(GmailCallbackLogFilter())
 
 
 @app.middleware("http")
@@ -39,7 +58,10 @@ async def reject_cross_origin_writes(request: Request, call_next):
     if request.method in {"POST", "PUT", "PATCH", "DELETE"} and origin:
         if origin not in settings.allowed_origins:
             return JSONResponse({"detail": "Cross-origin writes are not allowed."}, status_code=403)
-    return await call_next(request)
+    response = await call_next(request)
+    if request.url.path.rstrip("/") == GMAIL_CALLBACK_PATH:
+        response.headers["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 app.add_middleware(
