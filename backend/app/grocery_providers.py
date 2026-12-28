@@ -17,6 +17,12 @@ from .integrations import (
 LIMIT = 20
 _AZURE_CATEGORY_WORKERS = 8
 _AZURE_CATEGORY_TTL = 3600
+_AZURE_CATEGORY_DEPTH = 8
+_AZURE_NON_FOOD_DEPARTMENTS = {"Health & Beauty", "Household & Family", "Nutritional Supplements", "Outdoor & Garden"}
+# Azure shelves cooking ingredients in these branches of otherwise non-food departments.
+_AZURE_CULINARY_CATEGORIES = {"Gelatin", "Yogurt, Kefir, & Cheese-making Supplies"}
+_AZURE_HERBS_CATEGORY = "Single Herbs"
+_AZURE_DOSE_FORM = re.compile(r"\b(?:(?:veg ?)?caps|capsules?|tablets|softgels|gummy|gummies|tincture|extract)\b", re.IGNORECASE)
 # The search endpoint answers HTTP 500 above this.
 _WHOLE_FOODS_MAX_LIMIT = 60
 _PACK_OF = re.compile(r"\bpack of (\d+)\b", re.IGNORECASE)
@@ -133,7 +139,12 @@ def _match(provider, product_id, description, **fields):
         return None
 
 
-def _azure_category_name(client: httpx.Client, category_id: int) -> str | None:
+def _trim_order(match: ProductMatch):
+    tier, *price = _match_order(match)
+    return tier, match.non_food, *price
+
+
+def _azure_category(client: httpx.Client, category_id: int) -> tuple[str, int | None] | None:
     response = client.get(f"/category/{category_id}")
     if response.status_code == 404:
         return None
@@ -142,7 +153,19 @@ def _azure_category_name(client: httpx.Client, category_id: int) -> str | None:
     name = category.get("name")
     if category.get("id") != category_id or not isinstance(name, str) or not 0 < len(name.strip()) <= 120:
         raise ValueError("Invalid Azure Standard category")
-    return name.strip()
+    parent = category.get("parent")
+    return name.strip(), parent if isinstance(parent, int) else None
+
+
+def _azure_non_food(path: list[str], size: str | None) -> bool:
+    """`path` runs from the product's own category up to its department."""
+    if not path or path[-1] not in _AZURE_NON_FOOD_DEPARTMENTS:
+        return False
+    if _AZURE_CULINARY_CATEGORIES.intersection(path):
+        return False
+    if _AZURE_HERBS_CATEGORY in path:
+        return bool(_AZURE_DOSE_FORM.search(f"{path[0]} {size or ''}"))
+    return True
 
 
 class AzureStandardProvider:
@@ -150,10 +173,10 @@ class AzureStandardProvider:
 
     def __init__(self):
         self._category_lock = Lock()
-        self._categories: dict[int, str | None] = {}
+        self._categories: dict[int, tuple[str, int | None] | None] = {}
         self._category_expires_at = 0.0
 
-    def _category_names(self, client: httpx.Client, needed: set[int]) -> dict[int, str]:
+    def _category_records(self, client: httpx.Client, needed: set[int]) -> dict[int, tuple[str, int | None]]:
         if not needed:
             return {}
         with self._category_lock:
@@ -165,15 +188,40 @@ class AzureStandardProvider:
             missing = needed - self._categories.keys()
             if missing:
                 with ThreadPoolExecutor(max_workers=_AZURE_CATEGORY_WORKERS) as pool:
-                    pending = {category: pool.submit(_azure_category_name, client, category) for category in missing}
+                    pending = {category: pool.submit(_azure_category, client, category) for category in missing}
                     for category, lookup in pending.items():
                         try:
                             self._categories[category] = lookup.result()
                         except (httpx.HTTPError, ValueError):
                             continue
-            return {category: name for category in needed if (name := self._categories.get(category)) is not None}
+            return {category: record for category in needed if (record := self._categories.get(category)) is not None}
 
-    def search(self, term: str, *, limit: int = LIMIT) -> list[ProductMatch]:
+    def _category_paths(self, client: httpx.Client, needed: set[int]) -> dict[int, tuple[str, list[str]]]:
+        """Map each category to its name and its names up to the department ([] if the chain can't be resolved)."""
+        records = {}
+        pending = needed
+        for _ in range(_AZURE_CATEGORY_DEPTH):
+            found = self._category_records(client, pending)
+            records.update(found)
+            pending = {parent for _, parent in found.values() if parent is not None} - records.keys()
+            if not pending:
+                break
+
+        def path(category):
+            names = []
+            for _ in range(_AZURE_CATEGORY_DEPTH):
+                if category not in records:
+                    break
+                name, parent = records[category]
+                names.append(name)
+                if parent is None:
+                    return names
+                category = parent
+            return []
+
+        return {category: (records[category][0], path(category)) for category in needed if category in records}
+
+    def search(self, term: str, *, limit: int = LIMIT, food_first: bool = False) -> list[ProductMatch]:
         term = term.strip()
         if not term or limit <= 0:
             return []
@@ -205,14 +253,15 @@ class AzureStandardProvider:
                     )
                     if match is not None:
                         matches.append((match, pack.get("primary-category")))
-            if len(matches) > limit:
-                matches.sort(key=lambda entry: _match_order(entry[0]))
-                matches = matches[:limit]
-            categories = self._category_names(client, {category for _, category in matches if isinstance(category, int)})
+            categories = self._category_paths(client, {category for _, category in matches if isinstance(category, int)})
             for match, category in matches:
-                if isinstance(category, int):
-                    match.category = categories.get(category, match.category)
-        return [match for match, _ in matches]
+                if isinstance(category, int) and category in categories:
+                    match.category, path = categories[category]
+                    match.non_food = _azure_non_food(path, match.size)
+        results = [match for match, _ in matches]
+        if len(results) > limit:
+            results.sort(key=_trim_order if food_first else _match_order)
+        return results[:limit]
 
 
 def _azure_weight_price(rate, net_weight):

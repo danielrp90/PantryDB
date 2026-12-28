@@ -1,3 +1,4 @@
+import re
 from collections.abc import Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
@@ -20,6 +21,7 @@ from .app_settings import get_merged_config
 from .auth import CurrentUser
 from .db import DB
 from .google_tasks import exclusive_sync, stored_token, sync_tasks
+from .grocery_providers import AzureStandardProvider
 from .ingredients import MAX_INGREDIENT_LINE_LENGTH, ingredient_name
 from .integrations import (
     GroceryProvider, IntegrationUnavailable, Name, ProductMatch, RecipeProvider,
@@ -44,6 +46,25 @@ CATALOG_LOOKUP_BUDGET_SECONDS = 25.0
 _CATALOG_LOOKUP_WORKERS = 4
 _catalog_pool = ThreadPoolExecutor(max_workers=_CATALOG_LOOKUP_WORKERS)
 _catalog_slots = BoundedSemaphore(_CATALOG_LOOKUP_WORKERS)
+_PLANTING_SIZE = re.compile(r'\b\d+\s*seeds?\b|\d\s*(?:"|in(?:ch)?)\s*pot\b', re.IGNORECASE)
+_PLANTING_DESCRIPTION = re.compile(
+    r"\b(?:heirloom seeds?|seed (?:garlic|potato(?:es)?)|plant starts?|planting seeds?|for planting)\b", re.IGNORECASE,
+)
+# A bare "1 packet" is also how yeast and starter cultures are sold.
+_PACKET_SIZE = re.compile(r"\b1\s*(?:packet|pkt)\b", re.IGNORECASE)
+_SEED = re.compile(r"\bseeds?\b", re.IGNORECASE)
+_NON_FOOD_DESCRIPTION = re.compile(
+    r"\b(?:(?:pet|dog|cat) food|(?:dog|cat) treats?|cat litter|essential oils?|potting (?:soil|mix)|"
+    r"(?:flower|garden) seeds?|seed packets?|detergent|disinfect\w*|(?:dish|hand) soap|cleaning (?:spray|wipes|supplies)|"
+    r"(?:all[- ]purpose|multi[- ]surface|glass|bathroom|kitchen|toilet bowl) cleaner)\b",
+    re.IGNORECASE,
+)
+_NON_FOOD_CATEGORY = re.compile(
+    r"\b(?:pet (?:care|food|supplies)|essential oils?|potting soil|gardening|garden (?:center|supplies|seeds)|"
+    r"(?:lawn|outdoor) & garden|garden & (?:patio|outdoor)|flower seeds|cleaning|laundry|household|"
+    r"personal care|beauty)\b",
+    re.IGNORECASE,
+)
 StoreName = Literal["azure_standard", "kroger", "whole_foods", "walmart"]
 STORES: dict[StoreName, tuple[str, str]] = {
     "azure_standard": ("Azure Standard", "https://www.azurestandard.com/cart"),
@@ -415,11 +436,23 @@ def store_item_url(store: StoreName, ingredient: str, match: ProductMatch | None
     return f"https://www.walmart.com/search?q={search}"
 
 
+def is_culinary(match: ProductMatch) -> bool:
+    return not (
+        match.non_food
+        or _PLANTING_SIZE.search(match.size or "")
+        or _PLANTING_DESCRIPTION.search(match.description)
+        or _NON_FOOD_DESCRIPTION.search(match.description)
+        or _NON_FOOD_CATEGORY.search(match.category)
+        or (_PACKET_SIZE.search(match.size or "") and _SEED.search(match.description))
+    )
+
+
 def _catalog_match(adapter: GroceryProvider, ingredient: str, deadline: float) -> ProductMatch | None:
     def search():
         if monotonic() >= deadline:
             raise TimeoutError
-        matches = rank_matches(adapter.search(ingredient))
+        options = {"food_first": True} if isinstance(adapter, AzureStandardProvider) else {}
+        matches = rank_matches([match for match in adapter.search(ingredient, **options) if is_culinary(match)])
         return matches[0] if matches else None
 
     remaining = deadline - monotonic()

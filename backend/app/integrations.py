@@ -60,6 +60,7 @@ class ProductMatch(BaseModel):
     size_unit: str | None = None
     unit_price: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=6)
     stock_status: str = Field(max_length=32)
+    non_food: bool = Field(default=False, exclude=True)
     brand: str | None = Field(default=None, max_length=200)
     regular_price: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
     # Sale and Prime prices are totals for the matching quantity, e.g. 2 for 7.00.

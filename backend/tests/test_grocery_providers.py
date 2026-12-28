@@ -446,3 +446,109 @@ def test_live_azure_registration_ranking_and_manual_fallback(signed_in, monkeypa
     item = signed_in.post("/api/pantry", json={"name": "Offline", "price": 2}).json()
     assert signed_in.post(f"/api/pantry/{item['id']}/enrich").status_code == 503
     assert signed_in.get("/api/pantry").json() == [item]
+
+
+def test_azure_flags_non_food_departments_and_keeps_food_within_the_limit(mock_http):
+    categories = {
+        19446: ("Basil Seeds", 19401), 19401: ("Garden Seeds", 19159), 19159: ("Outdoor & Garden", None),
+        29371: ("Dried Basil", 21244), 21244: ("Food", None),
+    }
+
+    def handler(request):
+        if request.url.path == "/products":
+            return httpx.Response(200, json=[
+                {"name": name, "packaging": [{
+                    "code": code, "stock": 5, "size": "1 oz", "primary-category": category,
+                    "price": {"retail": {"dollars": price}},
+                }]}
+                for name, code, category, price in [
+                    ("Basil Heirloom Seed", "GP1270", 19446, 1), ("Basil, Cut & Sifted", "HS1524", 29371, 5),
+                ]
+            ])
+        category = int(request.url.path.removeprefix("/category/"))
+        name, parent = categories[category]
+        return httpx.Response(200, json={"id": category, "name": name, "parent": parent})
+
+    mock_http(handler)
+    provider = providers.AzureStandardProvider()
+    assert [(match.category, match.non_food) for match in provider.search("basil")] == [
+        ("Basil Seeds", True), ("Dried Basil", False),
+    ]
+    [match] = provider.search("basil", limit=1, food_first=True)
+    assert match.provider_product_id == "HS1524"
+    assert "non_food" not in match.model_dump()
+
+
+@pytest.mark.parametrize(("path", "size", "non_food"), [
+    (["Rennet", "Yogurt, Kefir, & Cheese-making Supplies", "Kitchen", "Household & Family"], "1 oz", False),
+    (["Yogurt Starter", "Yogurt, Kefir, & Cheese-making Supplies", "Kitchen", "Household & Family"], "1 box", False),
+    (["Fennel Seeds, Whole", "Fennel Seeds", "Single Herbs", "Herbs", "Nutritional Supplements"], "1 lb", False),
+    (["Psyllium Seed Husks", "Single Herbs", "Herbs", "Nutritional Supplements"], "1 lb", False),
+    (["Gelatin", "Protein Powders & Bars", "Nutritional Supplements"], "1 lb", False),
+    (["Cheesecloth", "Cheese-making Supplies", "Kitchen", "Household & Family"], "1.6 oz", True),
+    (["Fenugreek Seeds, Capsules", "Fenugreek Seeds", "Single Herbs", "Herbs", "Nutritional Supplements"], "90 caps", True),
+    (["Holy Basil, Tincture, Extract", "Holy Basil", "Single Herbs", "Herbs", "Nutritional Supplements"], "1 floz", True),
+    (["Psyllium Seed Husks", "Single Herbs", "Herbs", "Nutritional Supplements"], "12 x 180 veg caps", True),
+    (["Ashwagandha Root, Gummies", "Ashwagandha Root", "Single Herbs", "Herbs", "Nutritional Supplements"], "60 ct", True),
+    (["Fennel Seeds", "Herb Seeds", "Garden Seeds", "Outdoor & Garden"], "0.5 g", True),
+])
+def test_azure_keeps_culinary_categories_in_non_food_departments(mock_http, path, size, non_food):
+    def handler(request):
+        if request.url.path == "/products":
+            return httpx.Response(200, json=[{
+                "name": "Ingredient", "packaging": [{"code": "A1", "stock": 5, "size": size, "primary-category": 1}],
+            }])
+        category = int(request.url.path.removeprefix("/category/"))
+        parent = category + 1 if category < len(path) else None
+        return httpx.Response(200, json={"id": category, "name": path[category - 1], "parent": parent})
+
+    mock_http(handler)
+    [match] = providers.AzureStandardProvider().search("ingredient")
+    assert match.non_food is non_food
+
+
+@pytest.mark.parametrize(("food_first", "expected"), [
+    (False, ["SEED1", "SEED2"]),
+    (True, ["FOOD", "SEED1"]),
+])
+def test_azure_prefers_food_when_trimming_only_on_request(mock_http, food_first, expected):
+    def handler(request):
+        if request.url.path == "/products":
+            return httpx.Response(200, json=[
+                {"name": "Basil", "packaging": [{"code": code, "stock": 5, "price": price, "primary-category": category}]}
+                for code, price, category in [("SEED1", 1, 2), ("SEED2", 2, 2), ("FOOD", 9, 1)]
+            ])
+        category = int(request.url.path.removeprefix("/category/"))
+        name = {1: "Food", 2: "Outdoor & Garden"}[category]
+        return httpx.Response(200, json={"id": category, "name": name, "parent": None})
+
+    mock_http(handler)
+    results = providers.AzureStandardProvider().search("basil", limit=2, food_first=food_first)
+    assert [match.provider_product_id for match in results] == expected
+
+
+@pytest.mark.parametrize("category", [{"id": 1}, [1], "1", None])
+def test_azure_ignores_malformed_primary_category(mock_http, category):
+    mock_http(lambda request: httpx.Response(200, json=[{
+        "name": "Basil", "packaging": [{"code": "A1", "stock": 5, "primary-category": category}],
+    }]))
+    [match] = providers.AzureStandardProvider().search("basil")
+    assert (match.provider_product_id, match.non_food) == ("A1", False)
+
+
+def test_azure_trim_keeps_in_stock_non_food_over_unavailable_food(mock_http):
+    def handler(request):
+        if request.url.path == "/products":
+            return httpx.Response(200, json=[
+                {"name": "Cucumber", "packaging": [{"code": code, "stock": stock, "price": price, "primary-category": category}]}
+                for code, stock, price, category in [
+                    ("OUT1", 0, 1, 1), ("OUT2", 0, 1, 1), ("SEED1", 5, 2, 2), ("SEED2", 5, 3, 2), ("FOOD", 5, 9, 1),
+                ]
+            ])
+        category = int(request.url.path.removeprefix("/category/"))
+        name = {1: "Food", 2: "Outdoor & Garden"}[category]
+        return httpx.Response(200, json={"id": category, "name": name, "parent": None})
+
+    mock_http(handler)
+    results = providers.AzureStandardProvider().search("cucumber", limit=3, food_first=True)
+    assert [match.provider_product_id for match in results] == ["FOOD", "SEED1", "SEED2"]
