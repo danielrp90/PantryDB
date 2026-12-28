@@ -944,6 +944,29 @@ describe('cart decisions', () => {
     expect(screen.getByRole('button', { name: 'Enter price / size manually' })).toBeEnabled();
   });
 
+  it.each(['javascript:alert(1)', 'http://www.amazon.com/gp/product/B012345678', 'https://[invalid]'])(
+    'does not render a product link for %s in Cart Decisions, Grocery or Pantry', async (product_url) => {
+      fakeApi({
+        grocery: [item(1, 'Rice', { product_url })],
+        pantry: [item(2, 'Pasta', { product_url })],
+        routes: {
+          'POST /products/search': success([{ ...product('short', 'Organic Rice', '4.99'), provider: 'whole_foods', product_url }]),
+          'POST /suggestions/items': success([]),
+        },
+      });
+      render(<App />);
+      await screen.findByRole('article', { name: 'Rice' });
+      click('Find Store Matches for Rice');
+      const choices = within(await screen.findByRole('group', { name: 'Choose a store product' }));
+      expect(choices.getByRole('radio', { name: /Organic Rice/ })).toBeVisible();
+      expect(choices.queryByRole('link')).not.toBeInTheDocument();
+      selectPage('Grocery');
+      expect(within(await screen.findByRole('article', { name: 'Rice' })).queryByRole('link')).not.toBeInTheDocument();
+      selectPage('Pantry');
+      expect(within(await screen.findByRole('article', { name: 'Pasta' })).queryByRole('link')).not.toBeInTheDocument();
+    },
+  );
+
   it('uses ranked matches, patches the chosen product and moves a purchase to the pantry', async () => {
     const api = fakeApi({ grocery: [item(1, 'Rice', { product_id: 42, price: '3.00' })], routes: {
       'POST /products/search': success([product('long', 'Long Grain Rice', '3.00'), product('short', 'Short Grain Rice', '2.00')]),

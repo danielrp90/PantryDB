@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
-  api, ApiError, errorMessage, money, storeNames, unitMoney,
+  api, ApiError, errorMessage, money, safeHttpsUrl, storeNames, unitMoney,
   type Item, type Product, type Recommendation,
 } from './api';
 
@@ -208,6 +208,7 @@ function DecisionCard({ item, result, busy, onFind, onApprove, onSkip, onRemove 
       <div className="products">{products.map((product) => {
         const recommendation = result.recommendations[rank(product)];
         const wholeFoods = product.provider === 'whole_foods';
+        const productUrl = wholeFoods ? safeHttpsUrl(product.product_url) : null;
         return <div className="product-card" key={keyFor(product)}>
           <label className="product">
             <input type="radio" name={`product-${item.id}`} checked={selection === keyFor(product)}
@@ -228,7 +229,7 @@ function DecisionCard({ item, result, busy, onFind, onApprove, onSkip, onRemove 
               {recommendation?.reason && <span className="muted">{recommendation.reason}</span>}
             </span>
           </label>
-          {wholeFoods && product.product_url && <a className="catalog-link product-link" href={product.product_url}
+          {productUrl && <a className="catalog-link product-link" href={productUrl}
             target="_blank" rel="noopener noreferrer" aria-label={`Open at Whole Foods: ${product.description} (match for ${item.name})`}>
             Open at Whole Foods
           </a>}

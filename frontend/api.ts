@@ -137,6 +137,16 @@ export function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : 'Something went wrong. Please try again.';
 }
 
+export function safeHttpsUrl(url?: string | null): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
 const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 const unitCurrency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 6 });
 export const money = (value: Decimal) => currency.format(Number(value));
