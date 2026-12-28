@@ -13,6 +13,15 @@ function toggle<T>(entries: T[], entry: T): T[] {
   return entries.includes(entry) ? entries.filter((value) => value !== entry) : [...entries, entry];
 }
 
+function safeHttpsUrl(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 function ShoppingResults({ result }: { result: RecipeMissingToCartResult }) {
   const { added_to_grocery: added, already_in_grocery: existing, google_tasks_sync: sync } = result;
   const heading = useRef<HTMLHeadingElement>(null);
@@ -29,19 +38,29 @@ function ShoppingResults({ result }: { result: RecipeMissingToCartResult }) {
       <h3>{store.display_name}</h3>
       {store.warning && <p className="notice">{store.warning}</p>}
       {store.action_type === 'cart_deep_link'
-        ? <div className="actions"><a href={store.cart_url} target="_blank" rel="noreferrer">Open Cart</a></div>
+        ? <CartLink url={store.cart_url} />
         : store.items.length > 0
           ? <ul className="shop-store-items">
-            {store.items.map((item) => <li key={item.ingredient}>
-              <a href={item.item_url} target="_blank" rel="noreferrer">{item.description ?? `Search for ${item.ingredient}`}</a>
-              {(item.price != null || item.size) && <p className="muted">
-                {[item.price == null ? null : money(item.price), item.size].filter(Boolean).join(' · ')}
-              </p>}
-            </li>)}
+            {store.items.map((item) => {
+              const url = safeHttpsUrl(item.item_url);
+              return <li key={item.ingredient}>
+                {url ? <a href={url} target="_blank" rel="noopener noreferrer">{item.description ?? `Search for ${item.ingredient}`}</a>
+                  : <span>{item.description ?? item.ingredient}</span>}
+                {(item.price != null || item.size) && <p className="muted">
+                  {[item.price == null ? null : money(item.price), item.size].filter(Boolean).join(' · ')}
+                </p>}
+              </li>;
+            })}
           </ul>
           : <p className="muted">No items to shop for at this store.</p>}
     </section>)}
   </div>;
+}
+
+function CartLink({ url }: { url: string }) {
+  const href = safeHttpsUrl(url);
+  return href ? <div className="actions"><a href={href} target="_blank" rel="noopener noreferrer">Open Cart</a></div>
+    : <p className="muted">Cart link unavailable.</p>;
 }
 
 export function ShopMissing({ recipe, refreshLists, onDismiss }: {
@@ -56,12 +75,16 @@ export function ShopMissing({ recipe, refreshLists, onDismiss }: {
   const [result, setResult] = useState<RecipeMissingToCartResult>();
   const inFlight = useRef(false);
   const dialog = useRef<HTMLDialogElement>(null);
+  const alert = useRef<HTMLParagraphElement>(null);
   const title = useId();
   useEffect(() => {
     const sheet = dialog.current;
     sheet?.showModal();
     return () => { sheet?.close(); };
   }, []);
+  useEffect(() => {
+    if (error) alert.current?.scrollIntoView?.({ block: 'center' });
+  }, [error]);
 
   function dismiss() {
     dialog.current?.close();
@@ -104,7 +127,6 @@ export function ShopMissing({ recipe, refreshLists, onDismiss }: {
     </div>
     <div className="shop-sheet-body stack">
       <p className="shop-recipe-name">{recipe.name}</p>
-      {error && <p className="notice error" role="alert">{error}</p>}
       {result ? <ShoppingResults result={result} /> : <form className="stack" onSubmit={submit}>
         <div>
           <strong>Already in pantry</strong>
@@ -135,6 +157,7 @@ export function ShopMissing({ recipe, refreshLists, onDismiss }: {
             </button>)}</div>
           </fieldset>
           {!ingredients.length && <p className="muted">Select at least one missing ingredient.</p>}
+          {error && <p ref={alert} className="notice error" role="alert">{error}</p>}
           <button aria-disabled={submitting || !ingredients.length}>{submitting ? 'Preparing shopping results…' : 'Add Missing to List & Carts'}</button>
         </>}
       </form>}

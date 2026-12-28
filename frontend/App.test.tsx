@@ -1041,6 +1041,39 @@ describe('shopping for missing recipe ingredients', () => {
     expect(await screen.findByRole('article', { name: 'Peas' })).toBeVisible();
   });
 
+  it.each(['http://example.com', 'javascript:void(0)', 'data:text/plain,example', 'not a URL'])(
+    'renders only HTTPS links when a cart and item use %s', async (unsafeUrl) => {
+      const [cart, items] = result.stores;
+      const [matched, unmatched] = items.items;
+      fakeApi({ routes: {
+        'GET /recipes': success([recipe]),
+        'POST /recipes/17/missing-to-cart': success({
+          ...result, added_to_grocery: [], stores: [
+            cart,
+            { ...cart, store: 'walmart', display_name: 'Walmart', cart_url: unsafeUrl },
+            { ...items, items: [matched, { ...unmatched, item_url: unsafeUrl }] },
+          ],
+        }),
+      } });
+      render(<App />);
+      await screen.findByRole('navigation');
+      selectPage('Recipes');
+      const shop = await openShop(recipe.name);
+      fireEvent.click(shop.getByRole('button', { name: 'Add Missing to List & Carts' }));
+      const cartLink = await shop.findByRole('link', { name: 'Open Cart' });
+      const itemLink = shop.getByRole('link', { name: 'Frozen peas' });
+      expect(shop.getAllByRole('link')).toEqual([cartLink, itemLink]);
+      expect(cartLink).toHaveAttribute('href', cart.cart_url);
+      expect(itemLink).toHaveAttribute('href', matched.item_url);
+      for (const link of [cartLink, itemLink]) {
+        expect(link).toHaveAttribute('target', '_blank');
+        expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+      }
+      expect(shop.getByText('Cart link unavailable.')).toBeVisible();
+      expect(shop.getByText('carrots', { selector: 'li span' })).toBeVisible();
+    },
+  );
+
   it('shops from an unsaved recipe search and skips the refresh when nothing was added', async () => {
     const grocery = vi.fn(success([]));
     const external = { ...recipe, id: null, name: 'External Rice Bowl', source: 'TheMealDB' };
@@ -1102,6 +1135,7 @@ describe('shopping for missing recipe ingredients', () => {
     const submit = shop.getByRole('button', { name: 'Add Missing to List & Carts' });
     fireEvent.click(submit);
     expect(await shop.findByRole('alert')).toHaveTextContent('Store handoff is temporarily unavailable.');
+    expect(submit.previousElementSibling).toBe(shop.getByRole('alert'));
     expect(submit).toHaveAttribute('aria-disabled', 'false');
   });
 });
