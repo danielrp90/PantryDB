@@ -430,9 +430,12 @@ def parse_order_lines(order_id: str, lines: list[dict]) -> list[ParsedOrderLine]
 
 
 def fetch_order_history(
-    cookies: dict[str, str], person_id: str | None = None,
+    cookies: dict[str, str],
+    person_id: str | None = None,
+    known_order_ids: set[str] | None = None,
 ) -> tuple[int, list[ParsedOrderLine], dict[str, str]]:
     """Fetch purchased Azure Standard orders and line items using stored session cookies."""
+    known = known_order_ids or set()
     try:
         with Client(base_url=API_URL, timeout=TIMEOUT, cookies=cookies, follow_redirects=False) as client:
             orders: list[dict] = []
@@ -467,6 +470,8 @@ def fetch_order_history(
                 purchased_orders += 1
                 raw_lines = _inline_lines(order)
                 if raw_lines is None:
+                    if oid in known:
+                        continue
                     if line_fetches >= MAX_ORDER_LINE_FETCHES:
                         break
                     line_fetches += 1
@@ -672,10 +677,17 @@ def _run_order_sync(db: DB, user_id: int) -> AzureOrderSyncOut:
         raise HTTPException(409, "Connect Azure Standard in Settings before syncing orders.")
     ciphertext = connection.session_cookies
     person_id = connection.person_id
+    known_order_ids = set(db.scalars(
+        select(AzureStandardImportedLine.order_id)
+        .where(AzureStandardImportedLine.user_id == user_id)
+        .distinct()
+    ))
     db.rollback()
 
     try:
-        orders_fetched, parsed_lines, updated_cookies = fetch_order_history(cookies, person_id=person_id)
+        orders_fetched, parsed_lines, updated_cookies = fetch_order_history(
+            cookies, person_id=person_id, known_order_ids=known_order_ids,
+        )
     except AzureSessionExpired:
         current = lock_connection(db, user_id)
         if current is not None and current.session_cookies == ciphertext:

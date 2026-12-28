@@ -319,14 +319,16 @@ def test_order_sync_ingests_items_preserves_pack_codes_and_deduplicates(signed_i
     finally:
         gen.close()
 
-    # Re-syncing is strictly idempotent: no double counting!
+    # Re-syncing is strictly idempotent: no double counting, and ORD-101 lines are not re-fetched!
+    line_requests_before = sum(1 for req in azure.requests if req.url.path == "/order-lines")
     second = signed_in.post(f"{BASE}/orders/sync")
     assert second.status_code == 200
     second_body = second.json()
     assert second_body["items_imported"] == 0
-    assert second_body["items_skipped"] == 4
+    assert second_body["items_skipped"] == 2  # ORD-100 inline lines skipped; ORD-101 skipped before /order-lines
     assert second_body["pantry_items_created"] == 0
     assert second_body["pantry_items_updated"] == 0
+    assert sum(1 for req in azure.requests if req.url.path == "/order-lines") == line_requests_before
 
     pantry_after = {item["name"]: item for item in signed_in.get("/api/pantry").json()}
     assert Decimal(pantry_after["Organic Rolled Oats"]["quantity"]) == Decimal("3.000")
@@ -527,6 +529,28 @@ def test_placed_order_skipped_until_shipped_with_actual_quantity(signed_in, azur
     pantry = signed_in.get("/api/pantry").json()
     assert len(pantry) == 1
     assert Decimal(pantry[0]["quantity"]) == Decimal("1.000")
+
+
+def test_line_fetch_budget_skips_already_imported_orders_to_reach_older_history(signed_in, azure, monkeypatch):
+    monkeypatch.setattr(azure_standard, "MAX_ORDER_LINE_FETCHES", 1)
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    azure.orders = [
+        {"id": "ORD-NEW", "status": "delivered"},
+        {"id": "ORD-OLD", "status": "delivered"},
+    ]
+    azure.order_lines["ORD-NEW"] = [{"id": "L-NEW", "name": "Newer Beans", "quantity": 1}]
+    azure.order_lines["ORD-OLD"] = [{"id": "L-OLD", "name": "Older Rice", "quantity": 2}]
+
+    first = signed_in.post(f"{BASE}/orders/sync")
+    assert first.status_code == 200
+    assert first.json()["items_imported"] == 1
+    assert {item["name"] for item in signed_in.get("/api/pantry").json()} == {"Newer Beans"}
+
+    # Second sync skips ORD-NEW's /order-lines fetch and spends its budget on ORD-OLD
+    second = signed_in.post(f"{BASE}/orders/sync")
+    assert second.status_code == 200
+    assert second.json()["items_imported"] == 1
+    assert {item["name"] for item in signed_in.get("/api/pantry").json()} == {"Newer Beans", "Older Rice"}
 
 
 def test_alembic_migration_0005_upgrade_and_downgrade(monkeypatch):
