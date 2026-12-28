@@ -1305,6 +1305,7 @@ describe('settings', () => {
       expect(panel().getByText(/Last synced:/).querySelector('time')).toHaveAttribute('datetime', azureSyncedAt);
       expect(panel().getByText('Imported orders: 2 · Imported items: 4')).toBeInTheDocument();
       expect(panel().queryByLabelText('Password')).not.toBeInTheDocument();
+      expect(panel().getByRole('button', { name: syncName })).toHaveFocus();
     });
 
     it('shows the sign-in form and expired-session banner when status reports expiry', async () => {
@@ -1362,14 +1363,17 @@ describe('settings', () => {
       const check = vi.fn().mockReturnValueOnce([200, azureConnected]).mockReturnValueOnce([200, status]);
       const { api } = await openChecklist({ [statusRoute]: check, [syncRoute]: () => [409, { detail }] });
       const button = await panel().findByRole('button', { name: syncName });
+      button.focus();
       fireEvent.click(button);
       expect(await panel().findByRole('alert')).toHaveTextContent(detail);
       await waitFor(() => expect(check).toHaveBeenCalledTimes(2));
       if (kind === 'concurrent') {
         await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'false'));
+        expect(button).toHaveFocus();
         expect(panel().queryByRole('button', { name: loginName })).not.toBeInTheDocument();
       } else {
         expect(await panel().findByRole('button', { name: loginName })).toBeInTheDocument();
+        expect(panel().getByLabelText('Username')).toHaveFocus();
         expect(panel().queryByRole('button', { name: syncName })).not.toBeInTheDocument();
       }
       if (kind === 'expired') expect(panel().getByText(/Session expired. Sign in again/)).toBeInTheDocument();
@@ -1393,6 +1397,7 @@ describe('settings', () => {
       disconnect.respond([204]);
       expect(await panel().findByText('Azure Standard disconnected.')).toBeInTheDocument();
       expect(panel().getByRole('button', { name: loginName })).toBeInTheDocument();
+      expect(panel().getByLabelText('Username')).toHaveFocus();
       expect(check).toHaveBeenCalledTimes(2);
     });
 
@@ -1426,9 +1431,29 @@ describe('settings', () => {
         .mockReturnValueOnce([200, azureDisconnected]);
       await openChecklist({ [statusRoute]: check });
       expect(await panel().findByRole('alert')).toHaveTextContent('Could not load Azure Standard status.');
-      fireEvent.click(panel().getByRole('button', { name: 'Retry Azure Standard status' }));
+      const button = panel().getByRole('button', { name: 'Retry Azure Standard status' });
+      button.focus();
+      fireEvent.click(button);
       expect(await panel().findByRole('button', { name: loginName })).toBeInTheDocument();
+      expect(panel().getByLabelText('Username')).toHaveFocus();
       expect(panel().queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('does not steal focus on initial load or when the user moves away during an action', async () => {
+      const status = deferredReply();
+      const login = deferredReply();
+      await openChecklist({ [statusRoute]: status.handler, [loginRoute]: login.handler });
+      const signOut = screen.getByRole('button', { name: 'Sign out' });
+      signOut.focus();
+      status.respond([200, azureDisconnected]);
+      const button = await fillLogin();
+      expect(signOut).toHaveFocus();
+      button.focus();
+      fireEvent.click(button);
+      signOut.focus();
+      login.respond([200, azureConnected]);
+      await panel().findByRole('button', { name: syncName });
+      expect(signOut).toHaveFocus();
     });
   });
 

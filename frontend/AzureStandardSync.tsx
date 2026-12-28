@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, errorMessage } from './api';
 
 const base = '/sync/azure-standard';
@@ -32,6 +32,10 @@ export function AzureStandardSync({ refreshLists }: { refreshLists: () => Promis
   const [result, setResult] = useState<AzureSyncResult>();
   const [pending, setPending] = useState('');
   const busy = useRef(false);
+  const panel = useRef<HTMLElement>(null);
+  const previousFocus = useRef<Element | null>(null);
+  const syncButton = useRef<HTMLButtonElement>(null);
+  const usernameInput = useRef<HTMLInputElement>(null);
   const passwordInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -42,6 +46,20 @@ export function AzureStandardSync({ refreshLists }: { refreshLists: () => Promis
     );
     return () => { active = false; };
   }, []);
+
+  useLayoutEffect(() => {
+    const previous = previousFocus.current;
+    previousFocus.current = null;
+    if (!status || !previous || previous.isConnected || document.activeElement !== document.body) return;
+    const target = status.connected && !status.session_expired ? syncButton : usernameInput;
+    target.current?.focus();
+  }, [status]);
+
+  function updateStatus(value: AzureStatus) {
+    const focused = document.activeElement;
+    previousFocus.current = panel.current?.contains(focused) ? focused : null;
+    setStatus(value);
+  }
 
   async function run(label: string, action: () => Promise<void>) {
     if (busy.current) return;
@@ -68,7 +86,7 @@ export function AzureStandardSync({ refreshLists }: { refreshLists: () => Promis
       const username = String(fields.get('username')).trim();
       const password = String(fields.get('password'));
       if (passwordInput.current) passwordInput.current.value = '';
-      setStatus(await api<AzureStatus>(base + '/login', 'POST', { username, password }));
+      updateStatus(await api<AzureStatus>(base + '/login', 'POST', { username, password }));
       setNotice('Azure Standard connected.');
     });
   }
@@ -82,7 +100,7 @@ export function AzureStandardSync({ refreshLists }: { refreshLists: () => Promis
         if (failure instanceof ApiError && failure.status === 409) {
           setError(failure.message);
           try {
-            setStatus(await getStatus());
+            updateStatus(await getStatus());
           } catch (statusFailure) {
             setError(failure.message + ' Could not refresh Azure Standard status: ' + errorMessage(statusFailure));
           }
@@ -94,25 +112,26 @@ export function AzureStandardSync({ refreshLists }: { refreshLists: () => Promis
       setStatus((current) => current && { ...current, last_synced_at: synced.last_synced_at });
       await Promise.all([
         refreshLists(),
-        getStatus().then(setStatus),
+        getStatus().then(updateStatus),
       ]);
     });
   }
 
   function disconnect() {
+    if (!status) return;
     void run('Disconnecting Azure Standard…', async () => {
       await api<void>(base + '/connection', 'DELETE');
-      setStatus((current) => current && {
-        ...current, connected: false, session_expired: false, account_hint: null, last_synced_at: null,
+      updateStatus({
+        ...status, connected: false, session_expired: false, account_hint: null, last_synced_at: null,
       });
       setNotice('Azure Standard disconnected.');
-      setStatus(await getStatus());
+      updateStatus(await getStatus());
     });
   }
 
   const connected = status?.connected && !status.session_expired;
   const loading = Boolean(pending);
-  return <section className="panel stack" aria-labelledby="azure-order-settings">
+  return <section ref={panel} className="panel stack" aria-labelledby="azure-order-settings">
     <h2 id="azure-order-settings">Azure Standard</h2>
     <p className="muted">Import purchased items from your Azure Standard order history into your pantry.</p>
     {error && <p className="notice error" role="alert">{error}</p>}
@@ -123,7 +142,7 @@ export function AzureStandardSync({ refreshLists }: { refreshLists: () => Promis
     {!status && !error && !loading && <p role="status">Loading Azure Standard status…</p>}
     {!status && (error || pending) && <div className="actions">
       <button type="button" className="secondary" aria-disabled={loading}
-        onClick={() => void run('Loading Azure Standard status…', async () => setStatus(await getStatus()))}>
+        onClick={() => void run('Loading Azure Standard status…', async () => updateStatus(await getStatus()))}>
         Retry Azure Standard status
       </button>
     </div>}
@@ -134,7 +153,7 @@ export function AzureStandardSync({ refreshLists }: { refreshLists: () => Promis
         : 'Not yet synced'}</p>
       <p>Imported orders: {status.imported_orders_count} · Imported items: {status.imported_lines_count}</p>
       <div className="actions azure-order-actions">
-        <button type="button" aria-label="Sync Orders Now — Azure Standard" aria-disabled={loading}
+        <button ref={syncButton} type="button" aria-label="Sync Orders Now — Azure Standard" aria-disabled={loading}
           onClick={syncOrders}>Sync Orders Now</button>
         <button type="button" className="secondary" aria-label="Disconnect Azure Standard" aria-disabled={loading}
           onClick={disconnect}>Disconnect</button>
@@ -145,7 +164,7 @@ export function AzureStandardSync({ refreshLists }: { refreshLists: () => Promis
         : <p>Azure Standard is not connected.</p>}
       <p className="muted" id="azure-password-note">Your Azure Standard password is only used to establish a session and is never stored by PantryDB.</p>
       <form className="stack" onSubmit={login}>
-        <label>Username<input name="username" autoComplete="username" maxLength={320} required /></label>
+        <label>Username<input ref={usernameInput} name="username" autoComplete="username" maxLength={320} required /></label>
         <label>Password<input ref={passwordInput} name="password" type="password" autoComplete="current-password"
           aria-describedby="azure-password-note" maxLength={512} required /></label>
         <div className="actions"><button type="submit" aria-disabled={loading}>Sign in to Azure Standard</button></div>
