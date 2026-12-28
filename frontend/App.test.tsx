@@ -39,6 +39,20 @@ const tasksConfig: GoogleTasksConfig = {
   configured: false, connected: false, tasklist_id: null, tasklist_title: null, last_synced_at: null,
   redirect_uri: 'https://pantry.example.com/api/sync/tasks/oauth/callback',
 };
+const azureBase = '/sync/azure-standard';
+const azureDisconnected = {
+  connected: false, session_expired: false, account_hint: null, last_synced_at: null,
+  imported_orders_count: 0, imported_lines_count: 0,
+};
+const azureSyncedAt = '2026-01-08T18:00:00Z';
+const azureConnected = {
+  ...azureDisconnected, connected: true, account_hint: '••••.com', last_synced_at: azureSyncedAt,
+  imported_orders_count: 2, imported_lines_count: 4,
+};
+const azureSyncResult = {
+  status: 'synced', message: 'Imported 4 items from 2 Azure Standard orders.', orders_fetched: 2,
+  items_imported: 4, items_skipped: 0, pantry_items_created: 3, pantry_items_updated: 1, last_synced_at: azureSyncedAt,
+};
 const bootstrapConfig = { ...runtimeConfig, dev_auth_enabled: false, bootstrap_available: true };
 const googleClientId = 'example-client.apps.googleusercontent.com';
 const bootstrapResponse: BootstrapResponse = { google_client_id: googleClientId, allowed_emails_configured: true, bootstrap_available: true };
@@ -78,6 +92,7 @@ function fakeApi(options: { signedIn?: boolean; grocery?: Item[]; pantry?: Item[
     if (path === '/auth/me') return signedIn ? reply(200, user) : reply(401);
     if (path === '/config') return reply(200, runtimeConfig);
     if (path === '/sync/tasks/config' && method === 'GET') return reply(200, tasksConfig);
+    if (path === azureBase + '/status' && method === 'GET') return reply(200, azureDisconnected);
     if (path === '/auth/dev-login') { signedIn = true; return reply(200, user); }
     if (path === '/auth/logout') { signedIn = false; return reply(204); }
     if (path === '/grocery/summary') {
@@ -1246,6 +1261,176 @@ describe('settings', () => {
     selectPage('Settings');
     return { api, checklist: within(screen.getByRole('region', { name: 'Setup Checklist' })) };
   }
+
+  describe('Azure Standard order sync', () => {
+    const panel = () => within(screen.getByRole('region', { name: 'Azure Standard' }));
+    const loginName = 'Sign in to Azure Standard';
+    const syncName = 'Sync Orders Now — Azure Standard';
+    const disconnectName = 'Disconnect Azure Standard';
+    const statusRoute = 'GET ' + azureBase + '/status';
+    const loginRoute = 'POST ' + azureBase + '/login';
+    const syncRoute = 'POST ' + azureBase + '/orders/sync';
+
+    async function fillLogin() {
+      const button = await panel().findByRole('button', { name: loginName });
+      field('Username', ' buyer@example.com ', panel());
+      field('Password', ' test-password ', panel());
+      return button;
+    }
+
+    function expectLoading(button: HTMLElement) {
+      expect(button).toHaveAttribute('aria-disabled', 'true');
+      expect(button).toBeEnabled();
+      expect(button).toHaveFocus();
+    }
+
+    it('starts disconnected and clears the password immediately on submit, then renders the returned connection', async () => {
+      const login = deferredReply();
+      const { api } = await openChecklist({ [loginRoute]: login.handler });
+      const button = await fillLogin();
+      const password = panel().getByLabelText('Password');
+      expect(panel().getByText('Azure Standard is not connected.')).toBeInTheDocument();
+      expect(password).toHaveAccessibleDescription(/only used to establish a session and is never stored/);
+      button.focus();
+      fireEvent.click(button);
+      expect(password).toHaveValue('');
+      expectLoading(button);
+      fireEvent.submit(button.closest('form')!);
+      expect(login.handler).toHaveBeenCalledTimes(1);
+      expect(api.request(azureBase + '/login', 'POST')?.body).toEqual({
+        username: 'buyer@example.com', password: ' test-password ',
+      });
+      login.respond([200, azureConnected]);
+      expect(await panel().findByText(/Account: ••••.com/)).toBeInTheDocument();
+      expect(panel().getByText(/Last synced:/).querySelector('time')).toHaveAttribute('datetime', azureSyncedAt);
+      expect(panel().getByText('Imported orders: 2 · Imported items: 4')).toBeInTheDocument();
+      expect(panel().queryByLabelText('Password')).not.toBeInTheDocument();
+    });
+
+    it('shows the sign-in form and expired-session banner when status reports expiry', async () => {
+      await openChecklist({ [statusRoute]: success({ ...azureConnected, connected: false, session_expired: true }) });
+      expect(await panel().findByText(/Session expired. Sign in again/)).toBeInTheDocument();
+      expect(panel().getByLabelText('Password')).toHaveValue('');
+      expect(panel().getByRole('button', { name: loginName })).toBeInTheDocument();
+      expect(panel().queryByRole('button', { name: syncName })).not.toBeInTheDocument();
+    });
+
+    it('reports sync results and refreshes the counts and pantry', async () => {
+      let synced = false;
+      const sync = deferredReply();
+      const { api } = await openChecklist({
+        [statusRoute]: () => [200, synced ? azureConnected : { ...azureDisconnected, connected: true }],
+        [syncRoute]: sync.handler,
+        'GET /pantry': () => [200, synced ? [item(24, 'From Azure Standard')] : []],
+      });
+      const button = await panel().findByRole('button', { name: syncName });
+      expect(panel().getByText('Last synced: Not yet synced')).toBeInTheDocument();
+      button.focus();
+      fireEvent.click(button);
+      expectLoading(button);
+      fireEvent.click(button);
+      fireEvent.click(panel().getByRole('button', { name: disconnectName }));
+      expect(sync.handler).toHaveBeenCalledTimes(1);
+      expect(api.request(azureBase + '/connection', 'DELETE')).toBeUndefined();
+      synced = true;
+      sync.respond([200, azureSyncResult]);
+      const result = await panel().findByText(azureSyncResult.message, { exact: false });
+      expect(result).toHaveTextContent('Pantry items created: 3 · Pantry items updated: 1');
+      expect(await panel().findByText('Imported orders: 2 · Imported items: 4')).toBeInTheDocument();
+      await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'false'));
+      expect(button).toHaveFocus();
+      selectPage('Pantry');
+      expect(await screen.findByRole('article', { name: 'From Azure Standard' })).toBeInTheDocument();
+    });
+
+    it('reports a successful sync with no new items', async () => {
+      const message = 'Checked 2 Azure Standard orders; no new items to import.';
+      await openChecklist({
+        [statusRoute]: success(azureConnected),
+        [syncRoute]: success({ ...azureSyncResult, message, items_imported: 0, pantry_items_created: 0, pantry_items_updated: 0 }),
+      });
+      fireEvent.click(await panel().findByRole('button', { name: syncName }));
+      expect(await panel().findByText(message, { exact: false }))
+        .toHaveTextContent('Pantry items created: 0 · Pantry items updated: 0');
+    });
+
+    it.each([
+      ['expired', 'Your Azure Standard session expired. Sign in again in Settings.', { ...azureDisconnected, session_expired: true }],
+      ['disconnected', 'Connect Azure Standard in Settings before syncing orders.', azureDisconnected],
+      ['concurrent', 'An Azure Standard order sync is already running. Try again shortly.', azureConnected],
+    ])('rechecks status after a %s sync conflict without signing out of PantryDB', async (kind, detail, status) => {
+      const check = vi.fn().mockReturnValueOnce([200, azureConnected]).mockReturnValueOnce([200, status]);
+      const { api } = await openChecklist({ [statusRoute]: check, [syncRoute]: () => [409, { detail }] });
+      const button = await panel().findByRole('button', { name: syncName });
+      fireEvent.click(button);
+      expect(await panel().findByRole('alert')).toHaveTextContent(detail);
+      await waitFor(() => expect(check).toHaveBeenCalledTimes(2));
+      if (kind === 'concurrent') {
+        await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'false'));
+        expect(panel().queryByRole('button', { name: loginName })).not.toBeInTheDocument();
+      } else {
+        expect(await panel().findByRole('button', { name: loginName })).toBeInTheDocument();
+        expect(panel().queryByRole('button', { name: syncName })).not.toBeInTheDocument();
+      }
+      if (kind === 'expired') expect(panel().getByText(/Session expired. Sign in again/)).toBeInTheDocument();
+      else expect(panel().queryByText(/Session expired. Sign in again/)).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument();
+      expect(api.request('/auth/logout', 'POST')).toBeUndefined();
+    });
+
+    it('disconnects on 204 and reloads status', async () => {
+      const disconnect = deferredReply();
+      const check = vi.fn()
+        .mockReturnValueOnce([200, azureConnected])
+        .mockReturnValueOnce([200, { ...azureDisconnected, imported_orders_count: 2, imported_lines_count: 4 }]);
+      await openChecklist({ [statusRoute]: check, ['DELETE ' + azureBase + '/connection']: disconnect.handler });
+      const button = await panel().findByRole('button', { name: disconnectName });
+      button.focus();
+      fireEvent.click(button);
+      expectLoading(button);
+      fireEvent.click(button);
+      expect(disconnect.handler).toHaveBeenCalledTimes(1);
+      disconnect.respond([204]);
+      expect(await panel().findByText('Azure Standard disconnected.')).toBeInTheDocument();
+      expect(panel().getByRole('button', { name: loginName })).toBeInTheDocument();
+      expect(check).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      [400, 'Azure Standard rejected those credentials.', 'Azure Standard rejected those credentials.'],
+      [422, [{ loc: ['body', 'username'], msg: 'String should have at least 1 character', type: 'string_too_short' }],
+        'username: String should have at least 1 character'],
+      [502, 'Could not reach Azure Standard to sign in. Try again later.', 'Could not reach Azure Standard to sign in. Try again later.'],
+    ])('shows the login detail for HTTP %s and leaves the password empty', async (status, detail, message) => {
+      await openChecklist({ [loginRoute]: () => [Number(status), { detail }] });
+      const button = await fillLogin();
+      fireEvent.click(button);
+      expect(await panel().findByRole('alert')).toHaveTextContent(String(message));
+      expect(panel().getByLabelText('Password')).toHaveValue('');
+      expect(button).toHaveAttribute('aria-disabled', 'false');
+    });
+
+    it('shows a sync upstream error without disconnecting', async () => {
+      const detail = 'Could not load Azure Standard order history. Try again later.';
+      await openChecklist({ [statusRoute]: success(azureConnected), [syncRoute]: () => [502, { detail }] });
+      const button = await panel().findByRole('button', { name: syncName });
+      fireEvent.click(button);
+      expect(await panel().findByRole('alert')).toHaveTextContent(detail);
+      expect(button).toHaveAttribute('aria-disabled', 'false');
+      expect(panel().queryByRole('button', { name: loginName })).not.toBeInTheDocument();
+    });
+
+    it('can retry loading status after an error', async () => {
+      const check = vi.fn()
+        .mockReturnValueOnce([502, { detail: 'Could not load Azure Standard status.' }])
+        .mockReturnValueOnce([200, azureDisconnected]);
+      await openChecklist({ [statusRoute]: check });
+      expect(await panel().findByRole('alert')).toHaveTextContent('Could not load Azure Standard status.');
+      fireEvent.click(panel().getByRole('button', { name: 'Retry Azure Standard status' }));
+      expect(await panel().findByRole('button', { name: loginName })).toBeInTheDocument();
+      expect(panel().queryByRole('alert')).not.toBeInTheDocument();
+    });
+  });
 
   const connectedTasks = { ...tasksConfig, configured: true, connected: true };
   const tasksList = { id: 'household-list', title: 'Household groceries' };
