@@ -8,7 +8,7 @@ from app import google_tasks, recipes
 from app.integrations import IntegrationUnavailable, ProductMatch, get_grocery_providers
 from app.main import app
 from app.models import GoogleTasksConnection, Product
-from test_google_tasks import assert_private, connected, google, session, sign_in, user
+from test_google_tasks import assert_private, connected, google, session, sign_in, sync, user
 
 RECIPES = "/api/recipes"
 HANDOFF = f"{RECIPES}/missing-to-cart"
@@ -123,6 +123,34 @@ def test_sync_pushes_new_groceries_and_honors_opt_out(connected, google):
     assert result["already_in_grocery"] == ["beans"]
     assert result["google_tasks_sync"]["status"] == "synced"
     assert google.titles() == ["beans", "olive oil"]
+
+
+@pytest.mark.parametrize(("selection", "expected_selected"), [
+    (None, ["oil", "rice"]),
+    (["rice", "beans", "oil"], ["rice", "oil"]),
+])
+def test_sync_refreshes_recipe_and_store_handoffs_after_stock_changes(connected, google, selection, expected_selected):
+    google.add("beans-task", "beans")
+    google.add("rice-task", "rice")
+    google.complete("rice-task")
+    sync(connected)
+    assert grocery_names(connected) == ["beans"]
+    assert [item["name"] for item in connected.get("/api/pantry").json()] == ["rice"]
+
+    google.complete("beans-task")
+    google.tasks["rice-task"].update(status="needsAction", completed=None)
+    result = post_handoff(
+        connected, ingredients=["beans", "oil", "rice"], selected_ingredients=selection, stores=["walmart"],
+    )
+
+    assert result["google_tasks_sync"]["status"] == "synced"
+    assert result["added_to_grocery"] == ["oil"]
+    assert result["already_in_grocery"] == ["beans"]
+    assert result["found_ingredients"] == ["beans"]
+    assert result["missing_ingredients"] == ["oil", "rice"]
+    assert result["selected_ingredients"] == expected_selected
+    assert [item["ingredient"] for item in result["stores"][0]["items"]] == expected_selected
+    assert grocery_names(connected) == ["oil", "rice"]
 
 
 @pytest.mark.parametrize("reason", ["no_list", "invalid_token", "disabled"])

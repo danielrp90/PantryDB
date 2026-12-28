@@ -292,6 +292,18 @@ def store_handoffs(
     return handoffs
 
 
+def _diff_ingredients(
+    ingredients: list[str], pantry: set[str], selection: list[str] | None,
+) -> tuple[list[str], list[str], list[str]]:
+    found = [ingredient for ingredient in ingredients if ingredient in pantry]
+    missing = [ingredient for ingredient in ingredients if ingredient not in pantry]
+    selected = missing
+    if selection is not None:
+        missing_ids = set(missing)
+        selected = [ingredient for ingredient in normalize_ingredients(selection) if ingredient in missing_ids]
+    return found, missing, selected
+
+
 def missing_to_cart(
     payload: RecipeMissingToCartBase, recipe_id: int | None, ingredients: list[str] | None,
     db: Session, user_id: int, adapters: Mapping[str, GroceryProvider],
@@ -299,15 +311,7 @@ def missing_to_cart(
     recipe = find_recipe(db, user_id, recipe_id) if recipe_id is not None else None
     recipe_ingredients = recipe.ingredients if recipe else normalize_ingredients(ingredients or [])
     recipe_name = recipe.name if recipe else None
-    pantry = pantry_ids(db, user_id)
-    found = [ingredient for ingredient in recipe_ingredients if ingredient in pantry]
-    missing = [ingredient for ingredient in recipe_ingredients if ingredient not in pantry]
-    selected = missing
-    if payload.selected_ingredients is not None:
-        missing_ids = set(missing)
-        selected = [
-            ingredient for ingredient in normalize_ingredients(payload.selected_ingredients) if ingredient in missing_ids
-        ]
+    found, missing, selected = _diff_ingredients(recipe_ingredients, pantry_ids(db, user_id), payload.selected_ingredients)
 
     existing = grocery_ids(db, user_id) if selected else set()
     already_in_grocery = [ingredient for ingredient in selected if ingredient in existing]
@@ -316,6 +320,10 @@ def missing_to_cart(
         db.add_all(GroceryItem(user_id=user_id, name=ingredient, simple_id=ingredient) for ingredient in added)
         db.commit()
     sync = sync_recipe_groceries(db, user_id, bool(added) and payload.sync_google_tasks)
+    if sync.status == "synced":
+        found, missing, selected = _diff_ingredients(
+            recipe_ingredients, pantry_ids(db, user_id), payload.selected_ingredients,
+        )
     return RecipeMissingToCartOut(
         recipe_id=recipe_id, recipe_name=recipe_name, found_ingredients=found, missing_ingredients=missing,
         selected_ingredients=selected, added_to_grocery=added, already_in_grocery=already_in_grocery,
