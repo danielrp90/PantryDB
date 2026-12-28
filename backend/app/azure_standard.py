@@ -12,7 +12,7 @@ from typing import Annotated, Iterator, Literal
 
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, HTTPException, Response
-from httpx import Client, Cookies, HTTPError, InvalidURL, TimeoutException, URL
+from httpx import Client, Cookies, HTTPError, InvalidURL, Response as HttpxResponse, TimeoutException, URL
 from pydantic import BaseModel, Field, SecretStr, StringConstraints, ValidationError
 from sqlalchemy import func, select
 
@@ -38,9 +38,7 @@ FULFILLED_ORDER_STATUSES = frozenset({
     "shipped", "delivered", "completed", "complete", "fulfilled",
     "invoiced", "closed", "picked_up", "picked up", "received",
 })
-FULFILLED_LINE_STATUSES = FULFILLED_ORDER_STATUSES | frozenset({
-    "packed", "confirmed",
-})
+FULFILLED_LINE_STATUSES = FULFILLED_ORDER_STATUSES
 TERMINAL_UNFULFILLED_LINE_STATUSES = frozenset({
     "cancelled", "canceled", "void", "deleted",
     "out_of_stock", "out-of-stock", "oos", "shorted", "unavailable",
@@ -453,21 +451,30 @@ def _extract_price(line: dict) -> Decimal | None:
 
 
 def _extract_quantity(line: dict) -> tuple[Decimal | None, bool]:
-    """Return (shipped_or_ordered_quantity, pending_fulfillment).
+    """Return (shipped_or_ordered_quantity, has_remaining_unfulfilled).
 
     Never invents a default quantity when no quantity field is present, and never falls back
     to ordered quantity when a shipped-quantity field is explicitly present as 0 or null.
+    Marks has_remaining_unfulfilled=True when shipped quantity is null or less than ordered.
     """
+    ordered_qty: Decimal | None = None
+    for key in ("quantity-ordered", "quantity_ordered", "quantity", "qty"):
+        if key in line and line[key] is not None:
+            ordered_qty = _decimal(line[key], places=Decimal("0.001"), allow_zero=False, maximum=MAX_QUANTITY)
+            break
+
     for shipped_key in ("quantity-shipped", "quantity_shipped", "shipped-quantity", "shipped_quantity"):
         if shipped_key in line:
             raw = line[shipped_key]
             if raw is None:
                 return None, True
-            return _decimal(raw, places=Decimal("0.001"), allow_zero=False, maximum=MAX_QUANTITY), False
-    for key in ("quantity", "qty", "quantity-ordered", "quantity_ordered"):
-        if key in line and line[key] is not None:
-            return _decimal(line[key], places=Decimal("0.001"), allow_zero=False, maximum=MAX_QUANTITY), False
-    return None, False
+            shipped_qty = _decimal(raw, places=Decimal("0.001"), allow_zero=False, maximum=MAX_QUANTITY)
+            if shipped_qty is None:
+                return None, False
+            partial = ordered_qty is not None and shipped_qty < ordered_qty
+            return shipped_qty, partial
+
+    return ordered_qty, False
 
 
 def parse_order_lines(order_id: str, lines: list[dict]) -> tuple[list[ParsedOrderLine], bool]:
@@ -484,10 +491,9 @@ def parse_order_lines(order_id: str, lines: list[dict]) -> tuple[list[ParsedOrde
             if status not in TERMINAL_UNFULFILLED_LINE_STATUSES:
                 has_unfulfilled = True
             continue
-        quantity, pending_shipped = _extract_quantity(line)
-        if pending_shipped:
+        quantity, has_remaining = _extract_quantity(line)
+        if has_remaining:
             has_unfulfilled = True
-            continue
         if quantity is None or quantity <= 0:
             continue
 
@@ -590,6 +596,34 @@ def _remaining_timeout(deadline: float) -> float | None:
     return min(TIMEOUT, remaining)
 
 
+def _get_with_deadline(
+    client: Client,
+    path: str,
+    *,
+    params: dict[str, str | int],
+    deadline: float,
+) -> HttpxResponse:
+    """Stream a GET response and abort as soon as the wall-clock deadline is reached."""
+    req_timeout = _remaining_timeout(deadline)
+    if req_timeout is None:
+        raise TimeoutException("Azure Standard sync deadline exceeded.")
+    with client.stream("GET", path, params=params, timeout=req_timeout) as response:
+        if time.monotonic() >= deadline:
+            raise TimeoutException("Azure Standard sync deadline exceeded.")
+        chunks: list[bytes] = []
+        for chunk in response.iter_bytes():
+            if time.monotonic() >= deadline:
+                raise TimeoutException("Azure Standard sync deadline exceeded.")
+            chunks.append(chunk)
+        headers = [(k, v) for k, v in response.headers.multi_items() if k.lower() != "content-encoding"]
+        return HttpxResponse(
+            status_code=response.status_code,
+            headers=headers,
+            content=b"".join(chunks),
+            request=response.request,
+        )
+
+
 def fetch_order_history(
     cookies: list[dict[str, str]] | dict[str, str],
     person_id: str | None = None,
@@ -600,12 +634,13 @@ def fetch_order_history(
     known = known_order_ids or set()
     deadline = time.monotonic() + SYNC_DEADLINE_SECONDS
     truncated = False
-    next_history_offset = max(0, start_offset)
+    start_offset = max(0, start_offset)
+    next_history_offset = start_offset
     try:
         with Client(
             base_url=API_URL, timeout=TIMEOUT, cookies=_cookie_jar(cookies), follow_redirects=False,
         ) as client:
-            orders: list[dict] = []
+            orders: list[tuple[int, dict]] = []
             seen_order_ids: set[str] = set()
             reached_end = False
             pages_fetched = 0
@@ -622,7 +657,7 @@ def fetch_order_history(
                 if person_id:
                     params["filter-person"] = person_id
                 try:
-                    response = client.get("/orders", params=params, timeout=req_timeout)
+                    response = _get_with_deadline(client, "/orders", params=params, deadline=deadline)
                 except TimeoutException:
                     if pages_fetched > 0 and (req_timeout < TIMEOUT or time.monotonic() >= deadline):
                         truncated = True
@@ -636,11 +671,11 @@ def fetch_order_history(
                     reached_end = True
                     break
                 new_in_page = 0
-                for order in batch:
+                for idx, order in enumerate(batch):
                     oid = _order_id(order)
                     if oid and oid not in seen_order_ids:
                         seen_order_ids.add(oid)
-                        orders.append(order)
+                        orders.append((current_offset + idx, order))
                         new_in_page += 1
                 if len(batch) < PAGE_SIZE or new_in_page == 0:
                     reached_end = True
@@ -654,14 +689,20 @@ def fetch_order_history(
                 truncated = True
                 next_history_offset = current_offset
 
-            if reached_end:
-                next_history_offset = 0
+            if start_offset > 0:
+                ordered_work = (
+                    [(off, order) for off, order in orders if off >= start_offset]
+                    + [(off, order) for off, order in orders if off < start_offset]
+                )
+            else:
+                ordered_work = orders
 
             purchased_orders = 0
             parsed_lines: list[ParsedOrderLine] = []
             completed_order_ids: set[str] = set()
             line_fetches = 0
-            for order in orders:
+            first_unprocessed_resumed_offset: int | None = None
+            for order_offset, order in ordered_work:
                 if not _is_fulfilled_order(order):
                     continue
                 oid = _order_id(order)
@@ -675,19 +716,25 @@ def fetch_order_history(
                         continue
                     if line_fetches >= MAX_ORDER_LINE_FETCHES:
                         truncated = True
+                        if order_offset >= start_offset and first_unprocessed_resumed_offset is None:
+                            first_unprocessed_resumed_offset = order_offset
                         continue
                     req_timeout = _remaining_timeout(deadline)
                     if req_timeout is None:
                         truncated = True
+                        if order_offset >= start_offset and first_unprocessed_resumed_offset is None:
+                            first_unprocessed_resumed_offset = order_offset
                         continue
                     line_fetches += 1
                     try:
-                        line_response = client.get(
-                            "/order-lines", params={"filter-order": oid}, timeout=req_timeout,
+                        line_response = _get_with_deadline(
+                            client, "/order-lines", params={"filter-order": oid}, deadline=deadline,
                         )
                     except TimeoutException:
                         if req_timeout < TIMEOUT or time.monotonic() >= deadline:
                             truncated = True
+                            if order_offset >= start_offset and first_unprocessed_resumed_offset is None:
+                                first_unprocessed_resumed_offset = order_offset
                             continue
                         raise
                     _reconcile_set_cookies(client, line_response)
@@ -700,6 +747,11 @@ def fetch_order_history(
                 parsed_lines.extend(order_lines)
                 if not has_unfulfilled and not line_fetch_missing:
                     completed_order_ids.add(oid)
+
+            if first_unprocessed_resumed_offset is not None:
+                next_history_offset = first_unprocessed_resumed_offset
+            elif reached_end:
+                next_history_offset = 0
 
             return FetchResult(
                 orders_fetched=purchased_orders,
@@ -778,27 +830,41 @@ def ingest_order_lines(
 
     completion_keys = {oid: f"order:{oid}:complete"[:255] for oid in completed}
     keys = {line.dedupe_key for line in lines} | set(completion_keys.values())
-    existing_keys = set(db.scalars(
-        select(AzureStandardImportedLine.dedupe_key).where(
-            AzureStandardImportedLine.user_id == user_id,
-            AzureStandardImportedLine.dedupe_key.in_(keys),
+    existing_by_key: dict[str, AzureStandardImportedLine] = {
+        row.dedupe_key: row
+        for row in db.scalars(
+            select(AzureStandardImportedLine).where(
+                AzureStandardImportedLine.user_id == user_id,
+                AzureStandardImportedLine.dedupe_key.in_(keys),
+            )
         )
-    ))
+    }
 
     items_imported = 0
     items_skipped = 0
-    pending_lines: list[ParsedOrderLine] = []
+    pending_entries: list[tuple[ParsedOrderLine, Decimal, AzureStandardImportedLine | None]] = []
     seen_in_batch: set[str] = set()
     for line in lines:
-        if line.dedupe_key in existing_keys or line.dedupe_key in seen_in_batch:
+        if line.dedupe_key in seen_in_batch:
             items_skipped += 1
             continue
         seen_in_batch.add(line.dedupe_key)
-        pending_lines.append(line)
+        existing = existing_by_key.get(line.dedupe_key)
+        if existing is None:
+            pending_entries.append((line, line.quantity, None))
+        elif line.quantity > existing.quantity:
+            pending_entries.append((line, line.quantity - existing.quantity, existing))
+        else:
+            items_skipped += 1
 
-    # Upsert products in deterministic provider_product_id order so concurrent syncs never deadlock.
+    # Lock pantry_items before upserting products to match POST /api/pantry/{id}/enrich lock order
+    # and prevent PostgreSQL deadlocks (40P01), then upsert products in deterministic key order.
+    pantry_rows = db.scalars(
+        owned_items(PantryItem, user_id).order_by(PantryItem.id).with_for_update()
+    ).all() if pending_entries else []
+
     matches_by_code: dict[str, ProductMatch] = {}
-    for line in pending_lines:
+    for line, _, _ in pending_entries:
         if not line.provider_product_id:
             continue
         try:
@@ -818,9 +884,6 @@ def ingest_order_lines(
         code: cache_match(db, matches_by_code[code]) for code in sorted(matches_by_code)
     }
 
-    pantry_rows = db.scalars(
-        owned_items(PantryItem, user_id).order_by(PantryItem.id).with_for_update()
-    ).all() if pending_lines else []
     by_product_id: dict[int, PantryItem] = {}
     by_simple_id: dict[str, list[PantryItem]] = {}
     for row in pantry_rows:
@@ -831,7 +894,7 @@ def ingest_order_lines(
     created_ids: set[int] = set()
     updated_ids: set[int] = set()
 
-    for line in pending_lines:
+    for line, delta_qty, existing in pending_entries:
         product = products_by_code.get(line.provider_product_id) if line.provider_product_id else None
 
         simple = normalize(line.name)
@@ -849,7 +912,7 @@ def ingest_order_lines(
                 name=line.name,
                 simple_id=simple,
                 category=line.category,
-                quantity=line.quantity,
+                quantity=delta_qty,
                 price=line.price,
                 size=line.size,
                 unit_price=line.unit_price,
@@ -861,7 +924,7 @@ def ingest_order_lines(
             by_simple_id.setdefault(simple, []).append(item)
             created_ids.add(item.id)
         else:
-            item.quantity = min(item.quantity + line.quantity, MAX_QUANTITY)
+            item.quantity = min(item.quantity + delta_qty, MAX_QUANTITY)
             if product is not None and item.product_id is None:
                 item.product_id = product.id
                 by_product_id.setdefault(product.id, item)
@@ -878,19 +941,23 @@ def ingest_order_lines(
             if item.id not in created_ids:
                 updated_ids.add(item.id)
 
-        db.add(AzureStandardImportedLine(
-            user_id=user_id,
-            dedupe_key=line.dedupe_key,
-            order_id=line.order_id,
-            line_id=line.line_id,
-            provider_product_id=line.provider_product_id,
-            pantry_item_id=item.id,
-            quantity=line.quantity,
-        ))
+        if existing is None:
+            db.add(AzureStandardImportedLine(
+                user_id=user_id,
+                dedupe_key=line.dedupe_key,
+                order_id=line.order_id,
+                line_id=line.line_id,
+                provider_product_id=line.provider_product_id,
+                pantry_item_id=item.id,
+                quantity=line.quantity,
+            ))
+        else:
+            existing.quantity = line.quantity
+            existing.pantry_item_id = item.id
         items_imported += 1
 
     for oid, ckey in sorted(completion_keys.items()):
-        if ckey not in existing_keys:
+        if ckey not in existing_by_key:
             db.add(AzureStandardImportedLine(
                 user_id=user_id,
                 dedupe_key=ckey,

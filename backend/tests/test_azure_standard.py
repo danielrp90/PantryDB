@@ -734,12 +734,23 @@ def test_idless_lines_reordered_do_not_double_count(signed_in, azure):
     assert first.status_code == 200
     assert first.json()["items_imported"] == 2
 
-    revised_b = {**line_b, "price": "15.50", "quantity": 3}
-    azure.orders = [{"id": "ORD-IDLESS", "status": "delivered", "lines": [revised_b, line_a]}]
+    # Reordering and changing price does not create a new dedupe key or double-count.
+    repriced_b = {**line_b, "price": "15.50"}
+    azure.orders = [{"id": "ORD-IDLESS", "status": "delivered", "lines": [repriced_b, line_a]}]
     second = signed_in.post(f"{BASE}/orders/sync")
     assert second.status_code == 200
     assert second.json()["items_imported"] == 0
     assert second.json()["items_skipped"] == 2
+
+    # Increasing quantity on the same ID-less line adds only the delta (+1 -> total 3, never 5).
+    revised_b = {**repriced_b, "quantity": 3}
+    azure.orders = [{"id": "ORD-IDLESS", "status": "delivered", "lines": [revised_b, line_a]}]
+    third = signed_in.post(f"{BASE}/orders/sync")
+    assert third.status_code == 200
+    assert third.json()["items_imported"] == 1
+    assert third.json()["items_skipped"] == 1
+    pantry = {row["name"]: Decimal(str(row["quantity"])) for row in signed_in.get("/api/pantry").json()}
+    assert pantry == {"Spelt Berries": Decimal("1"), "Kamut Berries": Decimal("3")}
 
 
 def test_cookie_deletion_and_parent_domain_rotation(signed_in, azure, monkeypatch):
@@ -807,17 +818,29 @@ def test_sync_deadline_truncates_cleanly_before_proxy_timeout(signed_in, azure, 
         {"id": f"ORD-{i}", "status": "delivered", "lines": [{"id": f"L-{i}", "name": f"Item {i}", "quantity": 1}]}
         for i in range(4)
     ]
-    # Advance monotonic clock past the deadline after the first /orders page.
+    # Advance monotonic clock past the deadline right after page 1 finishes streaming.
     clock = [0.0]
+    page1_seen = [False]
 
     def fake_monotonic():
         return clock[0]
 
-    def advance_after_page():
+    def mark_page1():
+        if not page1_seen[0]:
+            page1_seen[0] = True
+        else:
+            raise AssertionError("Page 2 should not have been requested after deadline")
+
+    real_get = azure_standard._get_with_deadline
+
+    def get_then_expire(*args, **kwargs):
+        resp = real_get(*args, **kwargs)
         clock[0] += azure_standard.SYNC_DEADLINE_SECONDS + 1.0
+        return resp
 
     monkeypatch.setattr(azure_standard.time, "monotonic", fake_monotonic)
-    azure.during_orders = advance_after_page
+    monkeypatch.setattr(azure_standard, "_get_with_deadline", get_then_expire)
+    azure.during_orders = mark_page1
 
     response = signed_in.post(f"{BASE}/orders/sync")
     assert response.status_code == 200
@@ -875,6 +898,187 @@ def test_order_lines_404_is_not_marked_complete_and_retries_later(signed_in, azu
     assert second.status_code == 200
     assert second.json()["items_imported"] == 1
     assert [row["name"] for row in signed_in.get("/api/pantry").json()] == ["Delayed Maple Syrup"]
+
+
+def test_persistent_404_orders_do_not_starve_later_valid_orders(signed_in, azure, monkeypatch):
+    monkeypatch.setattr(azure_standard, "PAGE_SIZE", 5)
+    monkeypatch.setattr(azure_standard, "MAX_ORDER_LINE_FETCHES", 4)
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+
+    # Orders 0..5 persistently return 404 on /order-lines; orders 6..9 have valid lines.
+    azure.orders = [{"id": f"ORD-{i}", "status": "delivered"} for i in range(10)]
+    azure.order_lines = {
+        f"ORD-{i}": [{"id": f"L-{i}", "name": f"Valid Item {i}", "quantity": 1}]
+        for i in range(6, 10)
+    }
+
+    first = signed_in.post(f"{BASE}/orders/sync")
+    assert first.status_code == 200
+    assert first.json()["truncated"] is True
+    assert first.json()["items_imported"] == 0
+    db, gen = db_session()
+    try:
+        assert db.scalar(select(AzureStandardConnection)).history_offset == 4
+    finally:
+        next(gen, None)
+
+    second = signed_in.post(f"{BASE}/orders/sync")
+    assert second.status_code == 200
+    assert second.json()["truncated"] is True
+    assert second.json()["items_imported"] == 2
+    db, gen = db_session()
+    try:
+        assert db.scalar(select(AzureStandardConnection)).history_offset == 8
+    finally:
+        next(gen, None)
+
+    third = signed_in.post(f"{BASE}/orders/sync")
+    assert third.status_code == 200
+    assert third.json()["items_imported"] == 2
+    pantry_names = sorted(row["name"] for row in signed_in.get("/api/pantry").json())
+    assert pantry_names == ["Valid Item 6", "Valid Item 7", "Valid Item 8", "Valid Item 9"]
+    db, gen = db_session()
+    try:
+        assert db.scalar(select(AzureStandardConnection)).history_offset == 0
+    finally:
+        next(gen, None)
+
+
+def test_packed_confirmed_skipped_and_partial_shipment_tops_up_on_later_sync(signed_in, azure):
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    azure.orders = [{"id": "ORD-PARTIAL", "status": "shipped"}]
+    azure.order_lines = {
+        "ORD-PARTIAL": [
+            {"id": "L-PACK", "name": "Packed Flour", "status": "packed", "quantity_ordered": 2},
+            {"id": "L-CONF", "name": "Confirmed Rice", "status": "confirmed", "quantity": 2},
+            {
+                "id": "L-PART",
+                "name": "Partial Oats",
+                "status": "shipped",
+                "quantity_ordered": 3,
+                "quantity_shipped": 1,
+            },
+        ],
+    }
+
+    first = signed_in.post(f"{BASE}/orders/sync")
+    assert first.status_code == 200
+    assert first.json()["items_imported"] == 1
+    pantry = {row["name"]: Decimal(str(row["quantity"])) for row in signed_in.get("/api/pantry").json()}
+    assert pantry == {"Partial Oats": Decimal("1")}
+
+    # Re-syncing while still partial does not double-count.
+    second = signed_in.post(f"{BASE}/orders/sync")
+    assert second.status_code == 200
+    assert second.json()["items_imported"] == 0
+
+    # Later fulfillment ships the remaining 2 oats and ships the packed/confirmed lines.
+    azure.order_lines = {
+        "ORD-PARTIAL": [
+            {"id": "L-PACK", "name": "Packed Flour", "status": "shipped", "quantity_ordered": 2, "quantity_shipped": 2},
+            {"id": "L-CONF", "name": "Confirmed Rice", "status": "delivered", "quantity": 2},
+            {
+                "id": "L-PART",
+                "name": "Partial Oats",
+                "status": "shipped",
+                "quantity_ordered": 3,
+                "quantity_shipped": 3,
+            },
+        ],
+    }
+    third = signed_in.post(f"{BASE}/orders/sync")
+    assert third.status_code == 200
+    assert third.json()["items_imported"] == 3
+    pantry = {row["name"]: Decimal(str(row["quantity"])) for row in signed_in.get("/api/pantry").json()}
+    assert pantry == {
+        "Packed Flour": Decimal("2"),
+        "Confirmed Rice": Decimal("2"),
+        "Partial Oats": Decimal("3"),
+    }
+
+    # Order is now complete: subsequent sync skips /order-lines and changes nothing.
+    before_line_calls = len([req for req in azure.requests if req.url.path == "/order-lines"])
+    fourth = signed_in.post(f"{BASE}/orders/sync")
+    assert fourth.status_code == 200
+    assert fourth.json()["items_imported"] == 0
+    assert len([req for req in azure.requests if req.url.path == "/order-lines"]) == before_line_calls
+
+
+def test_pantry_lock_acquired_before_product_upserts(signed_in, azure, monkeypatch):
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    events: list[str] = []
+    real_owned_items = azure_standard.owned_items
+    real_cache_match = azure_standard.cache_match
+
+    def recording_owned_items(model, user_id):
+        if model is PantryItem:
+            events.append("lock_pantry")
+        return real_owned_items(model, user_id)
+
+    def recording_cache_match(db, match):
+        events.append(f"upsert_product:{match.provider_product_id}")
+        return real_cache_match(db, match)
+
+    monkeypatch.setattr(azure_standard, "owned_items", recording_owned_items)
+    monkeypatch.setattr(azure_standard, "cache_match", recording_cache_match)
+
+    azure.orders = [{
+        "id": "ORD-LOCK",
+        "status": "delivered",
+        "lines": [
+            {"id": "1", "product_code": "ZZ002", "name": "Z Item", "quantity": 1, "price": "5.00"},
+            {"id": "2", "product_code": "AA001", "name": "A Item", "quantity": 1, "price": "5.00"},
+        ],
+    }]
+    assert signed_in.post(f"{BASE}/orders/sync").status_code == 200
+    assert events == ["lock_pantry", "upsert_product:AA001", "upsert_product:ZZ002"]
+
+
+def test_sync_deadline_enforces_hard_wall_clock_on_slow_stream(signed_in, azure, monkeypatch):
+    import time as real_time
+
+    monkeypatch.setattr(azure_standard, "PAGE_SIZE", 2)
+    monkeypatch.setattr(azure_standard, "SYNC_DEADLINE_SECONDS", 0.25)
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+
+    class SlowStream(httpx.SyncByteStream):
+        def __iter__(self):
+            payload = json.dumps([
+                {"id": "ORD-SLOW", "status": "delivered", "lines": [{"id": "LS", "name": "Slow Oats", "quantity": 1}]}
+            ]).encode("utf-8")
+            for idx in range(0, len(payload), 4):
+                real_time.sleep(0.04)
+                yield payload[idx:idx + 4]
+
+    call_count = [0]
+    real_call = azure.__call__
+
+    def slow_on_second_page(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/orders":
+            call_count[0] += 1
+            if call_count[0] == 2:
+                azure.requests.append(request)
+                return httpx.Response(200, stream=SlowStream(), headers={"content-type": "application/json"})
+        return real_call(request)
+
+    client_type = httpx.Client
+
+    def mock_client(**kwargs):
+        return client_type(transport=httpx.MockTransport(slow_on_second_page), **kwargs)
+
+    monkeypatch.setattr(azure_standard, "Client", mock_client)
+    azure.orders = [
+        {"id": f"ORD-{i}", "status": "delivered", "lines": [{"id": f"L-{i}", "name": f"Item {i}", "quantity": 1}]}
+        for i in range(4)
+    ]
+
+    started = real_time.monotonic()
+    response = signed_in.post(f"{BASE}/orders/sync")
+    elapsed = real_time.monotonic() - started
+    assert response.status_code == 200
+    assert response.json()["truncated"] is True
+    assert response.json()["items_imported"] == 2
+    assert elapsed < 0.6
 
 
 def test_alembic_migration_0005_upgrade_and_downgrade(monkeypatch):
