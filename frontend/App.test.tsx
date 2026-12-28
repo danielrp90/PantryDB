@@ -1,25 +1,8 @@
 import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { App } from './App';
-import type { BootstrapResponse, GoogleTasksConfig, Item, ItemInput, ListName, MealPlan, Product, ProviderCheck, Recipe, RecipePreview, RuntimeConfig, SetupCredentials, SetupProvider, SetupStatus } from './api';
-
-if (!HTMLDialogElement.prototype.showModal) {
-  const previouslyFocused = new WeakMap<HTMLDialogElement, Element | null>();
-  Object.defineProperties(HTMLDialogElement.prototype, {
-    showModal: { value(this: HTMLDialogElement) {
-      previouslyFocused.set(this, document.activeElement);
-      this.open = true;
-      this.querySelector<HTMLElement>('input')?.focus();
-    } },
-    close: { value(this: HTMLDialogElement) {
-      if (!this.open) return;
-      this.open = false;
-      const previous = previouslyFocused.get(this);
-      if (this.isConnected && previous instanceof HTMLElement) previous.focus();
-    } },
-  });
-}
+import type { BootstrapResponse, GoogleTasksConfig, Item, ItemInput, ListName, MealPlan, Product, ProviderCheck, Recipe, RecipeMissingToCartResult, RecipePreview, RuntimeConfig, SetupCredentials, SetupProvider, SetupStatus } from './api';
 
 const user = { id: 9, name: 'Demo User', email: 'user@example.com' };
 const item = (id: number, name: string, fields: Partial<Item> = {}): Item => ({
@@ -1173,7 +1156,218 @@ const recipe: Recipe = {
   servings: null, instructions: null,
 };
 
+describe('shopping for missing recipe ingredients', () => {
+  const allStores = ['azure_standard', 'kroger', 'whole_foods', 'walmart'];
+  const result: RecipeMissingToCartResult = {
+    recipe_id: 17, recipe_name: recipe.name, found_ingredients: ['rice'],
+    missing_ingredients: ['peas', 'carrots', 'onions'], selected_ingredients: ['peas', 'carrots'],
+    added_to_grocery: ['peas'], already_in_grocery: ['carrots'],
+    google_tasks_sync: { status: 'skipped', message: 'Sync was not requested.' },
+    stores: [
+      { store: 'azure_standard', display_name: 'Azure Standard', catalog_available: true,
+        action_type: 'cart_deep_link', cart_url: 'https://www.azurestandard.com/cart', warning: null, items: [] },
+      { store: 'kroger', display_name: 'Kroger', catalog_available: true, action_type: 'item_links',
+        cart_url: 'https://www.kroger.com/cart', warning: 'Some items require a store search.', items: [
+          { ingredient: 'peas', matched: true, product_id: 3, provider_product_id: '123',
+            description: 'Frozen peas', price: '2.49', size: '16 oz', unit_price: null,
+            stock_status: 'IN_STOCK', item_url: 'https://www.kroger.com/p/123' },
+          { ingredient: 'carrots', matched: false, product_id: null, provider_product_id: null,
+            description: null, price: null, size: null, unit_price: null, stock_status: null,
+            item_url: 'https://www.kroger.com/search?query=carrots' },
+        ] },
+    ],
+  };
+  const dialogMethods = {
+    showModal(this: HTMLDialogElement) { this.open = true; },
+    close(this: HTMLDialogElement) { this.open = false; },
+  };
+  beforeAll(() => {
+    for (const [name, method] of Object.entries(dialogMethods)) {
+      Object.defineProperty(HTMLDialogElement.prototype, name, { configurable: true, value: method });
+    }
+  });
+  afterAll(() => {
+    for (const name of Object.keys(dialogMethods)) Reflect.deleteProperty(HTMLDialogElement.prototype, name);
+  });
+
+  async function openShop(name: string) {
+    fireEvent.click(await screen.findByRole('button', { name: `Shop missing ingredients for ${name}` }));
+    return within(screen.getByRole('dialog', { name: 'Shop Missing' }));
+  }
+
+  it('shops selected missing ingredients for a saved recipe and refreshes the grocery list', async () => {
+    const pending = deferredReply();
+    let added = false;
+    const grocery = vi.fn<Handler>(() => [200, added ? [item(42, 'Peas')] : []]);
+    const saved = { ...recipe, ingredients: ['rice', 'peas', 'carrots', 'onions'], missing_ingredients: result.missing_ingredients };
+    const requests = fakeApi({ routes: {
+      'GET /recipes': success([saved]), 'GET /grocery': grocery, 'POST /recipes/17/missing-to-cart': pending.handler,
+    } });
+    render(<App />);
+    await screen.findByRole('navigation');
+    selectPage('Recipes');
+    const shop = await openShop(recipe.name);
+    expect(shop.getByText('rice')).toBeVisible();
+    for (const name of ['peas', 'carrots', 'onions', 'Add to Grocery List', 'Sync to Google Tasks']) {
+      expect(shop.getByRole('checkbox', { name })).toBeChecked();
+    }
+    fireEvent.click(shop.getByRole('checkbox', { name: 'onions' }));
+    fireEvent.click(shop.getByRole('checkbox', { name: 'Sync to Google Tasks' }));
+    for (const name of ['Azure Standard', 'Kroger', 'Whole Foods', 'Walmart']) {
+      expect(shop.getByRole('button', { name })).toHaveAttribute('aria-pressed', 'true');
+    }
+    fireEvent.click(shop.getByRole('button', { name: 'Whole Foods' }));
+    fireEvent.click(shop.getByRole('button', { name: 'Walmart' }));
+    const submit = shop.getByRole('button', { name: 'Add Missing to List & Carts' });
+    submit.focus();
+    fireEvent.click(submit);
+    expect(submit).toHaveFocus();
+    expect(submit).toBeEnabled();
+    expect(submit).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(submit);
+    expect(pending.handler).toHaveBeenCalledTimes(1);
+    expect(requests.request('/recipes/17/missing-to-cart', 'POST')?.body).toEqual({
+      selected_ingredients: ['peas', 'carrots'], add_to_grocery_list: true, sync_google_tasks: false,
+      stores: ['azure_standard', 'kroger'],
+    });
+    added = true;
+    await act(async () => pending.respond([200, result]));
+    expect(shop.getByText('Added to Grocery List: 1').parentElement).toHaveTextContent('peas');
+    expect(shop.getByText('Already in Grocery List: 1').parentElement).toHaveTextContent('carrots');
+    expect(shop.getByText('Google Tasks: Skipped').parentElement).toHaveTextContent('Sync was not requested.');
+    expect(shop.getByRole('link', { name: 'Open Cart' })).toHaveAttribute('href', result.stores[0].cart_url);
+    expect(shop.getByRole('link', { name: 'Frozen peas' })).toHaveAttribute('href', result.stores[1].items[0].item_url);
+    expect(shop.getByRole('link', { name: 'Search for carrots' })).toHaveAttribute('href', result.stores[1].items[1].item_url);
+    expect(shop.getByText('$2.49 · 16 oz')).toBeVisible();
+    expect(shop.getByText('Some items require a store search.')).toBeVisible();
+    fireEvent.click(shop.getByRole('button', { name: 'Close' }));
+    selectPage('Grocery');
+    expect(await screen.findByRole('article', { name: 'Peas' })).toBeVisible();
+  });
+
+  it.each(['http://example.com', 'javascript:void(0)', 'data:text/plain,example', 'not a URL'])(
+    'renders only HTTPS links when a cart and item use %s', async (unsafeUrl) => {
+      const [cart, items] = result.stores;
+      const [matched, unmatched] = items.items;
+      fakeApi({ routes: {
+        'GET /recipes': success([recipe]),
+        'POST /recipes/17/missing-to-cart': success({
+          ...result, added_to_grocery: [], stores: [
+            cart,
+            { ...cart, store: 'walmart', display_name: 'Walmart', cart_url: unsafeUrl },
+            { ...items, items: [matched, { ...unmatched, item_url: unsafeUrl }] },
+          ],
+        }),
+      } });
+      render(<App />);
+      await screen.findByRole('navigation');
+      selectPage('Recipes');
+      const shop = await openShop(recipe.name);
+      fireEvent.click(shop.getByRole('button', { name: 'Add Missing to List & Carts' }));
+      const cartLink = await shop.findByRole('link', { name: 'Open Cart' });
+      const itemLink = shop.getByRole('link', { name: 'Frozen peas' });
+      expect(shop.getAllByRole('link')).toEqual([cartLink, itemLink]);
+      expect(cartLink).toHaveAttribute('href', cart.cart_url);
+      expect(itemLink).toHaveAttribute('href', matched.item_url);
+      for (const link of [cartLink, itemLink]) {
+        expect(link).toHaveAttribute('target', '_blank');
+        expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+      }
+      expect(shop.getByText('Cart link unavailable.')).toBeVisible();
+      expect(shop.getByText('carrots', { selector: 'li span' })).toBeVisible();
+    },
+  );
+
+  it('shops from an unsaved recipe search and skips the refresh when nothing was added', async () => {
+    const grocery = vi.fn(success([]));
+    const external = { ...recipe, id: null, name: 'External Rice Bowl', source: 'TheMealDB' };
+    const requests = fakeApi({ routes: {
+      'GET /recipes': success([]), 'GET /grocery': grocery,
+      'GET /recipes/search?q=rice': success({ recipes: [external], warning: null }),
+      'POST /recipes/missing-to-cart': success({
+        ...result, recipe_id: null, recipe_name: null, selected_ingredients: ['peas'],
+        added_to_grocery: [], already_in_grocery: [], stores: [],
+      }),
+    } });
+    render(<App />);
+    await screen.findByRole('navigation');
+    selectPage('Recipes');
+    field('Search recipes', 'rice');
+    click('Search');
+    const shop = await openShop(external.name);
+    const loadCount = grocery.mock.calls.length;
+    fireEvent.click(shop.getByRole('checkbox', { name: 'Add to Grocery List' }));
+    fireEvent.click(shop.getByRole('button', { name: 'Add Missing to List & Carts' }));
+    expect(await shop.findByText('Added to Grocery List: 0')).toBeVisible();
+    expect(requests.request('/recipes/missing-to-cart', 'POST')?.body).toEqual({
+      ingredients: ['rice', 'peas'], selected_ingredients: ['peas'],
+      add_to_grocery_list: false, sync_google_tasks: true, stores: allStores,
+    });
+    expect(grocery).toHaveBeenCalledTimes(loadCount);
+  });
+
+  it('explains an empty ingredient selection and supports dismissal with Escape', async () => {
+    const complete = { ...recipe, id: 18, name: 'All on hand', found_ingredients: recipe.ingredients, missing_ingredients: [] };
+    const post = vi.fn(success(result));
+    fakeApi({ routes: { 'GET /recipes': success([recipe, complete]), 'POST /recipes/17/missing-to-cart': post } });
+    render(<App />);
+    await screen.findByRole('navigation');
+    selectPage('Recipes');
+    const empty = await openShop(complete.name);
+    expect(empty.getByText('No missing ingredients.')).toBeVisible();
+    expect(empty.queryByRole('button', { name: 'Add Missing to List & Carts' })).not.toBeInTheDocument();
+    fireEvent(screen.getByRole('dialog'), new Event('cancel', { cancelable: true }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    const shop = await openShop(recipe.name);
+    fireEvent.click(shop.getByRole('checkbox', { name: 'peas' }));
+    expect(shop.getByText('Select at least one missing ingredient.')).toBeVisible();
+    const submit = shop.getByRole('button', { name: 'Add Missing to List & Carts' });
+    expect(submit).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(submit);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('shows the API error detail and allows retrying', async () => {
+    fakeApi({ routes: {
+      'GET /recipes': success([recipe]),
+      'POST /recipes/17/missing-to-cart': () => [503, { detail: 'Store handoff is temporarily unavailable.' }],
+    } });
+    render(<App />);
+    await screen.findByRole('navigation');
+    selectPage('Recipes');
+    const shop = await openShop(recipe.name);
+    const submit = shop.getByRole('button', { name: 'Add Missing to List & Carts' });
+    fireEvent.click(submit);
+    expect(await shop.findByRole('alert')).toHaveTextContent('Store handoff is temporarily unavailable.');
+    expect(submit.previousElementSibling).toBe(shop.getByRole('alert'));
+    expect(submit).toHaveAttribute('aria-disabled', 'false');
+  });
+});
+
 describe('recipes and meal planner', () => {
+  const previouslyFocused = new WeakMap<HTMLDialogElement, Element | null>();
+  const dialogMethods = {
+    showModal(this: HTMLDialogElement) {
+      previouslyFocused.set(this, document.activeElement);
+      this.open = true;
+      this.querySelector<HTMLElement>('input')?.focus();
+    },
+    close(this: HTMLDialogElement) {
+      if (!this.open) return;
+      this.open = false;
+      const previous = previouslyFocused.get(this);
+      if (this.isConnected && previous instanceof HTMLElement) previous.focus();
+    },
+  };
+  beforeAll(() => {
+    for (const [name, method] of Object.entries(dialogMethods)) {
+      Object.defineProperty(HTMLDialogElement.prototype, name, { configurable: true, value: method });
+    }
+  });
+  afterAll(() => {
+    for (const name of Object.keys(dialogMethods)) Reflect.deleteProperty(HTMLDialogElement.prototype, name);
+  });
+
   it('previews a recipe URL, saves edited details, and shows them on the saved card', async () => {
     const preview: RecipePreview = {
       name: 'Bean Bowl', url: 'https://example.com/bean-bowl', source: 'example.com',
