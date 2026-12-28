@@ -65,6 +65,10 @@ export type ItemInput = {
   size: string | null; unit_price: Decimal | null;
 };
 export type Item = ItemInput & { id: number; simple_id: string; product_id: number | null; product_url?: string | null };
+export type PhotoScanMode = 'pantry' | 'receipt';
+export type ScannedItem = { name: string; quantity: Decimal; unit: string | null; category: string };
+export type PhotoScanResponse = { items: ScannedItem[] };
+export type BulkPantryItemInput = { name: string; quantity?: Decimal; unit?: string | null; category?: string };
 export type GrocerySummary = {
   estimated_total: Decimal; categories: Record<string, Decimal>; unpriced_items: number;
 };
@@ -102,7 +106,7 @@ export type GoogleTasksRemoteListsResponse = { lists: GoogleTasksRemoteList[] };
 export type GoogleTasksSyncResult = { status: 'synced' | 'not_configured'; message: string; last_synced_at: string | null };
 
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly code?: string) {
     super(message);
   }
 }
@@ -111,11 +115,16 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
   const response = await fetch('/api' + path, {
     method,
     credentials: 'include',
-    ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    ...(body instanceof FormData ? { body }
+      : body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   });
   if (!response.ok) {
     const error = await response.json().catch(() => null);
     const detail: unknown = error?.detail;
+    if (detail && typeof detail === 'object' && 'message' in detail) {
+      const code = 'code' in detail && typeof detail.code === 'string' ? detail.code : undefined;
+      throw new ApiError(response.status, String(detail.message), code);
+    }
     const message = typeof detail === 'string' ? detail
       : Array.isArray(detail) ? detail.map(({ loc, msg }) => [loc?.at(-1), msg].filter(Boolean).join(': ')).join('; ')
         : `Request failed (${response.status}).`;

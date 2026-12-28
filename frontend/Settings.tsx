@@ -583,6 +583,14 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
     <div className="page-heading"><p className="eyebrow">MAKE IT YOURS</p><h1>Settings &amp; Sync</h1><p>Choose your preferred store and configure grocery list sync.</p></div>
     {error && <p className="notice error" role="alert">{error}</p>}
     {notice && <p className="notice" role="status">{notice}</p>}
+    <section className="panel stack" aria-labelledby="ai-setup">
+      <h2 id="ai-setup" tabIndex={-1}>AI setup</h2>
+      <p className="muted">Photo scanning needs a vision-capable AI model. Configure it in your deployment’s <code>.env</code> file.
+        Check current free-tier availability and quotas with Gemini, Groq, or OpenRouter before setup.</p>
+      <div className="actions">
+        <a href="https://github.com/danielrp90/PantryDB/blob/main/docs/deployment.md#pantry-photo-scanning">Read the photo scanning setup guide</a>
+      </div>
+    </section>
     <section className="panel stack" aria-labelledby="tasks-list-settings">
       <div className="setup-row-heading"><h2 id="tasks-list-settings" ref={tasksHeading} tabIndex={-1}>Google Tasks</h2>
         <SetupBadge status="ok">Recommended</SetupBadge></div>

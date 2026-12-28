@@ -1,5 +1,6 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { money, unitMoney, type GrocerySummary, type Item, type ItemInput, type ListName } from './api';
+import { PhotoScanner } from './PhotoScanner';
 
 export function ItemForm({ item, busy, onSave, onCancel }: {
   item?: Item; busy: boolean; onSave: (item: ItemInput & { product_id?: null }) => Promise<boolean>; onCancel?: () => void;
@@ -51,10 +52,11 @@ export function ItemForm({ item, busy, onSave, onCancel }: {
   </form>;
 }
 
-export function Inventory({ name, items, summary, busy, write, review }: {
-  name: ListName; items: Item[]; summary?: GrocerySummary; busy: boolean;
+export function Inventory({ name, items, summary, busy, isActive, write, review, refreshLists, onOpenAiSettings }: {
+  name: ListName; items: Item[]; summary?: GrocerySummary; busy: boolean; isActive: boolean;
   write: (suffix: string, method: string, body?: unknown) => Promise<boolean>;
   review?: (item: Item) => void;
+  refreshLists: () => Promise<void>; onOpenAiSettings: () => void;
 }) {
   const [query, setQuery] = useState('');
   const [editing, setEditing] = useState<number>();
@@ -64,17 +66,19 @@ export function Inventory({ name, items, summary, busy, write, review }: {
   for (const item of filtered) categories.set(item.category, [...(categories.get(item.category) ?? []), item]);
 
   return <>
-    <div className="page-heading">
+    {isActive && <div className="page-heading">
       <p className="eyebrow">{grocery ? 'THE SHOPPING LIST' : 'THE CUPBOARD'}</p>
       <h1>{grocery ? 'Grocery List' : 'Pantry Inventory'}</h1>
       <p>{grocery ? 'Keep track of what you need and what it might cost.' : 'See what’s on hand and send running-low items to the grocery list.'}</p>
-    </div>
+    </div>}
     {summary && <section className="panel summary" aria-label="Grocery cost estimate">
       <div><p className="eyebrow">ESTIMATED TOTAL</p><strong className="total">{money(summary.estimated_total)}</strong></div>
       <div><p>{summary.unpriced_items} unpriced {summary.unpriced_items === 1 ? 'item' : 'items'}</p>
         <ul className="pills">{Object.entries(summary.categories).map(([category, cost]) => <li key={category}>{category} · {money(cost)}</li>)}</ul>
       </div>
     </section>}
+    {!grocery && <PhotoScanner isActive={isActive} onSaved={refreshLists} onOpenSettings={onOpenAiSettings} />}
+    {isActive && <>
     <section className="panel"><h2>Add to {grocery ? 'grocery' : 'pantry'}</h2>
       <ItemForm busy={busy} onSave={(item) => write('', 'POST', item)} />
     </section>
@@ -102,5 +106,6 @@ export function Inventory({ name, items, summary, busy, write, review }: {
         </div>}
       </article>)}
     </section>)}
+    </>}
   </>;
 }
