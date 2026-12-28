@@ -76,7 +76,11 @@ export type Product = {
 };
 export type Recommendation = { item: string; source: string | null; reason: string };
 export type MealSuggestion = { name: string; ingredients: string[]; reason: string | null };
-export type RecipeInput = { name: string; source?: string; url?: string | null; ingredients: string[] };
+type RecipeDetails = { servings: string | null; instructions: string[] | null };
+export type RecipePreview = RecipeDetails & {
+  name: string; source: string; url: string; ingredients: { original: string; name: string }[];
+};
+export type RecipeInput = Partial<RecipeDetails> & { name: string; source?: string; url?: string | null; ingredients: string[] };
 export type Recipe = Required<RecipeInput> & {
   id: number | null; score: number; found_ingredients: string[]; missing_ingredients: string[];
 };

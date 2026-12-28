@@ -2,7 +2,14 @@ import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { App } from './App';
-import type { BootstrapResponse, GoogleTasksConfig, Item, ItemInput, ListName, MealPlan, Product, ProviderCheck, Recipe, RuntimeConfig, SetupCredentials, SetupProvider, SetupStatus } from './api';
+import type { BootstrapResponse, GoogleTasksConfig, Item, ItemInput, ListName, MealPlan, Product, ProviderCheck, Recipe, RecipePreview, RuntimeConfig, SetupCredentials, SetupProvider, SetupStatus } from './api';
+
+if (!HTMLDialogElement.prototype.showModal) {
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: { value(this: HTMLDialogElement) { this.open = true; } },
+    close: { value(this: HTMLDialogElement) { this.open = false; } },
+  });
+}
 
 const user = { id: 9, name: 'Demo User', email: 'user@example.com' };
 const item = (id: number, name: string, fields: Partial<Item> = {}): Item => ({
@@ -1153,9 +1160,106 @@ describe('cart decisions', () => {
 const recipe: Recipe = {
   id: 17, name: 'Rice Bowl', source: 'Custom', url: null, score: 0.5,
   ingredients: ['rice', 'peas'], found_ingredients: ['rice'], missing_ingredients: ['peas'],
+  servings: null, instructions: null,
 };
 
 describe('recipes and meal planner', () => {
+  it('previews a recipe URL, saves edited details, and shows them on the saved card', async () => {
+    const preview: RecipePreview = {
+      name: 'Bean Bowl', url: 'https://example.com/bean-bowl', source: 'example.com',
+      ingredients: [{ original: '2 cups of cooked beans', name: 'beans' }, { original: '1 cup rice', name: 'rice' }],
+      servings: '2 bowls', instructions: ['Simmer the beans.', 'Serve over rice.'],
+    };
+    const loading = deferredReply();
+    const saving = deferredReply();
+    const api = fakeApi({ routes: {
+      'GET /recipes': success([]),
+      'POST /recipes/import/preview': loading.handler,
+      'POST /recipes': saving.handler,
+    } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Recipes' }));
+    field('Recipe URL', preview.url);
+    click('Preview recipe');
+    const loadingButton = screen.getByRole('button', { name: 'Loading preview…' });
+    expect(loadingButton).toHaveAttribute('aria-disabled', 'true');
+    expect(loadingButton).toBeEnabled();
+    fireEvent.click(loadingButton);
+    expect(loading.handler).toHaveBeenCalledTimes(1);
+    expect(api.request('/recipes/import/preview', 'POST')?.body).toEqual({ url: preview.url });
+    await act(async () => { loading.respond([200, preview]); });
+
+    const dialog = within(await screen.findByRole('dialog', { name: 'Review recipe' }));
+    expect(api.request('/recipes', 'POST')).toBeUndefined();
+    expect(dialog.getByLabelText('Ingredient 1')).toHaveValue('beans');
+    expect(dialog.getByLabelText('Ingredient 1')).toHaveAccessibleDescription('2 cups of cooked beans');
+    field('Recipe title', 'Weeknight Bean Bowl', dialog);
+    field('Servings', '4 bowls', dialog);
+    field('Ingredient 1', 'black beans', dialog);
+    fireEvent.click(dialog.getByRole('button', { name: 'Remove ingredient 2' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Add ingredient' }));
+    field('Ingredient 2', '  cilantro  ', dialog);
+    field('Step 1', 'Warm the beans.', dialog);
+    fireEvent.click(dialog.getByRole('button', { name: 'Remove step 2' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Add step' }));
+    field('Step 2', 'Top with cilantro.', dialog);
+    fireEvent.click(dialog.getByRole('button', { name: 'Save recipe' }));
+    const savingButton = dialog.getByRole('button', { name: 'Saving…' });
+    expect(savingButton).toHaveAttribute('aria-disabled', 'true');
+    expect(savingButton).toBeEnabled();
+    fireEvent.click(savingButton);
+    expect(saving.handler).toHaveBeenCalledTimes(1);
+    const edited = {
+      name: 'Weeknight Bean Bowl', url: preview.url, source: preview.source,
+      ingredients: ['black beans', 'cilantro'], servings: '4 bowls', instructions: ['Warm the beans.', 'Top with cilantro.'],
+    };
+    expect(api.request('/recipes', 'POST')?.body).toEqual(edited);
+    await act(async () => { saving.respond([201, { ...recipe, ...edited }]); });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    const card = within(await screen.findByRole('article', { name: edited.name }));
+    expect(card.getByText('4 bowls')).toBeVisible();
+    const instructions = card.getByText('Instructions');
+    fireEvent.click(instructions);
+    expect(card.getByText('Warm the beans.')).toBeVisible();
+    expect(card.getByText('Top with cilantro.')).toBeVisible();
+    const source = card.getByRole('link', { name: 'View recipe' });
+    expect(source).toHaveAttribute('href', preview.url);
+    expect(source).toHaveAttribute('rel', 'noopener noreferrer');
+  });
+
+  it.each([
+    [401, 'Sign-in required.'],
+    [403, 'Cross-origin request rejected.'],
+    [422, 'No recipe was found on that page.'],
+    [502, 'The recipe page could not be downloaded.'],
+  ])('shows the backend preview error inline for %s', async (status, detail) => {
+    fakeApi({ routes: {
+      'GET /recipes': success([]),
+      'POST /recipes/import/preview': () => [status, { detail }],
+    } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Recipes' }));
+    field('Recipe URL', 'https://example.com/recipe');
+    click('Preview recipe');
+    expect(await screen.findByRole('alert')).toHaveTextContent(detail);
+    expect(screen.getByLabelText('Recipe URL')).toHaveAccessibleDescription(detail);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Preview recipe' })).toBeEnabled();
+  });
+
+  it('does not link to HTTP or malformed recipe URLs', async () => {
+    fakeApi({ routes: { 'GET /recipes': success([
+      { ...recipe, url: 'http://example.com/recipe' },
+      { ...recipe, id: 18, name: 'Other Recipe', url: 'not a URL' },
+    ]) } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Recipes' }));
+    for (const name of [recipe.name, 'Other Recipe']) {
+      const card = within(await screen.findByRole('article', { name }));
+      expect(card.queryByRole('link', { name: 'View recipe' })).not.toBeInTheDocument();
+    }
+  });
+
   it('refreshes the submitted recipe search after a pantry edit without interrupting AI suggestions', async () => {
     const pending = deferredReply();
     const updated = { ...recipe, score: 1, found_ingredients: ['rice', 'peas'], missing_ingredients: [] };
