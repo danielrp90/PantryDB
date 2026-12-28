@@ -1,0 +1,149 @@
+from decimal import Decimal
+
+import httpx
+import pytest
+
+from app import grocery_providers as providers, provider_health as health
+from app.integrations import IntegrationUnavailable
+
+LINK = "https://www.amazon.com/gp/product/{}?fpw=alm&almBrandId=VUZHIFdob2xlIEZvb2Rz"
+MILK = {"name": "Whole Milk, 64 FZ", "slug": "high-lawn-whole-milk-64-fz-b07d7byq61",
+        "brand": "High Lawn", "regularPrice": 4.49}
+CHICKEN = {"name": "Chicken Wings", "slug": "meat-chicken-wings-b07npks5kx", "uom": "lb",
+           "regularPrice": 5.99, "salePrice": 4.99, "incrementalSalePrice": 4.49}
+YOGURT = {"name": "Vanilla Yogurt, 4.9 OZ", "slug": "vanilla-yogurt-49-oz-b0787txcp5", "regularPrice": 3.49,
+          "salePrice": 6.12, "saleMultiple": 2, "incrementalSalePrice": 5.51, "primeMultiple": 2}
+
+
+@pytest.fixture
+def mock_http(monkeypatch):
+    client = httpx.Client
+
+    def install(handler):
+        monkeypatch.setattr(httpx, "Client", lambda **kwargs: client(
+            transport=httpx.MockTransport(handler), **kwargs,
+        ))
+
+    return install
+
+
+@pytest.fixture(autouse=True)
+def clean_env(monkeypatch):
+    monkeypatch.delenv("WHOLE_FOODS_STORE_ID", raising=False)
+    monkeypatch.delenv("WHOLE_FOODS_ENABLED", raising=False)
+
+
+def results(*products):
+    return lambda _request: httpx.Response(200, json={"results": list(products)})
+
+
+def test_store_scoped_request_and_price_mapping(mock_http):
+    def handler(request):
+        assert request.url.host == "www.wholefoodsmarket.com"
+        assert request.url.path == "/api/search"
+        assert dict(request.url.params) == {"text": "food", "store": "10031", "limit": "60"}
+        assert request.extensions["timeout"]["read"] == 6
+        return results(MILK, CHICKEN, YOGURT)(request)
+
+    mock_http(handler)
+    milk, chicken, yogurt = providers.WholeFoodsProvider("10031").search(" food ", limit=200)
+
+    assert (milk.provider_product_id, milk.description, milk.brand) == ("B07D7BYQ61", MILK["name"], "High Lawn")
+    assert (milk.size, milk.size_unit, milk.price) == ("64 FZ", "fl oz", Decimal("4.49"))
+    assert milk.unit_price == Decimal("0.070156")
+    assert (milk.sale_price, milk.sale_quantity, milk.prime_price, milk.prime_quantity) == (None,) * 4
+    assert milk.stock_status == "UNKNOWN"
+    assert milk.product_url == LINK.format("B07D7BYQ61")
+
+    assert (chicken.size, chicken.price, chicken.regular_price) == ("1 lb", Decimal("4.99"), Decimal("5.99"))
+    assert (chicken.sale_price, chicken.sale_quantity) == (Decimal("4.99"), 1)
+    assert (chicken.prime_price, chicken.prime_quantity) == (Decimal("4.49"), 1)
+    assert chicken.unit_price == Decimal("0.311875")
+
+    assert yogurt.price == yogurt.regular_price == Decimal("3.49")
+    assert (yogurt.sale_price, yogurt.sale_quantity) == (Decimal("6.12"), 2)
+    assert (yogurt.prime_price, yogurt.prime_quantity) == (Decimal("5.51"), 2)
+
+
+def test_unusable_rows_and_fields(mock_http):
+    mock_http(results(
+        None,
+        {"name": "No ASIN", "slug": "apples-bag-mm8a1lo9"},
+        {"slug": "nameless-b07d7byq61"},
+        {"name": "Mystery, Gluten Free", "slug": "mystery-b07d7hvysg", "regularPrice": "4", "salePrice": -1},
+        {"name": "Water, 1 GL | Spring", "slug": "water-b07d7b4w8m", "regularPrice": 1.28},
+    ))
+    mystery, water = providers.WholeFoodsProvider("10031").search("x")
+
+    assert (mystery.price, mystery.sale_price, mystery.size, mystery.unit_price) == (None,) * 4
+    assert (water.size, water.size_unit, water.unit_price) == ("1 GL", "fl oz", Decimal("0.010000"))
+
+
+def test_blank_term_and_limit(mock_http):
+    mock_http(results(MILK, CHICKEN))
+    provider = providers.WholeFoodsProvider("10031")
+    assert provider.search("  ") == []
+    assert provider.search("milk", limit=0) == []
+    assert [match.provider_product_id for match in provider.search("milk", limit=1)] == ["B07D7BYQ61"]
+
+
+@pytest.mark.parametrize("store_id", ["", "abc", "１２３", "12345678901"])
+def test_invalid_store_id_never_searches(mock_http, store_id):
+    mock_http(lambda _: pytest.fail("Unexpected request"))
+    with pytest.raises(IntegrationUnavailable):
+        providers.WholeFoodsProvider(store_id).search("milk")
+
+
+@pytest.mark.parametrize("response", [
+    httpx.Response(500), httpx.Response(302, headers={"location": "/"}),
+    httpx.Response(200, text="<html>"), httpx.Response(200, json={"results": None}), None,
+])
+def test_upstream_failures(mock_http, response):
+    def handler(request):
+        if response is None:
+            raise httpx.ReadTimeout("slow", request=request)
+        return response
+
+    mock_http(handler)
+    with pytest.raises(IntegrationUnavailable):
+        providers.WholeFoodsProvider("10031").search("milk")
+
+
+def test_probe_rejects_unknown_store(monkeypatch):
+    client = httpx.Client
+    monkeypatch.setenv("WHOLE_FOODS_STORE_ID", "99999999")
+    monkeypatch.setattr(health, "Client", lambda **kwargs: client(
+        transport=httpx.MockTransport(results()), **kwargs,
+    ))
+    result = health.LiveProviderHealthChecker().test("whole_foods")
+    assert (result.status, result.message) == ("error", "Whole Foods returned no products. Check the store ID.")
+
+
+def test_search_enrich_and_item_links(signed_in, mock_http):
+    mock_http(results(MILK))
+    assert signed_in.put("/api/setup/credentials", json={"whole_foods_store_id": "abc"}).status_code == 422
+    saved = signed_in.put("/api/setup/credentials", json={"whole_foods_store_id": " 10031 "})
+    assert saved.json()["whole_foods_store_id"] == "10031"
+    assert saved.json()["toggles"]["whole_foods"] is True
+
+    [match] = signed_in.post("/api/products/search", json={"term": "milk", "provider": "whole_foods"}).json()
+    assert match["product_url"] == LINK.format("B07D7BYQ61")
+    assert (match["price"], match["regular_price"], match["sale_price"]) == ("4.49", "4.49", None)
+
+    item = signed_in.post("/api/grocery", json={"name": "Milk"}).json()
+    assert item["product_url"] is None
+    linked = signed_in.patch(f"/api/grocery/{item['id']}", json={"product_id": match["product_id"]})
+    assert linked.json()["product_url"] == LINK.format("B07D7BYQ61")
+    assert signed_in.get("/api/grocery").json()[0]["product_url"] == LINK.format("B07D7BYQ61")
+
+    assert signed_in.put("/api/settings/grocery-provider", json={"provider": "whole_foods"}).status_code == 200
+    enriched = signed_in.post(f"/api/grocery/{item['id']}/enrich").json()
+    assert (enriched["price"], enriched["size"]) == ("4.49", "64 FZ")
+    assert enriched["product_url"] == LINK.format("B07D7BYQ61")
+    moved = signed_in.post(f"/api/grocery/{item['id']}/check").json()
+    assert moved["product_url"] == LINK.format("B07D7BYQ61")
+    renamed = signed_in.patch(f"/api/pantry/{moved['id']}", json={"name": "Oat drink"}).json()
+    assert renamed["product_url"] is None
+
+    assert signed_in.put("/api/setup/credentials", json={"whole_foods_enabled": False}).status_code == 200
+    assert signed_in.post("/api/products/search", json={"term": "milk", "provider": "whole_foods"}).json() == []

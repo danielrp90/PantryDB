@@ -19,6 +19,7 @@ CONFIG = {
     "azure_standard": {"AZURE_STANDARD_ENABLED": "yes"},
     "kroger": {"KROGER_CLIENT_ID": "private-client", "KROGER_CLIENT_SECRET": "private-secret",
                "KROGER_LOCATION_ID": "private-store"},
+    "whole_foods": {"WHOLE_FOODS_STORE_ID": "10031"},
     "themealdb": {"THEMEALDB_ENABLED": "true", "THEMEALDB_API_KEY": "private-meal/key"},
     "ollama": {"LLM_PROVIDER": "ollama"},
     "keep": {"KEEP_EMAIL": "private@example.test", "KEEP_MASTER_TOKEN": "private-master-token"},

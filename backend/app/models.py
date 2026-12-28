@@ -2,7 +2,9 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Numeric, String, Text, UniqueConstraint, func
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, declared_attr, mapped_column, relationship
+
+from .integrations import product_url
 
 
 class Base(DeclarativeBase):
@@ -56,6 +58,15 @@ class ListItem:
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+    @declared_attr
+    def product(cls) -> Mapped[Product | None]:
+        return relationship(Product, viewonly=True)
+
+    @property
+    def product_url(self) -> str | None:
+        product = self.product
+        return product_url(product.provider, product.provider_product_id) if product else None
 
 
 class PantryItem(ListItem, Base):

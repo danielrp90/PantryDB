@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from .auth import CurrentUser
 from .db import DB, settings
@@ -60,6 +60,7 @@ class ItemOut(ItemIn):
     id: int
     simple_id: str
     product_id: int | None
+    product_url: str | None = None
 
 
 class SearchIn(BaseModel):
@@ -98,7 +99,7 @@ def provider_for(user: User) -> ProviderName:
 
 
 def cache_match(db: Session, match: ProductMatch) -> Product:
-    values = match.model_dump(exclude={"size_unit"})
+    values = match.model_dump(include=set(Product.__table__.columns.keys()))
     if db.get_bind().dialect.name == "postgresql":
         statement = insert(Product).values(**values).on_conflict_do_update(
             index_elements=[Product.provider, Product.provider_product_id],
@@ -189,7 +190,8 @@ def list_router(prefix: str, model, destination):
 
     @endpoints.get("", response_model=list[ItemOut], summary=f"List {label.lower()} items")
     def list_items(db: DB, user: CurrentUser):
-        return db.scalars(owned_items(model, user.id).order_by(model.category, model.simple_id, model.id)).all()
+        query = owned_items(model, user.id).options(selectinload(model.product))
+        return db.scalars(query.order_by(model.category, model.simple_id, model.id)).all()
 
     @endpoints.post("", response_model=ItemOut, status_code=201, summary=f"Add a {label.lower()} item")
     def add_item(payload: ItemIn, db: DB, user: CurrentUser):

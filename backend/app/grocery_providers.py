@@ -8,15 +8,17 @@ from time import monotonic
 import httpx
 from pydantic import ValidationError
 
-from .app_settings import get_merged_config
+from .app_settings import get_merged_config, is_store_id
 from .db import DB
 from .integrations import (
-    GroceryProvider, IntegrationUnavailable, ProductMatch, ProviderName, get_grocery_providers,
+    GroceryProvider, IntegrationUnavailable, ProductMatch, ProviderName, get_grocery_providers, is_asin,
 )
 
 LIMIT = 20
 _AZURE_CATEGORY_WORKERS = 8
 _AZURE_CATEGORY_TTL = 3600
+# The search endpoint answers HTTP 500 above this.
+_WHOLE_FOODS_MAX_LIMIT = 60
 
 
 _UNITS = {
@@ -25,7 +27,8 @@ _UNITS = {
     "g": ("oz", "0.03527396195"), "gram": ("oz", "0.03527396195"),
     "kg": ("oz", "35.27396195"), "kilogram": ("oz", "35.27396195"),
     "fl oz": ("fl oz", "1"), "fluid ounce": ("fl oz", "1"),
-    "gal": ("fl oz", "128"), "gallon": ("fl oz", "128"),
+    "gal": ("fl oz", "128"), "gallon": ("fl oz", "128"), "gl": ("fl oz", "128"),
+    "fz": ("fl oz", "1"), "qt": ("fl oz", "32"), "quart": ("fl oz", "32"),
     "ml": ("fl oz", "0.0338140227"), "milliliter": ("fl oz", "0.0338140227"),
     "l": ("fl oz", "33.8140227"), "liter": ("fl oz", "33.8140227"),
     "ct": ("ct", "1"), "count": ("ct", "1"), "each": ("ct", "1"), "ea": ("ct", "1"),
@@ -301,6 +304,83 @@ class KrogerProvider:
         return matches[:limit]
 
 
+def _money(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        amount = Decimal(str(value))
+        if amount.is_finite() and amount >= 0:
+            return amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    except ArithmeticError:
+        pass
+    return None
+
+
+def _offer(price, quantity):
+    price = _money(price)
+    if price is None:
+        return None, None
+    return price, quantity if type(quantity) is int and quantity > 1 else 1
+
+
+def _whole_foods_size(product, name):
+    uom = product.get("uom")
+    if isinstance(uom, str) and uom.strip():
+        return f"1 {uom.strip()}"[:80]
+    size = name.split("|")[0].split(",")[-1].strip()
+    return size if len(size) <= 80 and _size_unit(size) else None
+
+
+def _whole_foods_match(product):
+    slug, name = product.get("slug"), product.get("name")
+    if not isinstance(slug, str) or not isinstance(name, str):
+        return None
+    asin = slug.rsplit("-", 1)[-1].upper()
+    if not is_asin(asin):
+        return None
+    regular = _money(product.get("regularPrice"))
+    sale, sale_quantity = _offer(product.get("salePrice"), product.get("saleMultiple"))
+    prime, prime_quantity = _offer(product.get("incrementalSalePrice"), product.get("primeMultiple"))
+    # Multi-buy and Prime offers are conditional, so they never set the item price.
+    price = sale if sale_quantity == 1 else regular
+    size = _whole_foods_size(product, name)
+    brand = product.get("brand")
+    return _match(
+        "whole_foods", asin, name.strip()[:400],
+        brand=brand.strip()[:200] or None if isinstance(brand, str) else None,
+        size=size, price=price, unit_price=price_per_size(price, size), size_unit=_size_unit(size),
+        stock_status="UNKNOWN", regular_price=regular, sale_price=sale, sale_quantity=sale_quantity,
+        prime_price=prime, prime_quantity=prime_quantity,
+    )
+
+
+class WholeFoodsProvider:
+    name = "whole_foods"
+
+    def __init__(self, store_id: str):
+        self._store_id = store_id
+
+    def search(self, term: str, *, limit: int = LIMIT) -> list[ProductMatch]:
+        term = term.strip()
+        if not term or limit <= 0:
+            return []
+        if not is_store_id(self._store_id):
+            raise IntegrationUnavailable("Set WHOLE_FOODS_STORE_ID to use Whole Foods.")
+        try:
+            with httpx.Client(base_url="https://www.wholefoodsmarket.com", timeout=6) as client:
+                response = client.get("/api/search", params={
+                    "text": term, "store": self._store_id, "limit": min(limit, _WHOLE_FOODS_MAX_LIMIT),
+                })
+                response.raise_for_status()
+                results = _mapping(response.json()).get("results")
+            if not isinstance(results, list):
+                raise ValueError("Expected a Whole Foods result list")
+        except (httpx.HTTPError, ValueError) as exc:
+            raise IntegrationUnavailable("Whole Foods catalog lookup is unavailable.") from exc
+        matches = [match for product in _records(results) if (match := _whole_foods_match(product))]
+        return matches[:limit]
+
+
 _AZURE = AzureStandardProvider()
 
 
@@ -316,4 +396,6 @@ def configured_grocery_providers(db: DB = None) -> dict[ProviderName, GroceryPro
         adapters["azure_standard"] = _AZURE
     if config.is_provider_configured("kroger"):
         adapters["kroger"] = _kroger_provider(config.kroger_config)
+    if config.is_provider_configured("whole_foods"):
+        adapters["whole_foods"] = WholeFoodsProvider(config.whole_foods_store_id)
     return adapters

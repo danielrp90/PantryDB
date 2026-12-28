@@ -92,6 +92,8 @@ def _run_http_probe(provider: SetupProviderName, client: Client, config: MergedC
             _probe_azure(client)
         case "kroger":
             _probe_kroger(client, config)
+        case "whole_foods":
+            _probe_whole_foods(client, config)
         case "themealdb":
             _probe_themealdb(client)
         case "ollama":
@@ -130,6 +132,19 @@ def _probe_kroger(client: Client, config: MergedConfig) -> None:
     payload = response.json()
     if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
         raise ValueError
+
+
+def _probe_whole_foods(client: Client, config: MergedConfig) -> None:
+    response = client.get("https://www.wholefoodsmarket.com/api/search", params={
+        "text": "milk", "store": config.whole_foods_store_id, "limit": 1,
+    })
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
+        raise ValueError
+    # An unknown store ID still answers 200, with no results.
+    if not payload["results"]:
+        raise ProbeError("Whole Foods returned no products. Check the store ID.")
 
 
 def _model_tag(model: str) -> str:
