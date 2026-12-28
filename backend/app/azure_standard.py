@@ -16,7 +16,7 @@ from sqlalchemy import func, select
 from .app_settings import decrypt_value, encrypt_value, mask_secret
 from .auth import CurrentUser
 from .db import DB
-from .grocery_providers import price_per_size
+from .grocery_providers import _size_amount, price_per_size
 from .integrations import IntegrationUnavailable, ProductMatch
 from .items import cache_match, owned_items
 from .models import AzureStandardConnection, AzureStandardImportedLine, PantryItem, User
@@ -500,11 +500,19 @@ def fetch_order_history(
         raise IntegrationUnavailable("Could not load Azure Standard order history.") from exc
 
 
-def _size_key(value: str | None) -> str | None:
+def _size_key(value: str | None) -> tuple[str, Decimal] | str | None:
     if not value:
         return None
     cleaned = " ".join(value.split()).casefold()
-    return cleaned or None
+    if not cleaned:
+        return None
+    try:
+        amount, unit = _size_amount(cleaned)
+    except ArithmeticError:
+        amount, unit = None, None
+    if amount is not None and unit is not None and amount > 0:
+        return (unit, amount.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
+    return cleaned
 
 
 def _match_pantry_item(

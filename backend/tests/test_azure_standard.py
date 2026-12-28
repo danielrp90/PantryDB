@@ -582,7 +582,7 @@ def test_code_free_purchase_matches_same_size_pack_without_overwriting_other_pac
 ):
     assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
     assert signed_in.post("/api/pantry", json={
-        "name": "Organic Rolled Oats", "quantity": 1, "size": "5 lb",
+        "name": "Organic Rolled Oats", "quantity": 1, "size": "5lb",
     }).status_code == 201
 
     azure.orders = [
@@ -601,6 +601,7 @@ def test_code_free_purchase_matches_same_size_pack_without_overwriting_other_pac
             "status": "delivered",
             "lines": [
                 {"id": "L-2", "name": "Organic Rolled Oats", "quantity": 2, "size": "25 lb"},
+                {"id": "L-3", "name": "Organic Rolled Oats", "quantity": 1, "size": "5 lb"},
             ],
         },
     ]
@@ -608,7 +609,7 @@ def test_code_free_purchase_matches_same_size_pack_without_overwriting_other_pac
     pantry = signed_in.get("/api/pantry").json()
     by_size = {row["size"]: row for row in pantry}
     assert set(by_size) == {"5 lb", "25 lb"}
-    assert Decimal(by_size["5 lb"]["quantity"]) == Decimal("1")
+    assert Decimal(by_size["5 lb"]["quantity"]) == Decimal("2")
     assert by_size["5 lb"]["product_id"] is None
     assert Decimal(by_size["25 lb"]["quantity"]) == Decimal("3")
     assert by_size["25 lb"]["product_id"] is not None
