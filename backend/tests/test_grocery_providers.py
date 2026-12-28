@@ -446,3 +446,34 @@ def test_live_azure_registration_ranking_and_manual_fallback(signed_in, monkeypa
     item = signed_in.post("/api/pantry", json={"name": "Offline", "price": 2}).json()
     assert signed_in.post(f"/api/pantry/{item['id']}/enrich").status_code == 503
     assert signed_in.get("/api/pantry").json() == [item]
+
+
+def test_azure_flags_non_food_departments_and_keeps_food_within_the_limit(mock_http):
+    categories = {
+        19446: ("Basil Seeds", 19401), 19401: ("Garden Seeds", 19159), 19159: ("Outdoor & Garden", None),
+        29371: ("Dried Basil", 21244), 21244: ("Food", None),
+    }
+
+    def handler(request):
+        if request.url.path == "/products":
+            return httpx.Response(200, json=[
+                {"name": name, "packaging": [{
+                    "code": code, "stock": 5, "size": "1 oz", "primary-category": category,
+                    "price": {"retail": {"dollars": price}},
+                }]}
+                for name, code, category, price in [
+                    ("Basil Heirloom Seed", "GP1270", 19446, 1), ("Basil, Cut & Sifted", "HS1524", 29371, 5),
+                ]
+            ])
+        category = int(request.url.path.removeprefix("/category/"))
+        name, parent = categories[category]
+        return httpx.Response(200, json={"id": category, "name": name, "parent": parent})
+
+    mock_http(handler)
+    provider = providers.AzureStandardProvider()
+    assert [(match.category, match.non_food) for match in provider.search("basil")] == [
+        ("Basil Seeds", True), ("Dried Basil", False),
+    ]
+    [match] = provider.search("basil", limit=1)
+    assert match.provider_product_id == "HS1524"
+    assert "non_food" not in match.model_dump()

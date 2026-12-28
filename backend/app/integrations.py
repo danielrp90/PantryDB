@@ -41,6 +41,7 @@ class ProductMatch(BaseModel):
     size_unit: str | None = None
     unit_price: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=6)
     stock_status: str = Field(max_length=32)
+    non_food: bool = Field(default=False, exclude=True)
 
 
 class KeepListTitles(BaseModel):

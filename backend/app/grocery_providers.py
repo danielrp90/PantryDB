@@ -17,6 +17,8 @@ from .integrations import (
 LIMIT = 20
 _AZURE_CATEGORY_WORKERS = 8
 _AZURE_CATEGORY_TTL = 3600
+_AZURE_CATEGORY_DEPTH = 8
+_AZURE_NON_FOOD_DEPARTMENTS = {"Health & Beauty", "Household & Family", "Nutritional Supplements", "Outdoor & Garden"}
 
 
 _UNITS = {
@@ -108,7 +110,7 @@ def _match(provider, product_id, description, **fields):
         return None
 
 
-def _azure_category_name(client: httpx.Client, category_id: int) -> str | None:
+def _azure_category(client: httpx.Client, category_id: int) -> tuple[str, int | None] | None:
     response = client.get(f"/category/{category_id}")
     if response.status_code == 404:
         return None
@@ -117,7 +119,8 @@ def _azure_category_name(client: httpx.Client, category_id: int) -> str | None:
     name = category.get("name")
     if category.get("id") != category_id or not isinstance(name, str) or not 0 < len(name.strip()) <= 120:
         raise ValueError("Invalid Azure Standard category")
-    return name.strip()
+    parent = category.get("parent")
+    return name.strip(), parent if isinstance(parent, int) else None
 
 
 class AzureStandardProvider:
@@ -125,10 +128,10 @@ class AzureStandardProvider:
 
     def __init__(self):
         self._category_lock = Lock()
-        self._categories: dict[int, str | None] = {}
+        self._categories: dict[int, tuple[str, int | None] | None] = {}
         self._category_expires_at = 0.0
 
-    def _category_names(self, client: httpx.Client, needed: set[int]) -> dict[int, str]:
+    def _category_records(self, client: httpx.Client, needed: set[int]) -> dict[int, tuple[str, int | None]]:
         if not needed:
             return {}
         with self._category_lock:
@@ -140,13 +143,36 @@ class AzureStandardProvider:
             missing = needed - self._categories.keys()
             if missing:
                 with ThreadPoolExecutor(max_workers=_AZURE_CATEGORY_WORKERS) as pool:
-                    pending = {category: pool.submit(_azure_category_name, client, category) for category in missing}
+                    pending = {category: pool.submit(_azure_category, client, category) for category in missing}
                     for category, lookup in pending.items():
                         try:
                             self._categories[category] = lookup.result()
                         except (httpx.HTTPError, ValueError):
                             continue
-            return {category: name for category in needed if (name := self._categories.get(category)) is not None}
+            return {category: record for category in needed if (record := self._categories.get(category)) is not None}
+
+    def _categorize(self, client: httpx.Client, needed: set[int]) -> dict[int, tuple[str, str | None]]:
+        """Map each category to its name and top-level department (None if the chain can't be resolved)."""
+        records = {}
+        pending = needed
+        for _ in range(_AZURE_CATEGORY_DEPTH):
+            found = self._category_records(client, pending)
+            records.update(found)
+            pending = {parent for _, parent in found.values() if parent is not None} - records.keys()
+            if not pending:
+                break
+
+        def department(category):
+            for _ in range(_AZURE_CATEGORY_DEPTH):
+                if category not in records:
+                    break
+                name, parent = records[category]
+                if parent is None:
+                    return name
+                category = parent
+            return None
+
+        return {category: (records[category][0], department(category)) for category in needed if category in records}
 
     def search(self, term: str, *, limit: int = LIMIT) -> list[ProductMatch]:
         term = term.strip()
@@ -180,14 +206,15 @@ class AzureStandardProvider:
                     )
                     if match is not None:
                         matches.append((match, pack.get("primary-category")))
-            if len(matches) > limit:
-                matches.sort(key=lambda entry: _match_order(entry[0]))
-                matches = matches[:limit]
-            categories = self._category_names(client, {category for _, category in matches if isinstance(category, int)})
+            categories = self._categorize(client, {category for _, category in matches if isinstance(category, int)})
             for match, category in matches:
-                if isinstance(category, int):
-                    match.category = categories.get(category, match.category)
-        return [match for match, _ in matches]
+                if category in categories:
+                    match.category, department = categories[category]
+                    match.non_food = department in _AZURE_NON_FOOD_DEPARTMENTS
+        results = [match for match, _ in matches]
+        if len(results) > limit:
+            results.sort(key=lambda match: (match.non_food, _match_order(match)))
+        return results[:limit]
 
 
 def _azure_weight_price(rate, net_weight):

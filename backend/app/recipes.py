@@ -1,3 +1,4 @@
+import re
 from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
@@ -33,6 +34,10 @@ CATALOG_LOOKUP_BUDGET_SECONDS = 25.0
 _CATALOG_LOOKUP_WORKERS = 4
 _catalog_pool = ThreadPoolExecutor(max_workers=_CATALOG_LOOKUP_WORKERS)
 _catalog_slots = BoundedSemaphore(_CATALOG_LOOKUP_WORKERS)
+_PLANTING_SIZE = re.compile(r'\b\d+\s*seeds?\b|\d\s*(?:"|in(?:ch)?)\s*pot\b', re.IGNORECASE)
+_PLANTING_DESCRIPTION = re.compile(
+    r"\b(?:heirloom seeds?|seed (?:garlic|potato(?:es)?)|plant starts?|planting seeds?|for planting)\b", re.IGNORECASE,
+)
 StoreName = Literal["azure_standard", "kroger", "whole_foods", "walmart"]
 STORES: dict[StoreName, tuple[str, str]] = {
     "azure_standard": ("Azure Standard", "https://www.azurestandard.com/cart"),
@@ -274,11 +279,19 @@ def store_item_url(store: StoreName, ingredient: str, match: ProductMatch | None
     return f"https://www.walmart.com/search?q={search}"
 
 
+def is_culinary(match: ProductMatch) -> bool:
+    return not (
+        match.non_food
+        or _PLANTING_SIZE.search(match.size or "")
+        or _PLANTING_DESCRIPTION.search(match.description)
+    )
+
+
 def _catalog_match(adapter: GroceryProvider, ingredient: str, deadline: float) -> ProductMatch | None:
     def search():
         if monotonic() >= deadline:
             raise TimeoutError
-        matches = rank_matches(adapter.search(ingredient))
+        matches = rank_matches([match for match in adapter.search(ingredient) if is_culinary(match)])
         return matches[0] if matches else None
 
     remaining = deadline - monotonic()
