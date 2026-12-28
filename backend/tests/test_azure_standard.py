@@ -1081,6 +1081,39 @@ def test_sync_deadline_enforces_hard_wall_clock_on_slow_stream(signed_in, azure,
     assert elapsed < 0.6
 
 
+def test_per_page_line_fetches_make_progress_when_pagination_hits_deadline(signed_in, azure, monkeypatch):
+    monkeypatch.setattr(azure_standard, "PAGE_SIZE", 2)
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    azure.orders = [{"id": f"ORD-{i}", "status": "delivered"} for i in range(6)]
+    azure.order_lines = {
+        f"ORD-{i}": [{"id": f"L-{i}", "name": f"Page Item {i}", "quantity": 1}]
+        for i in range(6)
+    }
+
+    # Each /orders page consumes 40s and each /order-lines consumes 5s -> page 0 + its 2 line fetches
+    # take 50s (< 90s), then page 1 takes 40s (total 90s) and hits deadline before page 1's lines.
+    clock = [0.0]
+    real_get = azure_standard._get_with_deadline
+
+    def timed_get(client, path, *, params, deadline):
+        resp = real_get(client, path, params=params, deadline=deadline)
+        clock[0] += 40.0 if path == "/orders" else 5.0
+        return resp
+
+    monkeypatch.setattr(azure_standard.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(azure_standard, "_get_with_deadline", timed_get)
+
+    first = signed_in.post(f"{BASE}/orders/sync")
+    assert first.status_code == 200
+    assert first.json()["truncated"] is True
+    assert first.json()["items_imported"] == 2
+    db, gen = db_session()
+    try:
+        assert db.scalar(select(AzureStandardConnection)).history_offset == 2
+    finally:
+        next(gen, None)
+
+
 def test_alembic_migration_0005_upgrade_and_downgrade(monkeypatch):
     engine = create_engine("sqlite://")
     monkeypatch.setattr(database, "engine", engine)

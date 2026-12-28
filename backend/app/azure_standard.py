@@ -640,12 +640,66 @@ def fetch_order_history(
         with Client(
             base_url=API_URL, timeout=TIMEOUT, cookies=_cookie_jar(cookies), follow_redirects=False,
         ) as client:
-            orders: list[tuple[int, dict]] = []
+            head_orders: list[tuple[int, dict]] = []
             seen_order_ids: set[str] = set()
             reached_end = False
             pages_fetched = 0
             current_offset = 0
             resumed_cursor = False
+
+            purchased_orders = 0
+            parsed_lines: list[ParsedOrderLine] = []
+            completed_order_ids: set[str] = set()
+            line_fetches = 0
+            first_unprocessed_resumed_offset: int | None = None
+
+            def _process_order_batch(batch_items: list[tuple[int, dict]]) -> None:
+                nonlocal purchased_orders, line_fetches, truncated, first_unprocessed_resumed_offset
+                for order_offset, order in batch_items:
+                    if not _is_fulfilled_order(order):
+                        continue
+                    oid = _order_id(order)
+                    if not oid:
+                        continue
+                    purchased_orders += 1
+                    raw_lines = _inline_lines(order)
+                    line_fetch_missing = False
+                    if raw_lines is None:
+                        if oid in known:
+                            continue
+                        if line_fetches >= MAX_ORDER_LINE_FETCHES:
+                            truncated = True
+                            if order_offset >= start_offset and first_unprocessed_resumed_offset is None:
+                                first_unprocessed_resumed_offset = order_offset
+                            continue
+                        req_timeout = _remaining_timeout(deadline)
+                        if req_timeout is None:
+                            truncated = True
+                            if order_offset >= start_offset and first_unprocessed_resumed_offset is None:
+                                first_unprocessed_resumed_offset = order_offset
+                            continue
+                        line_fetches += 1
+                        try:
+                            line_response = _get_with_deadline(
+                                client, "/order-lines", params={"filter-order": oid}, deadline=deadline,
+                            )
+                        except TimeoutException:
+                            if req_timeout < TIMEOUT or time.monotonic() >= deadline:
+                                truncated = True
+                                if order_offset >= start_offset and first_unprocessed_resumed_offset is None:
+                                    first_unprocessed_resumed_offset = order_offset
+                                continue
+                            raise
+                        _reconcile_set_cookies(client, line_response)
+                        if line_response.status_code == 404:
+                            raw_lines = []
+                            line_fetch_missing = True
+                        else:
+                            raw_lines = _extract_line_list(_check_auth_response(line_response))
+                    order_lines, has_unfulfilled = parse_order_lines(oid, raw_lines)
+                    parsed_lines.extend(order_lines)
+                    if not has_unfulfilled and not line_fetch_missing:
+                        completed_order_ids.add(oid)
 
             while pages_fetched < MAX_PAGES:
                 req_timeout = _remaining_timeout(deadline)
@@ -670,15 +724,29 @@ def fetch_order_history(
                 if not batch:
                     reached_end = True
                     break
+                page_resumed: list[tuple[int, dict]] = []
                 new_in_page = 0
                 for idx, order in enumerate(batch):
                     oid = _order_id(order)
                     if oid and oid not in seen_order_ids:
                         seen_order_ids.add(oid)
-                        orders.append((current_offset + idx, order))
+                        order_offset = current_offset + idx
+                        if order_offset < start_offset:
+                            head_orders.append((order_offset, order))
+                        else:
+                            page_resumed.append((order_offset, order))
                         new_in_page += 1
+
+                # Process each page's resumed orders immediately so pagination cannot
+                # exhaust the deadline before /order-lines fetches make forward progress.
+                if page_resumed:
+                    _process_order_batch(page_resumed)
+
                 if len(batch) < PAGE_SIZE or new_in_page == 0:
                     reached_end = True
+                    break
+                if first_unprocessed_resumed_offset is not None:
+                    truncated = True
                     break
                 if start_offset > 0 and not resumed_cursor:
                     resumed_cursor = True
@@ -689,64 +757,8 @@ def fetch_order_history(
                 truncated = True
                 next_history_offset = current_offset
 
-            if start_offset > 0:
-                ordered_work = (
-                    [(off, order) for off, order in orders if off >= start_offset]
-                    + [(off, order) for off, order in orders if off < start_offset]
-                )
-            else:
-                ordered_work = orders
-
-            purchased_orders = 0
-            parsed_lines: list[ParsedOrderLine] = []
-            completed_order_ids: set[str] = set()
-            line_fetches = 0
-            first_unprocessed_resumed_offset: int | None = None
-            for order_offset, order in ordered_work:
-                if not _is_fulfilled_order(order):
-                    continue
-                oid = _order_id(order)
-                if not oid:
-                    continue
-                purchased_orders += 1
-                raw_lines = _inline_lines(order)
-                line_fetch_missing = False
-                if raw_lines is None:
-                    if oid in known:
-                        continue
-                    if line_fetches >= MAX_ORDER_LINE_FETCHES:
-                        truncated = True
-                        if order_offset >= start_offset and first_unprocessed_resumed_offset is None:
-                            first_unprocessed_resumed_offset = order_offset
-                        continue
-                    req_timeout = _remaining_timeout(deadline)
-                    if req_timeout is None:
-                        truncated = True
-                        if order_offset >= start_offset and first_unprocessed_resumed_offset is None:
-                            first_unprocessed_resumed_offset = order_offset
-                        continue
-                    line_fetches += 1
-                    try:
-                        line_response = _get_with_deadline(
-                            client, "/order-lines", params={"filter-order": oid}, deadline=deadline,
-                        )
-                    except TimeoutException:
-                        if req_timeout < TIMEOUT or time.monotonic() >= deadline:
-                            truncated = True
-                            if order_offset >= start_offset and first_unprocessed_resumed_offset is None:
-                                first_unprocessed_resumed_offset = order_offset
-                            continue
-                        raise
-                    _reconcile_set_cookies(client, line_response)
-                    if line_response.status_code == 404:
-                        raw_lines = []
-                        line_fetch_missing = True
-                    else:
-                        raw_lines = _extract_line_list(_check_auth_response(line_response))
-                order_lines, has_unfulfilled = parse_order_lines(oid, raw_lines)
-                parsed_lines.extend(order_lines)
-                if not has_unfulfilled and not line_fetch_missing:
-                    completed_order_ids.add(oid)
+            if head_orders:
+                _process_order_batch(head_orders)
 
             if first_unprocessed_resumed_offset is not None:
                 next_history_offset = first_unprocessed_resumed_offset
