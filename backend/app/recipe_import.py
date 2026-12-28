@@ -3,10 +3,14 @@
 import asyncio
 import codecs
 import ipaddress
+import json
 import socket
 import zlib
+from urllib.parse import urlsplit
 
 import httpx
+from bs4 import BeautifulSoup
+from bs4.dammit import EncodingDetector
 from recipe_scrapers import scrape_html
 
 MAX_URL_LENGTH = 2048
@@ -88,7 +92,12 @@ async def _read_page(response: httpx.Response) -> str:
         body += chunk
         if len(body) > MAX_PAGE_BYTES:
             raise FetchFailed
-    charset = response.charset_encoding or "utf-8"
+    charset = response.charset_encoding
+    if not charset:
+        charset = EncodingDetector.find_declared_encoding(bytes(body), is_html=True) or "utf-8"
+        # A declaration readable as ASCII cannot really be UTF-16 or UTF-32.
+        if charset.lower().startswith(("utf-16", "utf-32")):
+            charset = "utf-8"
     try:
         codecs.lookup(charset)
         return body.decode(charset, errors="replace")
@@ -143,10 +152,37 @@ def _optional(read):
         return None
 
 
+def _is_schema_org_vocabulary(context) -> bool:
+    for entry in context if isinstance(context, list) else [context]:
+        vocabulary = entry.get("@vocab") if isinstance(entry, dict) else None
+        if isinstance(vocabulary, str) and urlsplit(vocabulary).hostname in {"schema.org", "www.schema.org"}:
+            return True
+    return False
+
+
+def _expand_vocabulary(html: str) -> str:
+    """Spell a JSON-LD `@vocab` context as the plain string that recipe-scrapers recognizes."""
+    if "@vocab" not in html:
+        return html
+    soup = BeautifulSoup(html, "html.parser")
+    changed = False
+    for script in soup.find_all("script", type="application/ld+json"):
+        try:
+            data = json.loads(script.get_text(), strict=False)
+        except ValueError:
+            continue
+        for item in data if isinstance(data, list) else [data]:
+            if isinstance(item, dict) and _is_schema_org_vocabulary(item.get("@context")):
+                item["@context"] = "https://schema.org"
+                script.string = json.dumps(data).replace("</", "<\\/")
+                changed = True
+    return str(soup) if changed else html
+
+
 def parse_recipe(html: str, url: str) -> tuple[str, list[str], str | None, list[str] | None]:
     """Return the title, ingredient lines, servings and instruction steps of the page's recipe."""
     try:
-        scraper = scrape_html(html, url, supported_only=False)
+        scraper = scrape_html(_expand_vocabulary(html), url, supported_only=False)
         ingredients = [line.strip() for line in scraper.ingredients() if line.strip()]
     except Exception:  # recipe-scrapers raises many unrelated types on unexpected markup.
         raise NoRecipe from None

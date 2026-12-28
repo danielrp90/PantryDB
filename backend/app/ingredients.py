@@ -11,13 +11,14 @@ _UNITS = (
     r"bags?|box(?:es)?|packs?|packets?|packages?|pkgs?|containers?|envelopes?|cartons?|sticks?|slices?|"
     r"pieces?|sprigs?|stalks?|ribs?|heads?|bunch(?:es)?|inch(?:es)?|cm)"
 )
-_NUMBER = rf"(?:\d+(?:[.,/⁄]\d+)?|[¼-¾⅐-⅞])(?!\d|%|(?!x\b|x\d|{_UNITS}\b)[a-z])"
+_NUMBER = rf"(?!00\b)(?:\d+(?:[.,/⁄]\d+)?|[¼-¾⅐-⅞])(?!\d|%|(?!x\b|x\d|{_UNITS}\b)[a-z])"
 _AMOUNT = re.compile(
     rf"(?:(?:about|approximately|approx\.?|heaping|scant|generous|level|rounded) )*"
     rf"(?:{_NUMBER}|(?:a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|half|dozen)(?= ))"
     rf" ?"
 )
 _UNIT = re.compile(rf"{_UNITS}(?![\w-])\.? ?")
+_REST_OF_MEASUREMENT = re.compile(rf"(?:(?:\d+/\d+|[¼-¾⅐-⅞]) ?)?{_UNIT.pattern}")
 _UNMEASURED_UNIT = re.compile(r"(?:pinch(?:es)?|dash(?:es)?|handfuls?|cloves?|cans?|sprigs?|bunch(?:es)?) of ")
 _JOINER = re.compile(rf"(?:-|–|—|to |or |and |plus |x |\+|&|/) ?(?={_NUMBER}|a |an |half )")
 _DESCRIPTOR = re.compile(
@@ -38,16 +39,19 @@ def ingredient_name(line: str) -> str:
     previous = None
     while text != previous:
         previous, text = text, re.sub(r"\([^()]*\)|\[[^\[\]]*\]", " ", text)
-    text = normalize(re.sub(rf"(?<=\d)-(?={_UNITS}\b)", " ", text))
+    text = normalize(re.sub(rf"(?<=[\d¼-¾⅐-⅞])-(?={_UNITS}\b)", " ", text))
 
-    measured = False
+    measured = after_unit = False
     previous = None
     while text != previous:
         previous = text
-        if amount := _AMOUNT.match(text):
-            text, measured = text[amount.end():], True
-        elif measured and (match := _UNIT.match(text) or _JOINER.match(text)):
-            text = text[match.end():]
+        # After a unit, a bare number belongs to the name ("1 cup 00 flour").
+        if (amount := _AMOUNT.match(text)) and (not after_unit or _REST_OF_MEASUREMENT.match(text, amount.end())):
+            text, measured, after_unit = text[amount.end():], True, False
+        elif measured and (unit := _UNIT.match(text)):
+            text, after_unit = text[unit.end():], True
+        elif measured and (joiner := _JOINER.match(text)):
+            text, after_unit = text[joiner.end():], False
         elif match := _UNMEASURED_UNIT.match(text) or _DESCRIPTOR.match(text):
             text = text[match.end():]
         text = text.removeprefix("of ")

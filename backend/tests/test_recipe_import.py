@@ -307,6 +307,55 @@ def test_preview_requires_a_session_and_a_url(client, web):
     ("2 cups", "2 cups"),
     ("caster sugar to serve (optional)", "caster sugar"),
     ("1 tbsp oil plus a little extra for frying", "oil"),
+    ("1 cup 00 flour", "00 flour"),
+    ("500g 00 flour", "00 flour"),
+    ("00 flour, for dusting", "00 flour"),
+    ("1 lb 2 1/2 oz beef", "beef"),
+    ("1 cup plus 2 tablespoons sugar", "sugar"),
+    ("½-inch piece ginger", "ginger"),
+    ("1½-inch piece ginger", "ginger"),
+    ("¼-pound butter", "butter"),
+    ("¾-ounce yeast", "yeast"),
 ])
 def test_ingredient_names(line, name):
     assert ingredient_name(line) == name
+
+
+@pytest.mark.parametrize(("content_type", "meta"), [
+    ("text/html", '<meta charset="windows-1252">'),
+    ("text/html", '<meta http-equiv="Content-Type" content="text/html; charset=windows-1252">'),
+    ("text/html; charset=windows-1252", '<meta charset="utf-8">'),
+])
+def test_decodes_the_declared_charset(signed_in, web, content_type, meta):
+    recipe = {"@context": "https://schema.org", "@type": "Recipe", "name": "Crème brûlée",
+              "recipeIngredient": ["2 jalapeños"]}
+    body = f'{meta}<script type="application/ld+json">{json.dumps(recipe, ensure_ascii=False)}</script>'
+    web.handler = lambda _: page(body.encode("windows-1252"), headers={"content-type": content_type})
+    result = preview(signed_in).raise_for_status().json()
+    assert (result["name"], result["ingredients"][0]["name"]) == ("Crème brûlée", "jalapeños")
+
+
+@pytest.mark.parametrize("charset", ["utf-16", "no-such-charset", "rot13"])
+def test_unusable_meta_charset_falls_back_to_utf8(signed_in, web, charset):
+    body = f'<meta charset="{charset}">' + recipe_html()
+    web.handler = lambda _: page(body, headers={"content-type": "text/html"})
+    assert preview(signed_in).raise_for_status().json()["name"] == "Garlic & Chicken"
+
+
+@pytest.mark.parametrize("context", [
+    {"@vocab": "https://schema.org/"},
+    {"@vocab": "http://www.schema.org/"},
+    [{"@language": "en"}, {"@vocab": "https://schema.org/"}],
+])
+def test_accepts_a_schema_org_vocabulary_context(signed_in, web, context):
+    html = recipe_html(**{"@context": context, "recipeInstructions": "Say SLASH twice."})
+    web.handler = lambda _: page(html.replace("SLASH", r"<\/script>"))
+    result = preview(signed_in).raise_for_status().json()
+    assert result["name"] == "Garlic & Chicken" and result["ingredients"]
+    # recipe-scrapers drops the tag itself; the words after it show the script was not cut short.
+    assert [" ".join(step.split()) for step in result["instructions"]] == ["Say twice."]
+
+
+def test_rejects_a_foreign_vocabulary_context(signed_in, web):
+    web.handler = lambda _: page(recipe_html(**{"@context": {"@vocab": "https://schema.org.example/"}}))
+    assert preview(signed_in).status_code == 422
