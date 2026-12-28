@@ -2,7 +2,7 @@ import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { App } from './App';
-import type { BootstrapResponse, GoogleTasksConfig, Item, ItemInput, ListName, MealPlan, Product, ProviderCheck, Recipe, RecipeMissingToCartResult, RuntimeConfig, SetupCredentials, SetupProvider, SetupStatus } from './api';
+import type { BootstrapResponse, GoogleTasksConfig, Item, ItemInput, ListName, MealPlan, Product, ProviderCheck, Recipe, RecipeMissingToCartResult, RecipePreview, RuntimeConfig, SetupCredentials, SetupProvider, SetupStatus } from './api';
 
 const user = { id: 9, name: 'Demo User', email: 'user@example.com' };
 const item = (id: number, name: string, fields: Partial<Item> = {}): Item => ({
@@ -14,6 +14,7 @@ const product = (id: string, description: string, price: string): Product => ({
   provider: 'azure_standard', provider_product_id: id, description, price, category: 'Grains',
   size: '16 oz', unit_price: '0.125', size_unit: 'oz', stock_status: 'IN_STOCK',
 });
+const wholeFoodsUrl = 'https://www.amazon.com/gp/product/B012345678?fpw=alm&almBrandId=VUZHIFdob2xlIEZvb2Rz';
 const runtimeConfig: RuntimeConfig = {
   google_client_id: '', dev_auth_enabled: true, secure_cookies: false, allowed_emails_configured: false,
   default_grocery_provider: 'azure_standard', features: { azure_standard: false, kroger: false, themealdb: false, ollama: false, keep: false, google_tasks: false },
@@ -38,6 +39,20 @@ const keepConfig = { configured: false, lists: { pantry: 'Pantry List', grocery:
 const tasksConfig: GoogleTasksConfig = {
   configured: false, connected: false, tasklist_id: null, tasklist_title: null, last_synced_at: null,
   redirect_uri: 'https://pantry.example.com/api/sync/tasks/oauth/callback',
+};
+const azureBase = '/sync/azure-standard';
+const azureDisconnected = {
+  connected: false, session_expired: false, account_hint: null, last_synced_at: null,
+  imported_orders_count: 0, imported_lines_count: 0,
+};
+const azureSyncedAt = '2026-01-08T18:00:00Z';
+const azureConnected = {
+  ...azureDisconnected, connected: true, account_hint: '••••.com', last_synced_at: azureSyncedAt,
+  imported_orders_count: 2, imported_lines_count: 4,
+};
+const azureSyncResult = {
+  status: 'synced', message: 'Imported 4 items from 2 Azure Standard orders.', orders_fetched: 2,
+  items_imported: 4, items_skipped: 0, pantry_items_created: 3, pantry_items_updated: 1, last_synced_at: azureSyncedAt,
 };
 const bootstrapConfig = { ...runtimeConfig, dev_auth_enabled: false, bootstrap_available: true };
 const googleClientId = 'example-client.apps.googleusercontent.com';
@@ -79,6 +94,7 @@ function fakeApi(options: { signedIn?: boolean; grocery?: Item[]; pantry?: Item[
     if (path === '/auth/me') return signedIn ? reply(200, user) : reply(401);
     if (path === '/config') return reply(200, runtimeConfig);
     if (path === '/sync/tasks/config' && method === 'GET') return reply(200, tasksConfig);
+    if (path === azureBase + '/status' && method === 'GET') return reply(200, azureDisconnected);
     if (path === '/auth/dev-login') { signedIn = true; return reply(200, user); }
     if (path === '/auth/logout') { signedIn = false; return reply(204); }
     if (path === '/grocery/summary') {
@@ -748,6 +764,25 @@ describe('kitchen navigation', () => {
 });
 
 describe('lists', () => {
+  it.each([
+    ['Grocery', 'Grocery List', 'grocery'],
+    ['Pantry', 'Pantry Inventory', 'pantry'],
+  ] as const)('shows the Amazon Whole Foods link only for linked items in %s', async (page, heading, list) => {
+    fakeApi({ [list]: [
+      item(1, 'Oranges', { product_url: wholeFoodsUrl }),
+      item(2, 'Apples', { product_url: null }),
+    ] });
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Cart Decisions' });
+    selectPage(page);
+    await screen.findByRole('heading', { name: heading });
+    const link = row('Oranges').getByRole('link', { name: 'Open Oranges at Amazon Whole Foods' });
+    expect(link).toHaveAttribute('href', wholeFoodsUrl);
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(row('Apples').queryByRole('link')).not.toBeInTheDocument();
+  });
+
   describe.each(['grocery', 'pantry'] as const)('%s add form', (list) => {
     it.each(['edited', 'unchanged', 'failed', 'partial decimal'] as const)('handles a save with a %s draft', async (scenario) => {
       const pending = deferredReply();
@@ -861,18 +896,91 @@ describe('cart decisions', () => {
     click('Review All');
     const progress = await screen.findByText(/Ranking store matches.*local model can take a minute or two/);
     expect(progress).toHaveAttribute('role', 'status');
-    expect(screen.getByRole('button', { name: 'Find Store Matches' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Review All' })).toBeDisabled();
-    click('Find Store Matches');
+    const find = screen.getByRole('button', { name: 'Find Store Matches for Rice' });
+    const reviewAll = screen.getByRole('button', { name: 'Review All' });
+    expect(find).toBeEnabled();
+    expect(find).toHaveAttribute('aria-disabled', 'true');
+    expect(reviewAll).toBeEnabled();
+    expect(reviewAll).toHaveAttribute('aria-disabled', 'true');
+    click('Find Store Matches for Rice');
     click('Review All');
     expect(catalog).toHaveBeenCalledTimes(1);
     expect(ranking.handler).toHaveBeenCalledTimes(1);
     ranking.respond([200, [{ item: 'Short Grain Rice', source: 'azure_standard', reason: 'Lower price' }]]);
     expect(await screen.findByText('AI Recommended')).toBeInTheDocument();
     expect(progress).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Find Store Matches' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Review All' })).toBeEnabled();
+    expect(find).toHaveAttribute('aria-disabled', 'false');
+    expect(reviewAll).toHaveAttribute('aria-disabled', 'false');
   });
+
+  it('shows Whole Foods brand, price tiers and safe links without selecting the product', async () => {
+    const rice = { ...product('short', 'Organic Jasmine Rice', '4.99'), provider: 'whole_foods', brand: '365 by Whole Foods Market',
+      regular_price: '4.99', sale_price: '7.00', sale_quantity: 2, prime_price: '3.25', prime_quantity: 1,
+      product_url: wholeFoodsUrl };
+    const plain = { ...product('long', 'Plain Rice', '5.25'), provider: 'whole_foods', brand: null,
+      regular_price: '5.25', sale_price: null, sale_quantity: null, prime_price: null, prime_quantity: null, product_url: null };
+    const api = fakeApi({ grocery: [item(1, 'Rice')], routes: {
+      'POST /products/search': success([rice, plain]),
+      'POST /suggestions/items': success([]),
+    } });
+    render(<App />);
+    await screen.findByRole('article', { name: 'Rice' });
+    click('Find Store Matches for Rice');
+    const choices = within(await screen.findByRole('group', { name: 'Choose a store product' }));
+    expect(choices.getAllByText('Whole Foods', { exact: true })).toHaveLength(2);
+    expect(choices.getByText('365 by Whole Foods Market')).toBeInTheDocument();
+    expect(choices.getByText('Regular: $4.99')).toBeInTheDocument();
+    expect(choices.getByText('Sale: 2 for $7.00')).toBeInTheDocument();
+    expect(choices.getByText('Prime: $3.25')).toBeInTheDocument();
+    expect(choices.getByText('Regular: $5.25')).toBeInTheDocument();
+    const link = choices.getByRole('link', { name: 'Open at Whole Foods: Organic Jasmine Rice (match for Rice)' });
+    expect(choices.getAllByRole('link')).toHaveLength(1);
+    expect(link).toHaveAttribute('href', wholeFoodsUrl);
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    link.addEventListener('click', (event) => event.preventDefault(), { once: true });
+    fireEvent.click(link);
+    expect(choices.getByRole('radio', { name: /Organic Jasmine Rice/ })).not.toBeChecked();
+    expect(api.request('/products/search', 'POST')?.body).toEqual({ term: 'Rice' });
+    fireEvent.click(choices.getByRole('radio', { name: /Organic Jasmine Rice/ }));
+    click('Approve for Cart');
+    const approved = within(screen.getByRole('region', { name: 'Approved Cart' }));
+    expect(await approved.findByText('Organic Jasmine Rice · Whole Foods', { exact: true })).toBeVisible();
+  });
+
+  it('surfaces a catalog 503 detail and leaves manual entry available', async () => {
+    fakeApi({ grocery: [item(1, 'Rice')], routes: {
+      'POST /products/search': () => [503, { detail: 'Whole Foods catalog lookup is temporarily unavailable.' }],
+    } });
+    render(<App />);
+    await screen.findByRole('article', { name: 'Rice' });
+    click('Find Store Matches for Rice');
+    expect(await screen.findByText(/Whole Foods catalog lookup is temporarily unavailable/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Enter price / size manually' })).toBeEnabled();
+  });
+
+  it.each(['javascript:alert(1)', 'http://www.amazon.com/gp/product/B012345678', 'https://[invalid]'])(
+    'does not render a product link for %s in Cart Decisions, Grocery or Pantry', async (product_url) => {
+      fakeApi({
+        grocery: [item(1, 'Rice', { product_url })],
+        pantry: [item(2, 'Pasta', { product_url })],
+        routes: {
+          'POST /products/search': success([{ ...product('short', 'Organic Rice', '4.99'), provider: 'whole_foods', product_url }]),
+          'POST /suggestions/items': success([]),
+        },
+      });
+      render(<App />);
+      await screen.findByRole('article', { name: 'Rice' });
+      click('Find Store Matches for Rice');
+      const choices = within(await screen.findByRole('group', { name: 'Choose a store product' }));
+      expect(choices.getByRole('radio', { name: /Organic Rice/ })).toBeVisible();
+      expect(choices.queryByRole('link')).not.toBeInTheDocument();
+      selectPage('Grocery');
+      expect(within(await screen.findByRole('article', { name: 'Rice' })).queryByRole('link')).not.toBeInTheDocument();
+      selectPage('Pantry');
+      expect(within(await screen.findByRole('article', { name: 'Pasta' })).queryByRole('link')).not.toBeInTheDocument();
+    },
+  );
 
   it('uses ranked matches, patches the chosen product and moves a purchase to the pantry', async () => {
     const api = fakeApi({ grocery: [item(1, 'Rice', { product_id: 42, price: '3.00' })], routes: {
@@ -917,7 +1025,7 @@ describe('cart decisions', () => {
     } });
     render(<App />);
     await screen.findByRole('article', { name: 'Rice' });
-    click('Find Store Matches');
+    click('Find Store Matches for Rice');
     const match = await screen.findByRole('radio', { name: /Short Grain Rice/ });
     expect(ranking.handler).toHaveBeenCalledTimes(1);
     for (const name of ['Enter price / size manually', 'Skip / Keep Manual', 'Remove']) {
@@ -942,7 +1050,7 @@ describe('cart decisions', () => {
     } });
     render(<App />);
     await screen.findByRole('article', { name: 'Rice' });
-    click('Find Store Matches');
+    click('Find Store Matches for Rice');
     fireEvent.click(await screen.findByRole('radio', { name: /Long Grain Rice/ }));
     ranking.respond([200, [{ item: 'Short Grain Rice', source: 'azure_standard', reason: 'Lower price' }]]);
     expect(await screen.findByRole('radio', { name: /Short Grain Rice.*AI Recommended/ })).not.toBeChecked();
@@ -957,7 +1065,7 @@ describe('cart decisions', () => {
       selectPage('Grocery');
       await screen.findByRole('article', { name: 'Rice' });
       click('Review for Cart');
-      click('Find Store Matches');
+      click('Find Store Matches for Rice');
       expect(await screen.findByText(message)).toBeInTheDocument();
       expect(api.request('/suggestions/items', 'POST')).toBeUndefined();
       click('Enter price / size manually');
@@ -977,7 +1085,7 @@ describe('cart decisions', () => {
       } });
       render(<App />);
       await screen.findByRole('article', { name: 'Rice' });
-      click('Find Store Matches');
+      click('Find Store Matches for Rice');
       expect(await screen.findByText(message)).toBeInTheDocument();
       fireEvent.click(screen.getByRole('radio', { name: /Short Grain Rice/ }));
       expect(screen.getByRole('button', { name: 'Approve for Cart' })).toBeEnabled();
@@ -1011,7 +1119,7 @@ describe('cart decisions', () => {
     } });
     render(<App />);
     await screen.findByRole('article', { name: 'Rice' });
-    click('Find Store Matches');
+    click('Find Store Matches for Rice');
     fireEvent.click(await screen.findByRole('radio', { name: /Short Grain Rice/ }));
     click('Approve for Cart');
     const cart = within(screen.getByRole('region', { name: 'Approved Cart' }));
@@ -1131,7 +1239,7 @@ describe('cart decisions', () => {
     } });
     render(<App />);
     await screen.findByRole('article', { name: 'Rice' });
-    click('Find Store Matches');
+    click('Find Store Matches for Rice');
     await screen.findByText(/No AI recommendations/);
     fireEvent.click(screen.getByRole('radio', { name: /Short Grain Rice/ }));
     click('Enter price / size manually');
@@ -1141,7 +1249,7 @@ describe('cart decisions', () => {
     expect(screen.queryByLabelText('Manual price')).not.toBeInTheDocument();
     expect(screen.queryByRole('radio')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Approve for Cart' })).toBeDisabled();
-    click('Find Store Matches');
+    click('Find Store Matches for Beans');
     await screen.findByText(/No AI recommendations/);
     expect(screen.getByRole('radio', { name: /Short Grain Rice/ })).not.toBeChecked();
     click('Enter price / size manually');
@@ -1153,6 +1261,7 @@ describe('cart decisions', () => {
 const recipe: Recipe = {
   id: 17, name: 'Rice Bowl', source: 'Custom', url: null, score: 0.5,
   ingredients: ['rice', 'peas'], found_ingredients: ['rice'], missing_ingredients: ['peas'],
+  servings: null, instructions: null,
 };
 
 describe('shopping for missing recipe ingredients', () => {
@@ -1344,6 +1453,201 @@ describe('shopping for missing recipe ingredients', () => {
 });
 
 describe('recipes and meal planner', () => {
+  const previouslyFocused = new WeakMap<HTMLDialogElement, Element | null>();
+  const dialogMethods = {
+    showModal(this: HTMLDialogElement) {
+      previouslyFocused.set(this, document.activeElement);
+      this.open = true;
+      this.querySelector<HTMLElement>('input')?.focus();
+    },
+    close(this: HTMLDialogElement) {
+      if (!this.open) return;
+      this.open = false;
+      const previous = previouslyFocused.get(this);
+      if (this.isConnected && previous instanceof HTMLElement) previous.focus();
+    },
+  };
+  beforeAll(() => {
+    for (const [name, method] of Object.entries(dialogMethods)) {
+      Object.defineProperty(HTMLDialogElement.prototype, name, { configurable: true, value: method });
+    }
+  });
+  afterAll(() => {
+    for (const name of Object.keys(dialogMethods)) Reflect.deleteProperty(HTMLDialogElement.prototype, name);
+  });
+
+  it('previews a recipe URL, saves edited details, and shows them on the saved card', async () => {
+    const preview: RecipePreview = {
+      name: 'Bean Bowl', url: 'https://example.com/bean-bowl', source: 'example.com',
+      ingredients: [{ original: '2 cups of cooked beans', name: 'beans' }, { original: '1 cup rice', name: 'rice' }],
+      servings: '2 bowls', instructions: ['Simmer the beans.', 'Serve over rice.'],
+    };
+    const loading = deferredReply();
+    const saving = deferredReply();
+    const api = fakeApi({ routes: {
+      'GET /recipes': success([]),
+      'POST /recipes/import/preview': loading.handler,
+      'POST /recipes': saving.handler,
+    } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Recipes' }));
+    field('Recipe URL', preview.url);
+    const trigger = screen.getByRole('button', { name: 'Preview recipe' });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const loadingButton = screen.getByRole('button', { name: 'Loading preview…' });
+    expect(loadingButton).toHaveAttribute('aria-disabled', 'true');
+    expect(loadingButton).toBeEnabled();
+    fireEvent.click(loadingButton);
+    expect(loading.handler).toHaveBeenCalledTimes(1);
+    expect(api.request('/recipes/import/preview', 'POST')?.body).toEqual({ url: preview.url });
+    await act(async () => { loading.respond([200, preview]); });
+
+    const dialog = within(await screen.findByRole('dialog', { name: 'Review recipe' }));
+    expect(api.request('/recipes', 'POST')).toBeUndefined();
+    const previewSource = dialog.getByRole('link', { name: preview.url });
+    expect(previewSource).toHaveAttribute('href', preview.url);
+    expect(previewSource).toHaveAttribute('target', '_blank');
+    expect(previewSource).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(dialog.getByLabelText('Ingredient 1')).toHaveValue('beans');
+    expect(dialog.getByLabelText('Ingredient 1')).toHaveAccessibleDescription('2 cups of cooked beans');
+    field('Recipe title', 'Weeknight Bean Bowl', dialog);
+    field('Servings', '4 bowls', dialog);
+    field('Ingredient 1', 'black beans', dialog);
+    fireEvent.click(dialog.getByRole('button', { name: 'Remove ingredient 2' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Add ingredient' }));
+    field('Ingredient 2', '  cilantro  ', dialog);
+    field('Step 1', 'Warm the beans.', dialog);
+    fireEvent.click(dialog.getByRole('button', { name: 'Remove step 2' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Add step' }));
+    field('Step 2', 'Top with cilantro.', dialog);
+    fireEvent.click(dialog.getByRole('button', { name: 'Save recipe' }));
+    const savingButton = dialog.getByRole('button', { name: 'Saving…' });
+    expect(savingButton).toHaveAttribute('aria-disabled', 'true');
+    expect(savingButton).toBeEnabled();
+    fireEvent.click(savingButton);
+    expect(saving.handler).toHaveBeenCalledTimes(1);
+    const edited = {
+      name: 'Weeknight Bean Bowl', url: preview.url, source: preview.source,
+      ingredients: ['black beans', 'cilantro'], servings: '4 bowls', instructions: ['Warm the beans.', 'Top with cilantro.'],
+    };
+    expect(api.request('/recipes', 'POST')?.body).toEqual(edited);
+    await act(async () => { saving.respond([201, { ...recipe, ...edited }]); });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+    const card = within(await screen.findByRole('article', { name: edited.name }));
+    expect(card.getByText('4 bowls')).toBeVisible();
+    const instructions = card.getByText('Instructions');
+    fireEvent.click(instructions);
+    expect(card.getByText('Warm the beans.')).toBeVisible();
+    expect(card.getByText('Top with cilantro.')).toBeVisible();
+    const source = card.getByRole('link', { name: 'View recipe' });
+    expect(source).toHaveAttribute('href', preview.url);
+    expect(source).toHaveAttribute('rel', 'noopener noreferrer');
+  });
+
+  it('restores focus to the URL import form when canceling the preview', async () => {
+    fakeApi({ routes: {
+      'GET /recipes': success([]),
+      'POST /recipes/import/preview': success({
+        name: 'Bean Bowl', url: 'https://example.com/recipe', source: 'example.com',
+        ingredients: [], servings: null, instructions: null,
+      } satisfies RecipePreview),
+    } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Recipes' }));
+    field('Recipe URL', 'https://example.com/recipe');
+    const trigger = screen.getByRole('button', { name: 'Preview recipe' });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const dialog = await screen.findByRole('dialog', { name: 'Review recipe' });
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(dialog).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
+  it.each(['http://example.com/recipe', 'not a URL'])('shows the preview source %s as plain text', async (url) => {
+    fakeApi({ routes: {
+      'GET /recipes': success([]),
+      'POST /recipes/import/preview': success({
+        name: 'Bean Bowl', url, source: 'example.com', ingredients: [], servings: null, instructions: null,
+      } satisfies RecipePreview),
+    } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Recipes' }));
+    field('Recipe URL', 'https://example.com/recipe');
+    click('Preview recipe');
+    const dialog = within(await screen.findByRole('dialog', { name: 'Review recipe' }));
+    expect(dialog.getByText(url)).toBeVisible();
+    expect(dialog.queryByRole('link', { name: url })).not.toBeInTheDocument();
+  });
+
+  it('moves focus after removing an ingredient or step from the preview', async () => {
+    fakeApi({ routes: {
+      'GET /recipes': success([]),
+      'POST /recipes/import/preview': success({
+        name: 'Bean Bowl', url: 'https://example.com/recipe', source: 'example.com',
+        ingredients: ['beans', 'rice', 'parsley'].map((name) => ({ name, original: name })),
+        servings: null, instructions: ['Warm the beans.', 'Cook the rice.', 'Top with parsley.'],
+      } satisfies RecipePreview),
+    } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Recipes' }));
+    field('Recipe URL', 'https://example.com/recipe');
+    click('Preview recipe');
+    const dialog = within(await screen.findByRole('dialog', { name: 'Review recipe' }));
+    for (const row of ['Ingredient', 'Step']) {
+      function remove(index: number) {
+        const button = dialog.getByRole('button', { name: `Remove ${row.toLowerCase()} ${index}` });
+        button.focus();
+        fireEvent.click(button);
+        expect(button).not.toBeInTheDocument();
+        expect(document.body).not.toHaveFocus();
+      }
+      const [first, third] = [1, 3].map((index) => dialog.getByLabelText(`${row} ${index}`));
+      remove(2);
+      expect(third).toHaveFocus();
+      remove(2);
+      expect(first).toHaveFocus();
+      remove(1);
+      expect(dialog.getByRole('button', { name: `Add ${row.toLowerCase()}` })).toHaveFocus();
+    }
+  });
+
+  it.each([
+    [401, 'Sign-in required.'],
+    [403, 'Cross-origin request rejected.'],
+    [422, 'No recipe was found on that page.'],
+    [502, 'The recipe page could not be downloaded.'],
+  ])('shows the backend preview error inline for %s', async (status, detail) => {
+    fakeApi({ routes: {
+      'GET /recipes': success([]),
+      'POST /recipes/import/preview': () => [status, { detail }],
+    } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Recipes' }));
+    field('Recipe URL', 'https://example.com/recipe');
+    click('Preview recipe');
+    expect(await screen.findByRole('alert')).toHaveTextContent(detail);
+    expect(screen.getByLabelText('Recipe URL')).toHaveAccessibleDescription(detail);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Preview recipe' })).toBeEnabled();
+  });
+
+  it('does not link to HTTP or malformed recipe URLs', async () => {
+    fakeApi({ routes: { 'GET /recipes': success([
+      { ...recipe, url: 'http://example.com/recipe' },
+      { ...recipe, id: 18, name: 'Other Recipe', url: 'not a URL' },
+    ]) } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Recipes' }));
+    for (const name of [recipe.name, 'Other Recipe']) {
+      const card = within(await screen.findByRole('article', { name }));
+      expect(card.queryByRole('link', { name: 'View recipe' })).not.toBeInTheDocument();
+    }
+  });
+
   it('refreshes the submitted recipe search after a pantry edit without interrupting AI suggestions', async () => {
     const pending = deferredReply();
     const updated = { ...recipe, score: 1, found_ingredients: ['rice', 'peas'], missing_ingredients: [] };
@@ -1597,6 +1901,119 @@ describe('recipes and meal planner', () => {
 });
 
 describe('settings', () => {
+  const withWholeFoods = { ...runtimeConfig, features: { ...runtimeConfig.features, whole_foods: false } };
+  const wholeFoodsStatus = { ...setupStatus, providers: { ...setupStatus.providers, whole_foods: integrationCheck('whole_foods', 'not_configured') } };
+  const wholeFoodsCredentials = { ...credentialStatus, whole_foods_store_id: '', toggles: { ...credentialStatus.toggles, whole_foods: false } };
+
+  async function openWholeFoods(routes: Record<string, Handler> = {}) {
+    const { api } = await openChecklist({
+      'GET /config': success(withWholeFoods),
+      'GET /setup/status': success(wholeFoodsStatus),
+      'GET /setup/credentials': success(wholeFoodsCredentials),
+      ...routes,
+    });
+    const panel = await screen.findByRole('article', { name: 'Whole Foods' });
+    return { api, panel: within(panel), providers: within(screen.getByRole('region', { name: 'Grocery Providers' })) };
+  }
+
+  it('offers Whole Foods even when the backend reports it is not configured, and saves it as the default', async () => {
+    const { api, panel, providers } = await openWholeFoods({ 'PUT /settings/grocery-provider': (body) => [200, body] });
+    expect(await panel.findByText('Not configured')).toBeInTheDocument();
+    fireEvent.change(await providers.findByLabelText('Default store'), { target: { value: 'whole_foods' } });
+    fireEvent.click(providers.getByRole('button', { name: 'Save store' }));
+    expect(await screen.findByText('Default store set to Whole Foods.')).toBeInTheDocument();
+    expect(api.request('/settings/grocery-provider', 'PUT')?.body).toEqual({ provider: 'whole_foods' });
+    expect(api.request('/config', 'GET')).toBeDefined();
+  });
+
+  it('validates, saves, enables and clears Whole Foods settings', async () => {
+    let saved = wholeFoodsCredentials;
+    const update = vi.fn<Handler>((body) => {
+      const changes = body as { whole_foods_store_id?: string; whole_foods_enabled?: boolean };
+      saved = { ...saved, whole_foods_store_id: changes.whole_foods_store_id ?? saved.whole_foods_store_id,
+        toggles: { ...saved.toggles, whole_foods: changes.whole_foods_enabled ?? saved.toggles.whole_foods } };
+      return [200, saved];
+    });
+    const { panel } = await openWholeFoods({ 'PUT /setup/credentials': update });
+    const storeId = await panel.findByLabelText('Whole Foods Store ID', { exact: true });
+    const save = panel.getByRole('button', { name: 'Save ID — Whole Foods' });
+    const clear = panel.getByRole('button', { name: 'Clear ID — Whole Foods' });
+    expect(clear).toHaveAttribute('aria-disabled', 'true');
+    for (const value of ['000', '1234abc', '12345678901']) {
+      fireEvent.change(storeId, { target: { value } });
+      fireEvent.click(save);
+      expect(panel.getByRole('alert')).toHaveTextContent('1–10 digits and at least one nonzero digit');
+      expect(storeId).toHaveAttribute('aria-invalid', 'true');
+    }
+    expect(update).not.toHaveBeenCalled();
+    fireEvent.change(storeId, { target: { value: '0000001234' } });
+    fireEvent.click(save);
+    await waitFor(() => expect(save).toHaveAttribute('aria-disabled', 'false'));
+    expect(await panel.findByText('Settings saved.')).toBeInTheDocument();
+    expect(update).toHaveBeenNthCalledWith(1, { whole_foods_store_id: '0000001234' });
+    const enabled = panel.getByRole('switch', { name: 'Whole Foods enabled' });
+    fireEvent.click(enabled);
+    await waitFor(() => expect(enabled).toHaveAttribute('aria-disabled', 'false'));
+    expect(enabled).toBeChecked();
+    expect(update).toHaveBeenNthCalledWith(2, { whole_foods_enabled: true });
+    fireEvent.click(clear);
+    await waitFor(() => expect(storeId).toHaveValue(''));
+    expect(update).toHaveBeenNthCalledWith(3, { whole_foods_store_id: '' });
+    expect(clear).toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it('keeps Test Connection focusable during the probe and shows its result', async () => {
+    const probe = deferredReply();
+    const { api, panel } = await openWholeFoods({ 'POST /setup/test/whole_foods': probe.handler });
+    const test = panel.getByRole('button', { name: 'Test Connection — Whole Foods' });
+    test.focus();
+    fireEvent.click(test);
+    expect(test).toHaveFocus();
+    expect(test).toBeEnabled();
+    expect(test).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(test);
+    expect(probe.handler).toHaveBeenCalledTimes(1);
+    probe.respond([200, { ...integrationCheck('whole_foods', 'ok', 27), message: 'Provider check succeeded.' }]);
+    expect(await panel.findByText('Connected')).toBeInTheDocument();
+    expect(panel.getByText('27 ms')).toBeInTheDocument();
+    expect(api.request('/setup/test/whole_foods', 'POST')).toEqual({ body: undefined });
+    expect(test).toHaveAttribute('aria-disabled', 'false');
+  });
+
+  it('displays a failed Whole Foods probe returned with HTTP 200', async () => {
+    const { panel } = await openWholeFoods({ 'POST /setup/test/whole_foods': success({
+      ...integrationCheck('whole_foods', 'error', 20), message: 'Whole Foods returned no products. Check the store ID.',
+    }) });
+    fireEvent.click(panel.getByRole('button', { name: 'Test Connection — Whole Foods' }));
+    expect(await panel.findByRole('alert')).toHaveTextContent('Whole Foods returned no products. Check the store ID.');
+    expect(panel.getByText('Needs attention')).toBeInTheDocument();
+  });
+
+  it.each([
+    [401, 'Sign in to change the store.', 'Sign in to change the store.'],
+    [403, 'Only an installation administrator can change this.', 'Only an installation administrator can change this.'],
+    [409, 'Store settings changed elsewhere.', 'Store settings changed elsewhere.'],
+    [422, [{ loc: ['body', 'whole_foods_store_id'], msg: 'Use a valid store.' }], 'whole_foods_store_id: Use a valid store.'],
+    [502, 'The catalog gateway failed.', 'The catalog gateway failed.'],
+    [503, 'The catalog is temporarily unavailable.', 'The catalog is temporarily unavailable.'],
+  ] as const)('surfaces the backend detail on a Whole Foods settings HTTP %s', async (status, detail, message) => {
+    const fail: Handler = () => [status, { detail }];
+    const { panel, providers } = await openWholeFoods({
+      'PUT /setup/credentials': fail, 'POST /setup/test/whole_foods': fail, 'PUT /settings/grocery-provider': fail,
+    });
+    fireEvent.change(await panel.findByLabelText('Whole Foods Store ID', { exact: true }), { target: { value: '123' } });
+    fireEvent.click(panel.getByRole('button', { name: 'Save ID — Whole Foods' }));
+    expect(await panel.findByRole('alert')).toHaveTextContent(message);
+    const test = panel.getByRole('button', { name: 'Test Connection — Whole Foods' });
+    fireEvent.click(test);
+    await waitFor(() => expect(panel.getAllByRole('alert')).toHaveLength(2));
+    expect(panel.getAllByRole('alert')[1]).toHaveTextContent(message);
+    fireEvent.change(await providers.findByLabelText('Default store'), { target: { value: 'whole_foods' } });
+    fireEvent.click(providers.getByRole('button', { name: 'Save store' }));
+    await waitFor(() => expect(providers.getAllByRole('alert')).toHaveLength(3));
+    expect(providers.getAllByRole('alert')[0]).toHaveTextContent(message);
+  });
+
   it('changes the provider, configures Keep lists, and shows the sync result', async () => {
     const keep = { ...keepConfig, configured: true };
     const api = fakeApi({ routes: {
@@ -1637,6 +2054,201 @@ describe('settings', () => {
     selectPage('Settings');
     return { api, checklist: within(screen.getByRole('region', { name: 'Setup Checklist' })) };
   }
+
+  describe('Azure Standard order sync', () => {
+    const panel = () => within(screen.getByRole('region', { name: 'Azure Standard' }));
+    const loginName = 'Sign in to Azure Standard';
+    const syncName = 'Sync Orders Now — Azure Standard';
+    const disconnectName = 'Disconnect Azure Standard';
+    const statusRoute = 'GET ' + azureBase + '/status';
+    const loginRoute = 'POST ' + azureBase + '/login';
+    const syncRoute = 'POST ' + azureBase + '/orders/sync';
+
+    async function fillLogin() {
+      const button = await panel().findByRole('button', { name: loginName });
+      field('Username', ' buyer@example.com ', panel());
+      field('Password', ' test-password ', panel());
+      return button;
+    }
+
+    function expectLoading(button: HTMLElement) {
+      expect(button).toHaveAttribute('aria-disabled', 'true');
+      expect(button).toBeEnabled();
+      expect(button).toHaveFocus();
+    }
+
+    it('starts disconnected and clears the password immediately on submit, then renders the returned connection', async () => {
+      const login = deferredReply();
+      const { api } = await openChecklist({ [loginRoute]: login.handler });
+      const button = await fillLogin();
+      const password = panel().getByLabelText('Password');
+      expect(panel().getByText('Azure Standard is not connected.')).toBeInTheDocument();
+      expect(password).toHaveAccessibleDescription(/only used to establish a session and is never stored/);
+      button.focus();
+      fireEvent.click(button);
+      expect(password).toHaveValue('');
+      expectLoading(button);
+      fireEvent.submit(button.closest('form')!);
+      expect(login.handler).toHaveBeenCalledTimes(1);
+      expect(api.request(azureBase + '/login', 'POST')?.body).toEqual({
+        username: 'buyer@example.com', password: ' test-password ',
+      });
+      login.respond([200, azureConnected]);
+      expect(await panel().findByText(/Account: ••••.com/)).toBeInTheDocument();
+      expect(panel().getByText(/Last synced:/).querySelector('time')).toHaveAttribute('datetime', azureSyncedAt);
+      expect(panel().getByText('Imported orders: 2 · Imported items: 4')).toBeInTheDocument();
+      expect(panel().queryByLabelText('Password')).not.toBeInTheDocument();
+      expect(panel().getByRole('button', { name: syncName })).toHaveFocus();
+    });
+
+    it('shows the sign-in form and expired-session banner when status reports expiry', async () => {
+      await openChecklist({ [statusRoute]: success({ ...azureConnected, connected: false, session_expired: true }) });
+      expect(await panel().findByText(/Session expired. Sign in again/)).toBeInTheDocument();
+      expect(panel().getByLabelText('Password')).toHaveValue('');
+      expect(panel().getByRole('button', { name: loginName })).toBeInTheDocument();
+      expect(panel().queryByRole('button', { name: syncName })).not.toBeInTheDocument();
+    });
+
+    it('reports sync results and refreshes the counts and pantry', async () => {
+      let synced = false;
+      const sync = deferredReply();
+      const { api } = await openChecklist({
+        [statusRoute]: () => [200, synced ? azureConnected : { ...azureDisconnected, connected: true }],
+        [syncRoute]: sync.handler,
+        'GET /pantry': () => [200, synced ? [item(24, 'From Azure Standard')] : []],
+      });
+      const button = await panel().findByRole('button', { name: syncName });
+      expect(panel().getByText('Last synced: Not yet synced')).toBeInTheDocument();
+      button.focus();
+      fireEvent.click(button);
+      expectLoading(button);
+      fireEvent.click(button);
+      fireEvent.click(panel().getByRole('button', { name: disconnectName }));
+      expect(sync.handler).toHaveBeenCalledTimes(1);
+      expect(api.request(azureBase + '/connection', 'DELETE')).toBeUndefined();
+      synced = true;
+      sync.respond([200, azureSyncResult]);
+      const result = await panel().findByText(azureSyncResult.message, { exact: false });
+      expect(result).toHaveTextContent('Pantry items created: 3 · Pantry items updated: 1');
+      expect(await panel().findByText('Imported orders: 2 · Imported items: 4')).toBeInTheDocument();
+      await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'false'));
+      expect(button).toHaveFocus();
+      selectPage('Pantry');
+      expect(await screen.findByRole('article', { name: 'From Azure Standard' })).toBeInTheDocument();
+    });
+
+    it('reports a successful sync with no new items', async () => {
+      const message = 'Checked 2 Azure Standard orders; no new items to import.';
+      await openChecklist({
+        [statusRoute]: success(azureConnected),
+        [syncRoute]: success({ ...azureSyncResult, message, items_imported: 0, pantry_items_created: 0, pantry_items_updated: 0 }),
+      });
+      fireEvent.click(await panel().findByRole('button', { name: syncName }));
+      expect(await panel().findByText(message, { exact: false }))
+        .toHaveTextContent('Pantry items created: 0 · Pantry items updated: 0');
+    });
+
+    it.each([
+      ['expired', 'Your Azure Standard session expired. Sign in again in Settings.', { ...azureDisconnected, session_expired: true }],
+      ['disconnected', 'Connect Azure Standard in Settings before syncing orders.', azureDisconnected],
+      ['concurrent', 'An Azure Standard order sync is already running. Try again shortly.', azureConnected],
+    ])('rechecks status after a %s sync conflict without signing out of PantryDB', async (kind, detail, status) => {
+      const check = vi.fn().mockReturnValueOnce([200, azureConnected]).mockReturnValueOnce([200, status]);
+      const { api } = await openChecklist({ [statusRoute]: check, [syncRoute]: () => [409, { detail }] });
+      const button = await panel().findByRole('button', { name: syncName });
+      button.focus();
+      fireEvent.click(button);
+      expect(await panel().findByRole('alert')).toHaveTextContent(detail);
+      await waitFor(() => expect(check).toHaveBeenCalledTimes(2));
+      if (kind === 'concurrent') {
+        await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'false'));
+        expect(button).toHaveFocus();
+        expect(panel().queryByRole('button', { name: loginName })).not.toBeInTheDocument();
+      } else {
+        expect(await panel().findByRole('button', { name: loginName })).toBeInTheDocument();
+        expect(panel().getByLabelText('Username')).toHaveFocus();
+        expect(panel().queryByRole('button', { name: syncName })).not.toBeInTheDocument();
+      }
+      if (kind === 'expired') expect(panel().getByText(/Session expired. Sign in again/)).toBeInTheDocument();
+      else expect(panel().queryByText(/Session expired. Sign in again/)).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument();
+      expect(api.request('/auth/logout', 'POST')).toBeUndefined();
+    });
+
+    it('disconnects on 204 and reloads status', async () => {
+      const disconnect = deferredReply();
+      const check = vi.fn()
+        .mockReturnValueOnce([200, azureConnected])
+        .mockReturnValueOnce([200, { ...azureDisconnected, imported_orders_count: 2, imported_lines_count: 4 }]);
+      await openChecklist({ [statusRoute]: check, ['DELETE ' + azureBase + '/connection']: disconnect.handler });
+      const button = await panel().findByRole('button', { name: disconnectName });
+      button.focus();
+      fireEvent.click(button);
+      expectLoading(button);
+      fireEvent.click(button);
+      expect(disconnect.handler).toHaveBeenCalledTimes(1);
+      disconnect.respond([204]);
+      expect(await panel().findByText('Azure Standard disconnected.')).toBeInTheDocument();
+      expect(panel().getByRole('button', { name: loginName })).toBeInTheDocument();
+      expect(panel().getByLabelText('Username')).toHaveFocus();
+      expect(check).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      [400, 'Azure Standard rejected those credentials.', 'Azure Standard rejected those credentials.'],
+      [422, [{ loc: ['body', 'username'], msg: 'String should have at least 1 character', type: 'string_too_short' }],
+        'username: String should have at least 1 character'],
+      [502, 'Could not reach Azure Standard to sign in. Try again later.', 'Could not reach Azure Standard to sign in. Try again later.'],
+    ])('shows the login detail for HTTP %s and leaves the password empty', async (status, detail, message) => {
+      await openChecklist({ [loginRoute]: () => [Number(status), { detail }] });
+      const button = await fillLogin();
+      fireEvent.click(button);
+      expect(await panel().findByRole('alert')).toHaveTextContent(String(message));
+      expect(panel().getByLabelText('Password')).toHaveValue('');
+      expect(button).toHaveAttribute('aria-disabled', 'false');
+    });
+
+    it('shows a sync upstream error without disconnecting', async () => {
+      const detail = 'Could not load Azure Standard order history. Try again later.';
+      await openChecklist({ [statusRoute]: success(azureConnected), [syncRoute]: () => [502, { detail }] });
+      const button = await panel().findByRole('button', { name: syncName });
+      fireEvent.click(button);
+      expect(await panel().findByRole('alert')).toHaveTextContent(detail);
+      expect(button).toHaveAttribute('aria-disabled', 'false');
+      expect(panel().queryByRole('button', { name: loginName })).not.toBeInTheDocument();
+    });
+
+    it('can retry loading status after an error', async () => {
+      const check = vi.fn()
+        .mockReturnValueOnce([502, { detail: 'Could not load Azure Standard status.' }])
+        .mockReturnValueOnce([200, azureDisconnected]);
+      await openChecklist({ [statusRoute]: check });
+      expect(await panel().findByRole('alert')).toHaveTextContent('Could not load Azure Standard status.');
+      const button = panel().getByRole('button', { name: 'Retry Azure Standard status' });
+      button.focus();
+      fireEvent.click(button);
+      expect(await panel().findByRole('button', { name: loginName })).toBeInTheDocument();
+      expect(panel().getByLabelText('Username')).toHaveFocus();
+      expect(panel().queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('does not steal focus on initial load or when the user moves away during an action', async () => {
+      const status = deferredReply();
+      const login = deferredReply();
+      await openChecklist({ [statusRoute]: status.handler, [loginRoute]: login.handler });
+      const signOut = screen.getByRole('button', { name: 'Sign out' });
+      signOut.focus();
+      status.respond([200, azureDisconnected]);
+      const button = await fillLogin();
+      expect(signOut).toHaveFocus();
+      button.focus();
+      fireEvent.click(button);
+      signOut.focus();
+      login.respond([200, azureConnected]);
+      await panel().findByRole('button', { name: syncName });
+      expect(signOut).toHaveFocus();
+    });
+  });
 
   const connectedTasks = { ...tasksConfig, configured: true, connected: true };
   const tasksList = { id: 'household-list', title: 'Household groceries' };

@@ -2,7 +2,9 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Numeric, String, Text, UniqueConstraint, func
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, declared_attr, mapped_column, relationship
+
+from .integrations import product_url
 
 
 class Base(DeclarativeBase):
@@ -57,6 +59,15 @@ class ListItem:
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
 
+    @declared_attr
+    def product(cls) -> Mapped[Product | None]:
+        return relationship(Product, viewonly=True)
+
+    @property
+    def product_url(self) -> str | None:
+        product = self.product
+        return product_url(product.provider, product.provider_product_id) if product else None
+
 
 class PantryItem(ListItem, Base):
     __tablename__ = "pantry_items"
@@ -84,6 +95,34 @@ class GoogleTasksConnection(Base):
     tasklist_title: Mapped[str | None] = mapped_column(String(1024))
     snapshot: Mapped[dict] = mapped_column(JSON)
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AzureStandardConnection(Base):
+    __tablename__ = "azure_standard_connections"
+    user_id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    session_cookies: Mapped[str] = mapped_column(Text)
+    session_expired: Mapped[bool] = mapped_column(Boolean, default=False)
+    person_id: Mapped[str | None] = mapped_column(String(64))
+    account_hint: Mapped[str | None] = mapped_column(String(64))
+    history_offset: Mapped[int] = mapped_column(default=0, server_default="0")
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class AzureStandardImportedLine(Base):
+    __tablename__ = "azure_standard_imported_lines"
+    __table_args__ = (UniqueConstraint("user_id", "dedupe_key"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(index=True)
+    dedupe_key: Mapped[str] = mapped_column(String(255))
+    order_id: Mapped[str] = mapped_column(String(120))
+    line_id: Mapped[str | None] = mapped_column(String(120))
+    provider_product_id: Mapped[str | None] = mapped_column(String(80))
+    pantry_item_id: Mapped[int | None] = mapped_column()
+    quantity: Mapped[Decimal] = mapped_column(Numeric(12, 3), default=1)
+    imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class Recipe(Base):

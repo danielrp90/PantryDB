@@ -110,7 +110,8 @@ sign-in, and provider configuration locally. Google Sign-In's **Test connection*
 button refreshes `GET /api/setup/status` without contacting Google, while the
 provider **Test connection** buttons call `POST /api/setup/test/{provider}`
 to run bounded 5-second live probes against configured providers
-(`google_tasks`, `azure_standard`, `kroger`, `themealdb`, `ollama`, and `keep`).
+(`google_tasks`, `azure_standard`, `kroger`, `whole_foods`, `themealdb`,
+`ollama`, and `keep`).
 The Google Tasks probe checks the OAuth client credentials, not your
 account's authorization or sync.
 
@@ -124,7 +125,8 @@ account's authorization or sync.
   `PUT /api/settings/grocery-provider`.
   [PR #4](https://github.com/danielrp90/PantryDB/pull/4) added opt-in live
   Azure Standard lookups (`AZURE_STANDARD_ENABLED=true`, no credentials)
-  and optional Kroger lookups. See the
+  and optional Kroger lookups. Whole Foods lookups and product links turn
+  on once a store ID is set. See the
   [provider setup](docs/deployment.md#grocery-catalogs).
 - **Recipes:** [TheMealDB](https://www.themealdb.com/) provides optional
   recipe search. The default key `1` is for development and education.

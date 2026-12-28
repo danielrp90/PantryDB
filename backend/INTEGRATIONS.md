@@ -31,7 +31,7 @@ class LLMProvider(Protocol):
                         preferences: str | None = None) -> list[ItemRecommendation]: ...
 ```
 
-- **Catalog:** Register `azure_standard` and `kroger` independently. Return a
+- **Catalog:** Register `azure_standard`, `kroger`, and `whole_foods` independently. Return a
   product/pack ID stable within the provider and populate the stock status
   and numeric prices where available. PantryDB handles ranking and caching.
 - **Keep:** A snapshot includes pantry and grocery entries, mains, the last
@@ -199,8 +199,8 @@ the local helper instead of this endpoint. See
 The app wires a live checker into `app.setup.get_provider_health_checker`.
 It can be overridden with a FastAPI dependency that returns a
 `ProviderHealthChecker`. Both methods accept a
-`SetupProviderName` (`azure_standard`, `kroger`, `themealdb`, `ollama`,
-`keep`, or `google_tasks`) and return `ProviderCheckResult`.
+`SetupProviderName` (`azure_standard`, `kroger`, `whole_foods`,
+`themealdb`, `ollama`, `keep`, or `google_tasks`) and return `ProviderCheckResult`.
 
 - `status(provider)` is used by public endpoints. Check local configuration
   only; do not contact providers or include credentials in messages.
@@ -222,14 +222,14 @@ displaying it in your terminal.
 GET /api/config
 {google_client_id: string, dev_auth_enabled: bool, secure_cookies: bool,
  bootstrap_available: bool, allowed_emails_configured: bool,
- default_grocery_provider: "azure_standard" | "kroger",
- features: {azure_standard: bool, kroger: bool, themealdb: bool, ollama: bool, keep: bool, google_tasks: bool}}
+ default_grocery_provider: "azure_standard" | "kroger" | "whole_foods",
+ features: {azure_standard: bool, kroger: bool, whole_foods: bool, themealdb: bool, ollama: bool, keep: bool, google_tasks: bool}}
 
 GET /api/setup/status
 {ready: bool, database: "ok" | "error",
  auth: {google_configured: bool, dev_auth_enabled: bool,
         allowed_emails_configured: bool, secure_cookies: bool},
- providers: {azure_standard: Check, kroger: Check, themealdb: Check,
+ providers: {azure_standard: Check, kroger: Check, whole_foods: Check, themealdb: Check,
              ollama: Check, keep: Check, google_tasks: Check}}
 
 POST /api/setup/test/{provider} (session required; no request body)
@@ -339,5 +339,23 @@ fulfillment filter. Disabled providers remain offline stubs.
 `DEFAULT_GROCERY_PROVIDER=kroger` changes the initial selection; users can
 still select either provider for their account. Run `docker compose up -d`
 after editing `.env` so Compose applies the updated environment.
+
+#### Whole Foods
+
+Set `WHOLE_FOODS_STORE_ID` to a numeric store ID, or save
+`whole_foods_store_id` with `PUT /api/setup/credentials`. It applies to the
+whole installation. `WHOLE_FOODS_ENABLED=false` turns the provider off. No
+credentials are needed: the adapter reads the undocumented public search at
+`wholefoodsmarket.com/api/search`, which can change without notice.
+
+Product IDs are ASINs, and `product_url` opens the item in Amazon's Whole
+Foods storefront. One link adds nothing to a cart. Search results carry
+`regular_price`, `sale_price` with `sale_quantity`, and `prime_price` with
+`prime_quantity` (totals for that quantity). `price` is the single-item,
+non-Prime price. Only `price`, `size`, and `unit_price` are cached. Weighed
+items are priced per unit with a size such as `1 lb`. `size` and `unit_price`
+are null when a title does not say whether its amount is one item or the whole
+pack, and bag or container capacity is never read as the amount sold. The search reports no
+stock, so the status is `UNKNOWN`.
 
 The runtime grocery adapters live in [`app/grocery_providers.py`](app/grocery_providers.py).

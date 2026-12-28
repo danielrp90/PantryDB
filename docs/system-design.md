@@ -88,7 +88,7 @@ Checking off a grocery item moves it out of the active grocery list and into the
 
 ### Product enrichment
 
-The backend uses a pluggable `GroceryProvider` interface. `DEFAULT_GROCERY_PROVIDER=azure_standard` selects Azure Standard; accounts can select Kroger in **Settings**. [PR #4](https://github.com/danielrp90/PantryDB/pull/4) added opt-in live Azure Standard and optional Kroger. See [provider configuration](deployment.md#grocery-catalogs).
+The backend uses a pluggable `GroceryProvider` interface. `DEFAULT_GROCERY_PROVIDER=azure_standard` selects Azure Standard; accounts can select Kroger in **Settings**, or Whole Foods through `PUT /api/settings/grocery-provider` once a store ID is set. [PR #4](https://github.com/danielrp90/PantryDB/pull/4) added opt-in live Azure Standard and optional Kroger. See [provider configuration](deployment.md#grocery-catalogs).
 
 PR #4 expands Azure Standard product results into packs and ranks available packs by lowest nonzero unit price before truncating. The backend filters low-stock and out-of-stock matches. Category resolution uses direct `GET /category/{id}` lookups with a one-hour cache including 404s, replacing earlier category paging. Grocery and pantry items remain usable without a catalog match.
 

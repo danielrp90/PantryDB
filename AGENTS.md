@@ -86,7 +86,9 @@ Calendar. Configure and authorize list sync separately.
   live public catalog added in [PR #4](https://github.com/danielrp90/PantryDB/pull/4)
   is opt-in via `AZURE_STANDARD_ENABLED=true`. The adapter ranks packs
   before trimming results and caches direct category lookups instead of
-  paging the category catalog. Kroger remains optional.
+  paging the category catalog. Kroger remains optional. Whole Foods is
+  optional once a store ID is set; its items link to Amazon's Whole Foods
+  storefront by ASIN.
 - **Recipe Finder:** [TheMealDB](https://www.themealdb.com/) is the optional
   external recipe source. Its default key
   `1` is for development and education.
