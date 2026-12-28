@@ -489,6 +489,7 @@ def test_azure_flags_non_food_departments_and_keeps_food_within_the_limit(mock_h
     (["Fenugreek Seeds, Capsules", "Fenugreek Seeds", "Single Herbs", "Herbs", "Nutritional Supplements"], "90 caps", True),
     (["Holy Basil, Tincture, Extract", "Holy Basil", "Single Herbs", "Herbs", "Nutritional Supplements"], "1 floz", True),
     (["Psyllium Seed Husks", "Single Herbs", "Herbs", "Nutritional Supplements"], "12 x 180 veg caps", True),
+    (["Ashwagandha Root, Gummies", "Ashwagandha Root", "Single Herbs", "Herbs", "Nutritional Supplements"], "60 ct", True),
     (["Fennel Seeds", "Herb Seeds", "Garden Seeds", "Outdoor & Garden"], "0.5 g", True),
 ])
 def test_azure_keeps_culinary_categories_in_non_food_departments(mock_http, path, size, non_food):

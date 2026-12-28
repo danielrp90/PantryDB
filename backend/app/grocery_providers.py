@@ -22,7 +22,7 @@ _AZURE_NON_FOOD_DEPARTMENTS = {"Health & Beauty", "Household & Family", "Nutriti
 # Azure shelves cooking ingredients in these branches of otherwise non-food departments.
 _AZURE_CULINARY_CATEGORIES = {"Gelatin", "Yogurt, Kefir, & Cheese-making Supplies"}
 _AZURE_HERBS_CATEGORY = "Single Herbs"
-_AZURE_DOSE_FORM = re.compile(r"\b(?:(?:veg ?)?caps|capsules?|tablets|softgels|tincture|extract)\b", re.IGNORECASE)
+_AZURE_DOSE_FORM = re.compile(r"\b(?:(?:veg ?)?caps|capsules?|tablets|softgels|gummy|gummies|tincture|extract)\b", re.IGNORECASE)
 # The search endpoint answers HTTP 500 above this.
 _WHOLE_FOODS_MAX_LIMIT = 60
 _PACK_OF = re.compile(r"\bpack of (\d+)\b", re.IGNORECASE)
