@@ -22,7 +22,7 @@ _WHOLE_FOODS_MAX_LIMIT = 60
 _PACK_OF = re.compile(r"\bpack of (\d+)\b", re.IGNORECASE)
 _PACK = re.compile(r"\b(\d+)\s*-?\s*(?:pk|pack)\b", re.IGNORECASE)
 _COUNT = re.compile(r"\b(\d+)\s*-?\s*(?:count|ct)\b", re.IGNORECASE)
-_MULTIPLIED = re.compile(r"\d+(?:\s*[x×]|\s+/\s)")
+_MULTIPLIED = re.compile(r"\d+(?:\s*[x×]|\s+/\s)", re.IGNORECASE)
 _DAIRY = re.compile(r"\b(?:milk|yogurt)\b", re.IGNORECASE)
 _NUTRIENT = re.compile(r"\b(?:protein|sugar|fiber|carbs?|caffeine|fat)\b", re.IGNORECASE)
 _TRAILING_SIZE = re.compile(
@@ -359,7 +359,8 @@ def _whole_foods_size(product, name):
     # "Pack of N" lists one item's size, as do drinks sold as "Npk" or "N Count". Dry goods and
     # dairy multipacks list the total.
     if not pack and _size_unit(size) == "fl oz" and not _DAIRY.search(head):
-        pack = _PACK.search(head) or _COUNT.search(head)
+        counts = (match for regex in (_PACK, _COUNT) for match in regex.finditer(head))
+        pack = next((match for match in counts if int(match[1]) >= 2), None)
         if not pack and "multipack" in head.lower():
             return None
     if pack and int(pack[1]) > 1 and not _MULTIPLIED.match(size):
