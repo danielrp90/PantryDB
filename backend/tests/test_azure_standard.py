@@ -1191,7 +1191,7 @@ def test_resume_starts_directly_at_history_offset_before_revisiting_offset_zero(
     assert len(signed_in.get("/api/pantry").json()) == 6
 
 
-def test_alembic_migration_0005_upgrade_and_downgrade(monkeypatch):
+def test_alembic_migration_0006_upgrade_and_downgrade(monkeypatch):
     engine = create_engine("sqlite://")
     monkeypatch.setattr(database, "engine", engine)
     backend_dir = Path(__file__).resolve().parents[1]
@@ -1212,13 +1212,13 @@ def test_alembic_migration_0005_upgrade_and_downgrade(monkeypatch):
             conn.execute(text(
                 "INSERT INTO azure_standard_connections (user_id, session_cookies) VALUES (1, 'enc')"
             ))
-        command.stamp(cfg, "0004")
+        command.stamp(cfg, "0005")
         command.upgrade(cfg, "head")
         with engine.connect() as conn:
             assert conn.scalar(text("SELECT count(*) FROM azure_standard_connections")) == 0
-            assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0005"
+            assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0006"
 
-        command.downgrade(cfg, "0004")
+        command.downgrade(cfg, "0005")
         tables = set(inspect(engine).get_table_names())
         assert "azure_standard_connections" not in tables
         assert "azure_standard_imported_lines" not in tables
