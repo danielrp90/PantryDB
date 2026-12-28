@@ -114,6 +114,11 @@ def _match(provider, product_id, description, **fields):
         return None
 
 
+def _trim_order(match: ProductMatch):
+    tier, *price = _match_order(match)
+    return tier, match.non_food, *price
+
+
 def _azure_category(client: httpx.Client, category_id: int) -> tuple[str, int | None] | None:
     response = client.get(f"/category/{category_id}")
     if response.status_code == 404:
@@ -230,7 +235,7 @@ class AzureStandardProvider:
                     match.non_food = _azure_non_food(path, match.size)
         results = [match for match, _ in matches]
         if len(results) > limit:
-            results.sort(key=lambda match: (match.non_food, _match_order(match)))
+            results.sort(key=_trim_order)
         return results[:limit]
 
 

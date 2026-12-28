@@ -504,3 +504,21 @@ def test_azure_keeps_culinary_categories_in_non_food_departments(mock_http, path
     mock_http(handler)
     [match] = providers.AzureStandardProvider().search("ingredient")
     assert match.non_food is non_food
+
+
+def test_azure_trim_keeps_in_stock_non_food_over_unavailable_food(mock_http):
+    def handler(request):
+        if request.url.path == "/products":
+            return httpx.Response(200, json=[
+                {"name": "Cucumber", "packaging": [{"code": code, "stock": stock, "price": price, "primary-category": category}]}
+                for code, stock, price, category in [
+                    ("OUT1", 0, 1, 1), ("OUT2", 0, 1, 1), ("SEED1", 5, 2, 2), ("SEED2", 5, 3, 2), ("FOOD", 5, 9, 1),
+                ]
+            ])
+        category = int(request.url.path.removeprefix("/category/"))
+        name = {1: "Food", 2: "Outdoor & Garden"}[category]
+        return httpx.Response(200, json={"id": category, "name": name, "parent": None})
+
+    mock_http(handler)
+    results = providers.AzureStandardProvider().search("cucumber", limit=3)
+    assert [match.provider_product_id for match in results] == ["FOOD", "SEED1", "SEED2"]
