@@ -12,7 +12,7 @@ from typing import Annotated, Iterator, Literal
 
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, HTTPException, Response
-from httpx import Client, Cookies, HTTPError, InvalidURL, URL
+from httpx import Client, Cookies, HTTPError, InvalidURL, TimeoutException, URL
 from pydantic import BaseModel, Field, SecretStr, StringConstraints, ValidationError
 from sqlalchemy import func, select
 
@@ -621,7 +621,14 @@ def fetch_order_history(
                 params: dict[str, str | int] = {"limit": PAGE_SIZE, "offset": current_offset}
                 if person_id:
                     params["filter-person"] = person_id
-                response = client.get("/orders", params=params, timeout=req_timeout)
+                try:
+                    response = client.get("/orders", params=params, timeout=req_timeout)
+                except TimeoutException:
+                    if pages_fetched > 0 and (req_timeout < TIMEOUT or time.monotonic() >= deadline):
+                        truncated = True
+                        next_history_offset = current_offset if current_offset > 0 else next_history_offset
+                        break
+                    raise
                 _reconcile_set_cookies(client, response)
                 batch = _extract_order_list(_check_auth_response(response))
                 pages_fetched += 1
@@ -673,9 +680,15 @@ def fetch_order_history(
                         truncated = True
                         continue
                     line_fetches += 1
-                    line_response = client.get(
-                        "/order-lines", params={"filter-order": oid}, timeout=req_timeout,
-                    )
+                    try:
+                        line_response = client.get(
+                            "/order-lines", params={"filter-order": oid}, timeout=req_timeout,
+                        )
+                    except TimeoutException:
+                        if req_timeout < TIMEOUT or time.monotonic() >= deadline:
+                            truncated = True
+                            continue
+                        raise
                     _reconcile_set_cookies(client, line_response)
                     if line_response.status_code == 404:
                         raw_lines = []

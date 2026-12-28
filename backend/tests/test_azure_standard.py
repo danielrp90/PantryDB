@@ -826,6 +826,41 @@ def test_sync_deadline_truncates_cleanly_before_proxy_timeout(signed_in, azure, 
     assert len([req for req in azure.requests if req.url.path == "/orders"]) == 1
 
 
+def test_sync_deadline_timeout_exception_preserves_partial_progress(signed_in, azure, monkeypatch):
+    monkeypatch.setattr(azure_standard, "PAGE_SIZE", 2)
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    azure.orders = [
+        {"id": f"ORD-{i}", "status": "delivered", "lines": [{"id": f"L-{i}", "name": f"Item {i}", "quantity": 1}]}
+        for i in range(4)
+    ]
+    clock = [0.0]
+
+    def fake_monotonic():
+        return clock[0]
+
+    def near_deadline():
+        if clock[0] == 0.0:
+            # Leave 0.5s (< TIMEOUT) for page 2, then simulate httpx.ReadTimeout on that call.
+            clock[0] = azure_standard.SYNC_DEADLINE_SECONDS - 0.5
+        else:
+            clock[0] = azure_standard.SYNC_DEADLINE_SECONDS + 0.1
+            raise httpx.ReadTimeout("deadline exceeded")
+
+    monkeypatch.setattr(azure_standard.time, "monotonic", fake_monotonic)
+    azure.during_orders = near_deadline
+
+    response = signed_in.post(f"{BASE}/orders/sync")
+    assert response.status_code == 200
+    assert response.json()["truncated"] is True
+    assert response.json()["items_imported"] == 2
+    db, gen = db_session()
+    try:
+        conn = db.scalar(select(AzureStandardConnection))
+        assert conn.history_offset == 2
+    finally:
+        next(gen, None)
+
+
 def test_alembic_migration_0005_upgrade_and_downgrade(monkeypatch):
     engine = create_engine("sqlite://")
     monkeypatch.setattr(database, "engine", engine)
