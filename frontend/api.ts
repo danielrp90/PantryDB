@@ -2,6 +2,8 @@ export type Decimal = string | number;
 export type ListName = 'grocery' | 'pantry';
 export type Provider = 'azure_standard' | 'kroger';
 export const storeNames: Record<Provider, string> = { azure_standard: 'Azure Standard', kroger: 'Kroger' };
+export type StoreName = Provider | 'whole_foods' | 'walmart';
+export const allStoreNames: Record<StoreName, string> = { ...storeNames, whole_foods: 'Whole Foods', walmart: 'Walmart' };
 
 export type User = { id: number; name: string; email: string };
 export type SetupProvider = Provider | 'themealdb' | 'ollama' | 'keep' | 'google_tasks';
@@ -79,6 +81,24 @@ export type MealSuggestion = { name: string; ingredients: string[]; reason: stri
 export type RecipeInput = { name: string; source?: string; url?: string | null; ingredients: string[] };
 export type Recipe = Required<RecipeInput> & {
   id: number | null; score: number; found_ingredients: string[]; missing_ingredients: string[];
+};
+export type RecipeMissingToCartRequest = {
+  selected_ingredients: string[]; add_to_grocery_list: boolean; sync_google_tasks: boolean; stores: StoreName[];
+};
+export type RecipeStoreItem = {
+  ingredient: string; matched: boolean; product_id: number | null; provider_product_id: string | null;
+  description: string | null; price: Decimal | null; size: string | null; unit_price: Decimal | null;
+  stock_status: string | null; item_url: string;
+};
+export type RecipeMissingToCartResult = {
+  recipe_id: number | null; recipe_name: string | null;
+  found_ingredients: string[]; missing_ingredients: string[]; selected_ingredients: string[];
+  added_to_grocery: string[]; already_in_grocery: string[];
+  google_tasks_sync: { status: 'synced' | 'not_configured' | 'skipped' | 'failed'; message: string | null };
+  stores: Array<{
+    store: StoreName; display_name: string; catalog_available: boolean;
+    action_type: 'cart_deep_link' | 'item_links'; cart_url: string; warning: string | null; items: RecipeStoreItem[];
+  }>;
 };
 export type MealPlan = { id: number; scheduled_date: string; recipe: Recipe };
 export type KeepLists = { pantry: string; grocery: string; mains: string };
