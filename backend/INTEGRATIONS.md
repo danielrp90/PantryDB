@@ -92,6 +92,44 @@ the host resolves to must be public, the connection uses a checked address,
 and each redirect is checked again. Downloads are limited to 5 redirects,
 5 MiB and 15 seconds. `HTTP_PROXY`/`HTTPS_PROXY` are ignored.
 
+### Recipe photo scanning
+
+`POST /api/recipes/scan-photo` requires a session and a `multipart/form-data`
+body with exactly one file field, `image` (JPEG, PNG, or WebP, at most 10 MiB).
+Use a photo of a printed or handwritten recipe. The image is sent to the
+configured vision-capable AI provider for transcription; the endpoint does
+not save the image or recipe.
+
+```text
+200 {name: string, source: "Photo", url: null,
+     ingredients: [{original: string, name: string}],
+     servings: string | null, instructions: string[] | null}
+```
+
+This is the same editable preview schema as URL import (whose `url` is a
+string). Ingredient names use the same normalization, and blank lines and
+section headings ending in `:` are skipped. The preview includes up to 100
+ingredients with names of at most 200 characters, a title of at most 200
+characters (`"Scanned Recipe"` if only ingredients are found), servings of
+at most 100 characters, and up to 100 nonblank instruction steps of at most
+2000 characters each. To save, send the edited preview to `POST /api/recipes`
+with `ingredients` mapped to the edited `name` strings.
+
+An unauthenticated request returns `401 {"detail":"Sign in to continue."}`.
+Scan errors use `{"detail":{"code":string,"message":string}}`:
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 409 | `vision_not_supported` | The configured model does not accept images. |
+| 413 | `image_too_large` | The photo exceeds the upload limit. |
+| 415 | `invalid_media_type` | The request is not multipart form data. |
+| 415 | `unsupported_image` | The file type or image signature is unsupported. |
+| 422 | `invalid_upload` | The multipart body is malformed or does not contain exactly one file named `image`. |
+| 422 | `no_recipe_found` | No recipe title or ingredient lines were recognized. |
+| 502 | `invalid_model_output` | The AI returned a malformed recipe response. |
+| 502 | `ai_provider_unavailable` | The AI provider request failed. |
+| 503 | `ai_not_configured` | The provider or required credentials are not configured. |
+
 ### Google Tasks sync
 
 Google Tasks is the recommended list-sync integration. It uses the official
