@@ -165,9 +165,10 @@ GET /api/integrations/gmail/oauth/start -> {auth_url: string, redirect_uri: stri
 GET /api/integrations/gmail/oauth/callback?state=&code=&error=
   303 to /?gmail=connected or /?gmail=denied; 400 invalid, expired, or reused state.
 DELETE /api/integrations/gmail/connection -> 204
-  Removes the Gmail token locally and attempts to revoke it at Google. Imported
-  inventory and deduplication records remain. Google may also revoke other
-  Google scopes granted to the same OAuth project by that Google account.
+  Removes the Gmail token locally and attempts to revoke it at Google unless
+  the PantryDB account has a Google Tasks refresh token. Google can revoke
+  other scopes granted to the same OAuth project by the Google account.
+  Imported inventory and deduplication records remain.
 POST /api/integrations/gmail/sync
   Optional body: {max_messages?: integer (1–100, default 25),
                   lookback_days?: integer (1–365, default 30)}

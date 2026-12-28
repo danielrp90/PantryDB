@@ -19,10 +19,10 @@ from sqlalchemy.dialects import postgresql
 
 from app import auth, db as database, gmail_receipts as gmail
 from app import google_tasks
-from app.app_settings import decrypt_value
+from app.app_settings import decrypt_value, encrypt_value
 from app.gmail_receipt_parsing import ReceiptItem, parse_message
 from app.main import app
-from app.models import GmailImportedReceipt, GmailReceiptConnection, GroceryItem, PantryItem, Product
+from app.models import GmailImportedReceipt, GmailReceiptConnection, GoogleTasksConnection, GroceryItem, PantryItem, Product
 
 GMAIL = "/api/integrations/gmail"
 CART = "/api/integrations/walmart/cart-link"
@@ -229,7 +229,7 @@ def test_oauth_invalid_expired_other_account_and_denied_state(user, google):
         assert callback(user, state, code="mock-auth-code").status_code == 400
     now = datetime.now(timezone.utc)
     expired = jwt.encode({
-        "uid": 1, "iat": now - timedelta(minutes=20), "exp": now - timedelta(minutes=10), "jti": gmail.issue_nonce(),
+        "uid": 1, "iat": now - timedelta(minutes=20), "exp": now - timedelta(minutes=10), "jti": gmail.issue_nonce(1),
     }, gmail.state_key(), algorithm="HS256")
     for invalid in ("not-a-valid-state", expired):
         assert callback(user, invalid, code="mock-auth-code").status_code == 400
@@ -240,16 +240,32 @@ def test_oauth_invalid_expired_other_account_and_denied_state(user, google):
 
 
 def test_oauth_nonce_cache_is_bounded_and_expires(user, google, monkeypatch):
+    user_id = user.get("/api/auth/me").json()["id"]
     now = 200.0
     monkeypatch.setattr(gmail, "monotonic", lambda: now)
-    monkeypatch.setattr(gmail, "MAX_OAUTH_STATES", 1)
+    monkeypatch.setattr(gmail, "MAX_OAUTH_STATES_PER_USER", 1)
     first = start(user)[1]["state"][0]
     second = start(user)[1]["state"][0]
-    assert len(gmail.OAUTH_STATES) == 1
+    assert len(gmail.OAUTH_STATES[user_id]) == 1
     assert callback(user, first, code="mock-auth-code").status_code == 400
     now += gmail.STATE_AGE.total_seconds()
     assert callback(user, second, code="mock-auth-code").status_code == 400
     assert not google.requests
+
+
+def test_oauth_nonce_eviction_cannot_evict_another_account(user, google):
+    other_id = login(user, "other@example.test")
+    other_state = start(user)[1]["state"][0]
+    owner_id = login(user)
+    oldest = start(user)[1]["state"][0]
+    for _ in range(gmail.MAX_OAUTH_STATES_PER_USER):
+        start(user)
+    assert len(gmail.OAUTH_STATES[owner_id]) == gmail.MAX_OAUTH_STATES_PER_USER
+    assert len(gmail.OAUTH_STATES[other_id]) == 1
+    assert callback(user, oldest, code="mock-auth-code").status_code == 400
+    login(user, "other@example.test")
+    assert callback(user, other_state, code="mock-auth-code").headers["location"] == "/?gmail=connected"
+    assert [req.url.path for req in google.requests] == ["/token"]
 
 
 def test_disconnect_commits_before_best_effort_revocation(connected, google, caplog):
@@ -266,6 +282,21 @@ def test_disconnect_commits_before_best_effort_revocation(connected, google, cap
         assert response.status_code == 204
         assert REFRESH_TOKEN not in response.text + caplog.text
     assert [req.url.path for req in google.requests] == ["/token", "/revoke"]
+
+
+@pytest.mark.parametrize("tasks_token", ["", "mock-tasks-refresh-token"])
+def test_disconnect_only_revokes_without_google_tasks_token(connected, google, tasks_token):
+    owner_id = connected.get("/api/auth/me").json()["id"]
+    with session() as db:
+        db.add(GoogleTasksConnection(
+            user_id=owner_id, refresh_token=encrypt_value(tasks_token) if tasks_token else "", snapshot={},
+        ))
+        db.commit()
+    assert connected.delete(f"{GMAIL}/connection").status_code == 204
+    assert [req.url.path for req in google.requests] == (["/token"] if tasks_token else ["/token", "/revoke"])
+    with session() as db:
+        assert db.get(GmailReceiptConnection, owner_id) is None
+        assert db.get(GoogleTasksConnection, owner_id) is not None
 
 
 def test_callback_access_log_redacts_query_only_for_gmail(caplog):
@@ -760,7 +791,17 @@ def test_alembic_gmail_migration_applies_over_existing_tables(monkeypatch):
     config.set_main_option("script_location", str(backend / "alembic"))
     try:
         command.upgrade(config, "0006")
+        command.upgrade(config, "head")
+        with engine.begin() as conn:
+            assert conn.scalar(text("SELECT count(*) FROM gmail_receipt_connections")) == 0
+            assert conn.scalar(text("SELECT count(*) FROM gmail_imported_receipts")) == 0
+            conn.execute(text("INSERT INTO gmail_receipt_connections (user_id, refresh_token) VALUES (1, 'enc')"))
+            conn.execute(text(
+                "INSERT INTO gmail_imported_receipts (user_id, message_id, dedupe_key, provider, item_count) "
+                "VALUES (1, 'test-message', 'walmart:order:12345', 'walmart', 2)"
+            ))
         for _ in range(2):
+            command.stamp(config, "0006")
             command.upgrade(config, "head")
             inspector = inspect(engine)
             for model in (GmailReceiptConnection, GmailImportedReceipt):
@@ -770,12 +811,14 @@ def test_alembic_gmail_migration_applies_over_existing_tables(monkeypatch):
             assert inspector.get_unique_constraints("gmail_imported_receipts")[0]["column_names"] == [
                 "user_id", "dedupe_key",
             ]
-            with engine.begin() as conn:
+            with engine.connect() as conn:
                 assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0007"
-                assert conn.scalar(text("SELECT count(*) FROM gmail_receipt_connections")) == 0
-                conn.execute(text("INSERT INTO gmail_receipt_connections (user_id, refresh_token) VALUES (1, 'enc')"))
-            command.stamp(config, "0006")
-        command.stamp(config, "0007")
+                assert conn.execute(text("SELECT user_id, refresh_token FROM gmail_receipt_connections")).all() == [
+                    (1, "enc"),
+                ]
+                assert conn.execute(text(
+                    "SELECT user_id, message_id, dedupe_key, provider, item_count FROM gmail_imported_receipts"
+                )).all() == [(1, "test-message", "walmart:order:12345", "walmart", 2)]
         command.downgrade(config, "0006")
         assert not inspect(engine).has_table("gmail_receipt_connections")
         assert not inspect(engine).has_table("gmail_imported_receipts")

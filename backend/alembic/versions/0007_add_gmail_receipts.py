@@ -25,10 +25,6 @@ def upgrade() -> None:
             sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
             if_not_exists=True,
         )
-    else:
-        # The table outlived a restore, so its user IDs may now belong to other accounts.
-        op.execute("DELETE FROM gmail_receipt_connections")
-
     if inspector is None or not inspector.has_table("gmail_imported_receipts"):
         op.create_table(
             "gmail_imported_receipts",
@@ -43,8 +39,6 @@ def upgrade() -> None:
             sa.UniqueConstraint("user_id", "dedupe_key"),
             if_not_exists=True,
         )
-    else:
-        op.execute("DELETE FROM gmail_imported_receipts")
     op.create_index(
         "ix_gmail_imported_receipts_user_id", "gmail_imported_receipts", ["user_id"], if_not_exists=True,
     )

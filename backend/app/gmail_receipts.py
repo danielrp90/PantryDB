@@ -26,7 +26,7 @@ from .app_settings import MergedConfig, decrypt_value, encrypt_value, get_merged
 from .auth import CurrentUser
 from .db import DB, settings
 from .gmail_receipt_parsing import MAX_QUANTITY, Receipt, ReceiptItem, parse_message
-from .models import GmailImportedReceipt, GmailReceiptConnection, PantryItem, Product, User
+from .models import GmailImportedReceipt, GmailReceiptConnection, GoogleTasksConnection, PantryItem, Product, User
 from .normalization import normalize
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -43,12 +43,12 @@ MAX_MESSAGE_BYTES = 5 * 1024 * 1024
 TIMEOUT = 10.0
 SYNC_DEADLINE_SECONDS = 90.0
 STATE_AGE = timedelta(minutes=10)
-MAX_OAUTH_STATES = 1024
+MAX_OAUTH_STATES_PER_USER = 8
 FAILED = "Gmail could not be reached or authorization has expired. Try again or reconnect Gmail."
 NOT_CONFIGURED = "Configure the Google OAuth client ID and secret to connect Gmail."
 SYNCING: set[int] = set()
 SYNCING_LOCK = Lock()
-OAUTH_STATES: dict[str, float] = {}
+OAUTH_STATES: dict[int, dict[str, float]] = {}
 OAUTH_STATES_LOCK = Lock()
 
 router = APIRouter(
@@ -116,22 +116,32 @@ def state_key() -> bytes:
     return hmac.new(settings.jwt_secret.encode(), b"PantryDB Gmail OAuth state", sha256).digest()
 
 
-def issue_nonce() -> str:
+def issue_nonce(user_id: int) -> str:
     nonce = token_urlsafe(16)
     with OAUTH_STATES_LOCK:
         now = monotonic()
-        while OAUTH_STATES:
-            oldest = next(iter(OAUTH_STATES))
-            if OAUTH_STATES[oldest] > now and len(OAUTH_STATES) < MAX_OAUTH_STATES:
+        for account_id, states in list(OAUTH_STATES.items()):
+            if next(reversed(states.values())) <= now:
+                del OAUTH_STATES[account_id]
+        states = OAUTH_STATES.setdefault(user_id, {})
+        while states:
+            oldest = next(iter(states))
+            if states[oldest] > now and len(states) < MAX_OAUTH_STATES_PER_USER:
                 break
-            del OAUTH_STATES[oldest]
-        OAUTH_STATES[nonce] = now + STATE_AGE.total_seconds()
+            del states[oldest]
+        states[nonce] = now + STATE_AGE.total_seconds()
     return nonce
 
 
-def consume_nonce(nonce: str) -> bool:
+def consume_nonce(user_id: int, nonce: str) -> bool:
     with OAUTH_STATES_LOCK:
-        return OAUTH_STATES.pop(nonce, 0.0) > monotonic()
+        states = OAUTH_STATES.get(user_id)
+        if states is None:
+            return False
+        expires = states.pop(nonce, 0.0)
+        if not states:
+            del OAUTH_STATES[user_id]
+        return expires > monotonic()
 
 
 def stored_token(connection: GmailReceiptConnection | None) -> str:
@@ -401,7 +411,8 @@ def oauth_start(request: Request, db: DB, user: CurrentUser):
         raise HTTPException(503, NOT_CONFIGURED)
     now = datetime.now(timezone.utc)
     state = jwt.encode(
-        {"uid": user.id, "iat": now, "exp": now + STATE_AGE, "jti": issue_nonce()}, state_key(), algorithm="HS256",
+        {"uid": user.id, "iat": now, "exp": now + STATE_AGE, "jti": issue_nonce(user.id)},
+        state_key(), algorithm="HS256",
     )
     uri = redirect_uri(request)
     query = urlencode({
@@ -418,7 +429,7 @@ def oauth_callback(request: Request, db: DB, user: CurrentUser, state: str = "",
     except jwt.InvalidTokenError:
         claims = {}
     user_id = user.id
-    if claims.get("uid") != user_id or not consume_nonce(claims["jti"]):
+    if claims.get("uid") != user_id or not consume_nonce(user_id, claims["jti"]):
         raise HTTPException(400, "Gmail authorization expired or is invalid. Try connecting again.")
     if error or not code:
         return RedirectResponse("/?gmail=denied", status_code=303)
@@ -452,10 +463,12 @@ def oauth_callback(request: Request, db: DB, user: CurrentUser, state: str = "",
 def disconnect(db: DB, user: CurrentUser):
     connection = lock_connection(db, user.id)
     refresh_token = stored_token(connection)
+    tasks_connection = db.get(GoogleTasksConnection, user.id) if refresh_token else None
+    revoke = refresh_token and not (tasks_connection and tasks_connection.refresh_token)
     if connection is not None:
         db.delete(connection)
     db.commit()
-    if refresh_token:
+    if revoke:
         try:
             with Client(timeout=TIMEOUT) as client:
                 with client.stream("POST", REVOKE_URL, data={"token": refresh_token}):
