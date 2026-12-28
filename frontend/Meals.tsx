@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, errorMessage, type MealPlan, type MealSuggestion, type Recipe, type RecipeInput } from './api';
+import { ShopMissing } from './ShopMissing';
 
 type RefreshLists = () => Promise<void>;
 type Added = { added: string[] };
@@ -67,6 +68,7 @@ export function Recipes({ refreshLists, onSchedule, isActive }: {
   const [suggestions, setSuggestions] = useState<MealSuggestion[]>([]);
   const [terms, setTerms] = useState<string[]>([]);
   const [suggesting, setSuggesting] = useState<'meals' | 'searches'>();
+  const [shoppingRecipe, setShoppingRecipe] = useState<Recipe>();
   const action = useAction();
   useEffect(() => {
     if (!isActive) return;
@@ -163,6 +165,7 @@ export function Recipes({ refreshLists, onSchedule, isActive }: {
       <Ingredients recipe={recipe} />
       <div className="actions">
         {recipe.url && <a href={recipe.url} target="_blank" rel="noreferrer">View recipe</a>}
+        <button aria-label={`Shop missing ingredients for ${recipe.name}`} onClick={() => setShoppingRecipe(recipe)}>Shop Missing</button>
         {id == null ? <button disabled={action.busy} onClick={() => void action.run(() => save({
           name: recipe.name, source: recipe.source, url: recipe.url, ingredients: recipe.ingredients,
         }, recipe))}>Save recipe</button> : <>
@@ -236,6 +239,7 @@ export function Recipes({ refreshLists, onSchedule, isActive }: {
       {visible?.length === 0 && <p className="empty">{results ? 'No matching recipes found.' : 'No recipes saved yet.'}</p>}
       <div className="recipe-grid">{visible?.map(recipeCard)}</div>
     </section>
+    {isActive && shoppingRecipe && <ShopMissing recipe={shoppingRecipe} refreshLists={refreshLists} onDismiss={() => setShoppingRecipe(undefined)} />}
   </>;
 }
 
