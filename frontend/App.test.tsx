@@ -2303,8 +2303,8 @@ describe('Walmart cart from groceries', () => {
     ],
   };
 
-  async function openGrocery(handler: Handler) {
-    const mock = fakeApi({ routes: { ['POST ' + walmartCartPath]: handler } });
+  async function openGrocery(handler: Handler, grocery: Item[] = []) {
+    const mock = fakeApi({ grocery, routes: { ['POST ' + walmartCartPath]: handler } });
     render(<App />);
     await screen.findByRole('navigation');
     expect(screen.queryByRole('button', { name: 'Open Walmart Cart' })).not.toBeInTheDocument();
@@ -2340,6 +2340,26 @@ describe('Walmart cart from groceries', () => {
     expect(panel().getByText('Carrots:')).toBeVisible();
     expect(panel().queryByRole('link')).not.toBeInTheDocument();
     expect(panel().queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it.each(['edit', 'delete'])('clears the generated cart after a grocery %s', async (change) => {
+    const { button } = await openGrocery(success(cart), [item(1, 'Apples')]);
+    fireEvent.click(button);
+    expect(await panel().findByRole('link', { name: 'Continue to Walmart' })).toBeVisible();
+
+    if (change === 'edit') {
+      fireEvent.click(row('Apples').getByRole('button', { name: 'Edit' }));
+      field('Quantity', '4', row('Apples'));
+      fireEvent.click(row('Apples').getByRole('button', { name: 'Save changes' }));
+      expect(await row('Apples').findByText(/Qty 4/)).toBeVisible();
+    } else {
+      fireEvent.click(row('Apples').getByRole('button', { name: 'Delete' }));
+      await waitFor(() => expect(screen.queryByRole('article', { name: 'Apples' })).not.toBeInTheDocument());
+    }
+
+    expect(panel().queryByRole('link', { name: 'Continue to Walmart' })).not.toBeInTheDocument();
+    expect(panel().queryByRole('heading', { name: 'Included in the cart' })).not.toBeInTheDocument();
+    expect(panel().queryByRole('heading', { name: 'Skipped — add these manually' })).not.toBeInTheDocument();
   });
 
   it.each(['http://www.walmart.com/cart', 'javascript:alert(1)', '/cart'])('does not render an unsafe cart link: %s', async (cart_url) => {
