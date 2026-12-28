@@ -86,7 +86,9 @@ Calendar. Configure and authorize list sync separately.
   live public catalog added in [PR #4](https://github.com/danielrp90/PantryDB/pull/4)
   is opt-in via `AZURE_STANDARD_ENABLED=true`. The adapter ranks packs
   before trimming results and caches direct category lookups instead of
-  paging the category catalog. Kroger remains optional.
+  paging the category catalog. Kroger remains optional. Whole Foods is
+  optional once a store ID is set; its items link to Amazon's Whole Foods
+  storefront by ASIN.
 - **Recipe Finder:** [TheMealDB](https://www.themealdb.com/) is the optional
   external recipe source. Its default key
   `1` is for development and education.
@@ -97,6 +99,9 @@ Calendar. Configure and authorize list sync separately.
   Normalize ingredient names to a canonical lowercase `simple_id`, and score against current pantry
   inventory as `found / total` (zero for recipes with no ingredients).
   Show found and missing ingredients alongside the score.
+- **Recipe URL import:** `POST /api/recipes/import/preview` returns an editable
+  preview of a public recipe page, saved with `POST /api/recipes`. See the
+  [contract and URL restrictions](backend/INTEGRATIONS.md#recipe-url-import).
 - **Meal Picker & Planner:** Suggest meals from current pantry inventory,
   pick from scored recipe options, schedule meals for the week, and add
   missing ingredients to the grocery list.
@@ -118,7 +123,7 @@ in SQL Server. Legacy rows are not imported automatically.
 | `products` | Enrichment cache keyed by provider and provider product ID; holds category, description, price, package size, unit price, and stock status. |
 | `sync_state` | Per-user Keep list mapping and last successful sync timestamps. |
 | `google_tasks_connections` | Per-user encrypted Google Tasks refresh token, selected list, and last synced snapshot. |
-| `recipes` | Recipe names, sources, URLs, and normalized ingredients. Pantry scores depend on the requesting user's current inventory. |
+| `recipes` | Recipe names, sources, URLs, normalized ingredients, and optional servings and instruction steps. Pantry scores depend on the requesting user's current inventory. |
 | `meal_plans` | Per-user recipe selections and scheduled dates for the weekly plan. |
 
 ## Agent & Development Guidelines

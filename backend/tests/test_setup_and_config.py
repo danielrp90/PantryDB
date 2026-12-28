@@ -23,6 +23,7 @@ PROVIDER_ENV = {
     "azure_standard": {"AZURE_STANDARD_ENABLED": "yes"},
     "kroger": {"KROGER_CLIENT_ID": "private-id", "KROGER_CLIENT_SECRET": "private-secret",
                "KROGER_LOCATION_ID": "store-1"},
+    "whole_foods": {"WHOLE_FOODS_STORE_ID": "10031"},
     "themealdb": {"THEMEALDB_ENABLED": "true"},
     "ollama": {"LLM_PROVIDER": "ollama"},
     "keep": {"KEEP_EMAIL": "private@example.test", "KEEP_MASTER_TOKEN": "private-token"},

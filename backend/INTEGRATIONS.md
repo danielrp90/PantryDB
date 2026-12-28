@@ -31,7 +31,7 @@ class LLMProvider(Protocol):
                         preferences: str | None = None) -> list[ItemRecommendation]: ...
 ```
 
-- **Catalog:** Register `azure_standard` and `kroger` independently. Return a
+- **Catalog:** Register `azure_standard`, `kroger`, and `whole_foods` independently. Return a
   product/pack ID stable within the provider and populate the stock status
   and numeric prices where available. PantryDB handles ranking and caching.
   Set `non_food=True` for products that aren't food; recipe
@@ -63,6 +63,36 @@ class LLMProvider(Protocol):
   and `POST /items`. Meals and item recommendations are returned best first
   with a reason for each pick. `POST /items` takes candidate names and returns
   recommendations only; it never adds items to a list or cart.
+
+### Recipe URL import
+
+Both calls require a session. Preview fetches and parses the page but saves
+nothing; save the edited result with `POST /api/recipes`, sending each
+ingredient's `name` as a string.
+
+```text
+POST /api/recipes/import/preview {url: string}
+  -> {name: string, source: string, url: string,
+      ingredients: [{original: string, name: string}],
+      servings: string | null, instructions: string[] | null}
+  422 {detail: string}: URL not allowed, no recipe found, or too slow to read
+  502 {detail: string}: the page could not be downloaded
+  503 {detail: string}: too many imports in progress; try again
+```
+
+`POST /api/recipes` also accepts optional `servings` (up to 100 characters)
+and `instructions` (up to 100 steps of 2000 characters each). Every recipe
+response includes both, as `null` when unknown.
+
+Pages are read from `schema.org/Recipe` data or a
+[`recipe-scrapers`](https://github.com/hhursev/recipe-scrapers) site scraper.
+`name` is the lowercase ingredient with quantities, units and preparation notes
+removed; it is a heuristic, so let users correct it before saving.
+
+Only `http` and `https` URLs on their default ports are fetched. Every address
+the host resolves to must be public, the connection uses a checked address,
+and each redirect is checked again. Downloads are limited to 5 redirects,
+5 MiB and 15 seconds. `HTTP_PROXY`/`HTTPS_PROXY` are ignored.
 
 ### Google Tasks sync
 
@@ -133,8 +163,8 @@ the local helper instead of this endpoint. See
 The app wires a live checker into `app.setup.get_provider_health_checker`.
 It can be overridden with a FastAPI dependency that returns a
 `ProviderHealthChecker`. Both methods accept a
-`SetupProviderName` (`azure_standard`, `kroger`, `themealdb`, `ollama`,
-`keep`, or `google_tasks`) and return `ProviderCheckResult`.
+`SetupProviderName` (`azure_standard`, `kroger`, `whole_foods`,
+`themealdb`, `ollama`, `keep`, or `google_tasks`) and return `ProviderCheckResult`.
 
 - `status(provider)` is used by public endpoints. Check local configuration
   only; do not contact providers or include credentials in messages.
@@ -156,14 +186,14 @@ displaying it in your terminal.
 GET /api/config
 {google_client_id: string, dev_auth_enabled: bool, secure_cookies: bool,
  bootstrap_available: bool, allowed_emails_configured: bool,
- default_grocery_provider: "azure_standard" | "kroger",
- features: {azure_standard: bool, kroger: bool, themealdb: bool, ollama: bool, keep: bool, google_tasks: bool}}
+ default_grocery_provider: "azure_standard" | "kroger" | "whole_foods",
+ features: {azure_standard: bool, kroger: bool, whole_foods: bool, themealdb: bool, ollama: bool, keep: bool, google_tasks: bool}}
 
 GET /api/setup/status
 {ready: bool, database: "ok" | "error",
  auth: {google_configured: bool, dev_auth_enabled: bool,
         allowed_emails_configured: bool, secure_cookies: bool},
- providers: {azure_standard: Check, kroger: Check, themealdb: Check,
+ providers: {azure_standard: Check, kroger: Check, whole_foods: Check, themealdb: Check,
              ollama: Check, keep: Check, google_tasks: Check}}
 
 POST /api/setup/test/{provider} (session required; no request body)
@@ -273,5 +303,23 @@ fulfillment filter. Disabled providers remain offline stubs.
 `DEFAULT_GROCERY_PROVIDER=kroger` changes the initial selection; users can
 still select either provider for their account. Run `docker compose up -d`
 after editing `.env` so Compose applies the updated environment.
+
+#### Whole Foods
+
+Set `WHOLE_FOODS_STORE_ID` to a numeric store ID, or save
+`whole_foods_store_id` with `PUT /api/setup/credentials`. It applies to the
+whole installation. `WHOLE_FOODS_ENABLED=false` turns the provider off. No
+credentials are needed: the adapter reads the undocumented public search at
+`wholefoodsmarket.com/api/search`, which can change without notice.
+
+Product IDs are ASINs, and `product_url` opens the item in Amazon's Whole
+Foods storefront. One link adds nothing to a cart. Search results carry
+`regular_price`, `sale_price` with `sale_quantity`, and `prime_price` with
+`prime_quantity` (totals for that quantity). `price` is the single-item,
+non-Prime price. Only `price`, `size`, and `unit_price` are cached. Weighed
+items are priced per unit with a size such as `1 lb`. `size` and `unit_price`
+are null when a title does not say whether its amount is one item or the whole
+pack, and bag or container capacity is never read as the amount sold. The search reports no
+stock, so the status is `UNKNOWN`.
 
 The runtime grocery adapters live in [`app/grocery_providers.py`](app/grocery_providers.py).

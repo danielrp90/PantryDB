@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { money, unitMoney, type GrocerySummary, type Item, type ItemInput, type ListName } from './api';
+import { money, safeHttpsUrl, unitMoney, type GrocerySummary, type Item, type ItemInput, type ListName } from './api';
 import { PhotoScanner } from './PhotoScanner';
 
 export function ItemForm({ item, busy, onSave, onCancel }: {
@@ -86,22 +86,28 @@ export function Inventory({ name, items, summary, busy, isActive, write, review,
     {!categories.size && <p className="empty">{items.length ? 'No items match your search.' : 'This list is empty.'}</p>}
     {[...categories].sort(([a], [b]) => a.localeCompare(b)).map(([category, entries]) => <section className="panel" key={category}>
       <h2>{category}</h2>
-      {entries.map((item) => <article className="list-row" key={item.id} aria-label={item.name}>
-        <div><h3>{item.name}</h3><p className="muted">Qty {item.quantity}{item.size ? ` · ${item.size}` : ''}{item.price != null ? ` · ${money(item.price)} each` : ' · No price'}{item.unit_price != null ? ` · ${unitMoney(item.unit_price)} unit price` : ''}</p></div>
-        {editing === item.id ? <ItemForm item={item} busy={busy} onCancel={() => setEditing(undefined)} onSave={async (update) => {
-          const saved = await write('/' + item.id, 'PATCH', update);
-          if (saved) setEditing(undefined);
-          return saved;
-        }} /> : <div className="actions">
-          {review && <button className="secondary" disabled={busy} onClick={() => review(item)}>Review for Cart</button>}
-          <button className="secondary" disabled={busy} onClick={() => void write('/' + item.id + '/check', 'POST')}>
-            {grocery ? 'Check off → Pantry' : 'Running Low → Grocery'}
-          </button>
-          {grocery && <button className="quiet" disabled={busy} onClick={() => void write('/' + item.id + '/enrich', 'POST')}>Enrich</button>}
-          <button className="quiet" disabled={busy} onClick={() => setEditing(item.id)}>Edit</button>
-          <button className="danger quiet" disabled={busy} onClick={() => void write('/' + item.id, 'DELETE')}>Delete</button>
-        </div>}
-      </article>)}
+      {entries.map((item) => {
+        const productUrl = safeHttpsUrl(item.product_url);
+        return <article className="list-row" key={item.id} aria-label={item.name}>
+          <div><h3>{item.name}</h3><p className="muted">Qty {item.quantity}{item.size ? ` · ${item.size}` : ''}{item.price != null ? ` · ${money(item.price)} each` : ' · No price'}{item.unit_price != null ? ` · ${unitMoney(item.unit_price)} unit price` : ''}</p>
+            {productUrl && <a className="catalog-link" href={productUrl} target="_blank" rel="noopener noreferrer"
+              aria-label={`Open ${item.name} at Amazon Whole Foods`}>Amazon Whole Foods</a>}
+          </div>
+          {editing === item.id ? <ItemForm item={item} busy={busy} onCancel={() => setEditing(undefined)} onSave={async (update) => {
+            const saved = await write('/' + item.id, 'PATCH', update);
+            if (saved) setEditing(undefined);
+            return saved;
+          }} /> : <div className="actions">
+            {review && <button className="secondary" disabled={busy} onClick={() => review(item)}>Review for Cart</button>}
+            <button className="secondary" disabled={busy} onClick={() => void write('/' + item.id + '/check', 'POST')}>
+              {grocery ? 'Check off → Pantry' : 'Running Low → Grocery'}
+            </button>
+            {grocery && <button className="quiet" disabled={busy} onClick={() => void write('/' + item.id + '/enrich', 'POST')}>Enrich</button>}
+            <button className="quiet" disabled={busy} onClick={() => setEditing(item.id)}>Edit</button>
+            <button className="danger quiet" disabled={busy} onClick={() => void write('/' + item.id, 'DELETE')}>Delete</button>
+          </div>}
+        </article>;
+      })}
     </section>)}
     </>}
   </>;

@@ -66,7 +66,7 @@ def test_restoring_0001_with_settings_table_reapplies_0002(monkeypatch):
                 assert conn.execute(text("SELECT key, value FROM app_settings ORDER BY key")).all() == [
                     ("bootstrap_completed", "true"), ("themealdb_enabled", "true"),
                 ]
-                assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0004"
+                assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0006"
     finally:
         engine.dispose()
 
@@ -458,6 +458,9 @@ def test_live_toggles_and_credentials_drive_probes_and_clients(signed_in, monkey
             return httpx.Response(200, json={"models": [{"name": "llama3.2:latest"}]})
         if request.url.host == "api.azurestandard.com":
             return httpx.Response(200, json=[])
+        if request.url.host == "www.wholefoodsmarket.com":
+            assert request.url.params["store"] == "10031"
+            return httpx.Response(200, json={"results": [{"name": "Milk", "slug": "milk-b07d7hvysg"}]})
         assert request.url.host == "www.themealdb.com"
         return httpx.Response(200, json={"meals": None})
 
@@ -479,11 +482,12 @@ def test_live_toggles_and_credentials_drive_probes_and_clients(signed_in, monkey
         return {"suggestions": [{"name": "Porridge", "ingredients": ["oats"]}]}
 
     monkeypatch.setattr(LlmClient, "chat_json", llm_chat)
-    toggles = ("azure_standard", "themealdb", "kroger", "keep", "ollama")
+    toggles = ("azure_standard", "themealdb", "kroger", "whole_foods", "keep", "ollama")
     for provider in toggles:
         assert signed_in.post(f"/api/setup/test/{provider}").json()["status"] == "not_configured"
     assert not seen
-    payload = SECRETS | {"kroger_location_id": "db-location"} | {f"{key}_enabled": True for key in toggles}
+    payload = SECRETS | {"kroger_location_id": "db-location", "whole_foods_store_id": "10031"}
+    payload |= {f"{key}_enabled": True for key in toggles}
     assert signed_in.put(CREDENTIALS, json=payload).status_code == 200
     assert signed_in.get(CONFIG).json()["features"] == dict.fromkeys(toggles, True) | {"google_tasks": False}
     for provider in toggles:
@@ -491,10 +495,10 @@ def test_live_toggles_and_credentials_drive_probes_and_clients(signed_in, monkey
         assert signed_in.post(f"/api/setup/test/{provider}").json()["status"] == "ok"
 
     seen.clear()
-    for provider in ("kroger", "azure_standard"):
+    for provider in ("kroger", "azure_standard", "whole_foods"):
         assert signed_in.post("/api/products/search", json={"term": "oats", "provider": provider}).status_code == 200
     assert signed_in.get("/api/recipes/search", params={"q": "oats"}).status_code == 200
-    assert {"api.kroger.com", "api.azurestandard.com", "www.themealdb.com"}.issubset(seen)
+    assert {"api.kroger.com", "api.azurestandard.com", "www.wholefoodsmarket.com", "www.themealdb.com"}.issubset(seen)
     signed_in.post("/api/pantry", json={"name": "Oats"}).raise_for_status()
     assert signed_in.post("/api/suggestions/meals", json={}).json()[0]["name"] == "Porridge"
 

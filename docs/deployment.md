@@ -57,7 +57,7 @@ button refreshes `GET /api/setup/status` locally without contacting Google,
 while the provider **Test connection** buttons call
 `POST /api/setup/test/{provider}` to run 5-second live probes against
 configured integrations (`google_tasks`, `azure_standard`, `kroger`,
-`themealdb`, `ollama`, and `keep`; the Keep probe runs an isolated auth check using the backend image's
+`whole_foods`, `themealdb`, `ollama`, and `keep`; the Keep probe runs an isolated auth check using the backend image's
 `gkeepapi` without downloading notes). Follow
 [AT-1](acceptance-test-plan.md#at-1-local-stack-boot--postgres-persistence)
 to check that list data survives `docker compose restart`.
@@ -218,6 +218,7 @@ offline stubs. For environment-based setup, set the variables in `.env` and appl
 | --- | --- |
 | Azure Standard | Enable it in **Setup Checklist** or set `AZURE_STANDARD_ENABLED=true` in `.env`. The public catalog requires no credentials. |
 | Kroger (optional) | Save the client ID, client secret, and location ID in **Setup Checklist** and enable Kroger, or set `KROGER_CLIENT_ID`, `KROGER_CLIENT_SECRET`, and `KROGER_LOCATION_ID` in `.env`. `KROGER_FULFILLMENT` is optional. Searches are capped at eight words. |
+| Whole Foods (optional) | Set `WHOLE_FOODS_STORE_ID` in `.env`, or save `whole_foods_store_id` with `PUT /api/setup/credentials`, to your numeric store ID. No credentials are needed. `WHOLE_FOODS_ENABLED=false` turns it off. The public search it reads is undocumented and may change. |
 
 Azure Standard expands packages and ranks available packs by lowest
 nonzero unit price before truncating; the backend filters low-stock and

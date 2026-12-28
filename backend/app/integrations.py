@@ -7,12 +7,15 @@ user-facing error. FastAPI's dependency hooks are also usable in tests.
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 
-from pydantic import BaseModel, Field, HttpUrl, JsonValue, StringConstraints, model_validator
+from pydantic import (
+    BaseModel, Field, HttpUrl, JsonValue, StringConstraints, computed_field, model_validator,
+)
 
 from .normalization import normalize
 
@@ -21,7 +24,23 @@ if TYPE_CHECKING:
 
     from .app_settings import MergedConfig
 
-ProviderName = Literal["azure_standard", "kroger"]
+ProviderName = Literal["azure_standard", "kroger", "whole_foods"]
+# almBrandId is base64 for "UFG Whole Foods".
+_ALM_URL = "https://www.amazon.com/gp/product/{asin}?fpw=alm&almBrandId=VUZHIFdob2xlIEZvb2Rz"
+_ASIN = re.compile(r"B0[0-9A-Z]{8}")
+
+
+def is_asin(value: str) -> bool:
+    return _ASIN.fullmatch(value) is not None
+
+
+def product_url(provider: str, provider_product_id: str) -> str | None:
+    """Return the store's link for one product, when the provider has one."""
+    if provider == "whole_foods" and is_asin(provider_product_id):
+        return _ALM_URL.format(asin=provider_product_id)
+    return None
+
+
 ListName = Literal["pantry", "grocery"]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Category = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
@@ -42,6 +61,18 @@ class ProductMatch(BaseModel):
     unit_price: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=6)
     stock_status: str = Field(max_length=32)
     non_food: bool = Field(default=False, exclude=True)
+    brand: str | None = Field(default=None, max_length=200)
+    regular_price: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
+    # Sale and Prime prices are totals for the matching quantity, e.g. 2 for 7.00.
+    sale_price: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
+    sale_quantity: int | None = Field(default=None, ge=1)
+    prime_price: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
+    prime_quantity: int | None = Field(default=None, ge=1)
+
+    @computed_field
+    @property
+    def product_url(self) -> str | None:
+        return product_url(self.provider, self.provider_product_id)
 
 
 class KeepListTitles(BaseModel):
@@ -463,6 +494,7 @@ def get_grocery_providers() -> dict[ProviderName, GroceryProvider]:
     return {
         "azure_standard": StubGroceryProvider("azure_standard"),
         "kroger": StubGroceryProvider("kroger"),
+        "whole_foods": StubGroceryProvider("whole_foods"),
     }
 
 

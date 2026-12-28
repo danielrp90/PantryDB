@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from .app_settings import (
     MergedConfig, SetupProviderName, claim_bootstrap, get_merged_config, is_bootstrap_available,
-    lock_credential_writes, mask_secret, save_settings,
+    is_store_id, lock_credential_writes, mask_secret, save_settings,
 )
 from .auth import CurrentUser, is_demo_user
 from .db import DB, database_available, settings
@@ -143,6 +143,15 @@ class CredentialsIn(BaseModel):
     ollama_enabled: bool | None = None
     google_client_secret: SettingText | None = None
     google_tasks_enabled: bool | None = None
+    whole_foods_store_id: SettingText | None = None
+    whole_foods_enabled: bool | None = None
+
+    @field_validator("whole_foods_store_id")
+    @classmethod
+    def validate_whole_foods_store_id(cls, value: str | None) -> str | None:
+        if value and not is_store_id(value):
+            raise ValueError("Use the numeric, nonzero Whole Foods store ID.")
+        return value
 
     @field_validator("google_client_id")
     @classmethod
@@ -173,6 +182,7 @@ class CredentialsOut(BaseModel):
     allowed_emails_configured: bool
     allowed_emails_count: int
     kroger_location_id: str
+    whole_foods_store_id: str
     kroger_client_id: CredentialStatus
     kroger_client_secret: CredentialStatus
     keep_email: CredentialStatus
@@ -191,6 +201,7 @@ def credentials_status(config: MergedConfig) -> CredentialsOut:
         allowed_emails_configured=bool(allowed),
         allowed_emails_count=len(allowed),
         kroger_location_id=config.kroger_location_id,
+        whole_foods_store_id=config.whole_foods_store_id,
         kroger_client_id=masked(config.kroger_client_id),
         kroger_client_secret=masked(config.kroger_client_secret),
         keep_email=masked(config.keep_email),

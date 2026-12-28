@@ -3,13 +3,15 @@ import {
   api, ApiError, storeNames, type GoogleTasksConfig, type GoogleTasksOAuthStart, type GoogleTasksRemoteList,
   type GoogleTasksRemoteListsResponse, type GoogleTasksSyncResult, type KeepConfig, type KeepLists,
   type KeepRemoteList, type KeepRemoteListsResponse, type Provider,
-  type ProviderCheck, type SecretFieldState, type SetupCredentials, type SetupCredentialsUpdate, type SetupProvider, type SetupStatus,
+  type ProviderCheck, type RuntimeConfig, type SecretFieldState, type SetupCredentials, type SetupCredentialsUpdate, type SetupProvider, type SetupStatus,
 } from './api';
+import { AzureStandardSync } from './AzureStandardSync';
 import { SetupGuide } from './SetupGuides';
 
-const setupProviders: SetupProvider[] = ['google_tasks', 'keep', 'azure_standard', 'kroger', 'themealdb', 'ollama'];
+type ChecklistProvider = Exclude<SetupProvider, 'whole_foods'>;
+const setupProviders: ChecklistProvider[] = ['google_tasks', 'keep', 'azure_standard', 'kroger', 'themealdb', 'ollama'];
 const setupNames: Record<SetupProvider, string> = { ...storeNames, google_tasks: 'Google Tasks', keep: 'Google Keep', themealdb: 'TheMealDB', ollama: 'Ollama' };
-const setupHints: Record<SetupProvider, string> = {
+const setupHints: Record<ChecklistProvider, string> = {
   google_tasks: 'Enable Google Tasks and configure the OAuth Web client ID and secret on the server.',
   keep: 'Run ./setup.sh and configure Google Keep for this account. Google Sign-In does not grant access to Keep.',
   azure_standard: 'Check that AZURE_STANDARD_ENABLED is set to true in .env and that the server can reach the Azure Standard catalog.',
@@ -17,7 +19,7 @@ const setupHints: Record<SetupProvider, string> = {
   themealdb: 'Check that THEMEALDB_ENABLED is set to true in .env and that the server can reach TheMealDB.',
   ollama: 'Set LLM_PROVIDER=ollama in .env and start Compose with --profile llm. Wait for the model download to finish.',
 };
-const liveSetupHints: Record<SetupProvider, string> = {
+const liveSetupHints: Record<ChecklistProvider, string> = {
   google_tasks: 'Follow the setup guide, save the Google client secret, and enable Google Tasks.',
   keep: 'Enable Google Keep and save its account credentials below. Google Sign-In does not grant access to Keep.',
   azure_standard: 'Enable Azure Standard and check that the server can reach the public catalog.',
@@ -29,8 +31,8 @@ type CredentialScope = SetupProvider | 'google';
 type CredentialKey = Exclude<keyof SetupCredentialsUpdate, `${SetupProvider}_enabled`>;
 type CredentialField = { name: CredentialKey; label: string; status: SecretFieldState; masked?: boolean };
 type CredentialSave = (changes: SetupCredentialsUpdate, onSaved?: () => void) => void;
-type CheckStatus = Pick<ProviderCheck, 'status' | 'latency_ms'>;
-const setupUnavailable = 'Could not load setup status. Check that the PantryDB server is running and try again.';
+type CheckStatus = Pick<ProviderCheck, 'status' | 'latency_ms'> & { message?: string };
+const setupUnavailable = 'Check that the PantryDB server is running and try again.';
 const keepSyncUnavailable = 'Keep sync is not enabled on the server for this account.';
 const keepListLabels: Record<keyof KeepLists, string> = {
   pantry: 'Pantry list title', grocery: 'Grocery list title', mains: 'Meal mains list title',
@@ -56,6 +58,10 @@ function tasksRequestFailure(failure: unknown) {
   return integrationRequestFailure(failure, [403, 409, 422, 502, 503]);
 }
 
+function settingsRequestFailure(failure: unknown, fallback = requestFailure(failure)) {
+  return failure instanceof ApiError && [401, 403, 409, 422, 502, 503].includes(failure.status) ? failure.message : fallback;
+}
+
 function tasksListOptions(lists: GoogleTasksRemoteList[]) {
   const idsByLabel = new Map<string, string[]>();
   const options = lists.map(({ id, title }) => {
@@ -76,6 +82,52 @@ function tasksListOptions(lists: GoogleTasksRemoteList[]) {
 
 function SetupBadge({ status, children }: { status: CheckStatus['status']; children: string }) {
   return <span className="setup-badge" data-status={status}>{children}</span>;
+}
+
+function WholeFoodsStoreForm({ savedId, enabled, busy, save }: {
+  savedId: string; enabled: boolean; busy: boolean; save: CredentialSave;
+}) {
+  const [storeId, setStoreId] = useState(savedId);
+  const [invalid, setInvalid] = useState(false);
+
+  function saveStore(next: string) {
+    if (busy) return;
+    if (next && (!/^[0-9]{1,10}$/.test(next) || !/[1-9]/.test(next))) {
+      setInvalid(true);
+      return;
+    }
+    setInvalid(false);
+    save({ whole_foods_store_id: next }, () => setStoreId(next));
+  }
+
+  return <div className="stack">
+    <button className="secondary provider-toggle" type="button" role="switch" aria-label="Whole Foods enabled"
+      aria-checked={enabled} aria-disabled={busy} onClick={() => {
+        if (!busy) save({ whole_foods_enabled: !enabled });
+      }}>
+      <span>Whole Foods</span><span className="provider-toggle-state" aria-hidden="true">{enabled ? 'On' : 'Off'}</span>
+    </button>
+    <form className="credential-form stack" onSubmit={(event) => {
+      event.preventDefault();
+      saveStore(storeId.trim());
+    }}>
+      <label>Whole Foods Store ID
+        <input value={storeId} inputMode="numeric" autoComplete="off" readOnly={busy}
+          aria-invalid={invalid} aria-describedby={invalid ? 'whole-foods-id-hint whole-foods-id-error' : 'whole-foods-id-hint'}
+          onChange={(event) => { setStoreId(event.target.value); setInvalid(false); }} />
+      </label>
+      <p id="whole-foods-id-hint" className="muted">Choose your store on wholefoodsmarket.com, then open your browser’s Network tab and search for a product.
+        Copy the <code>store</code> value from the <code>/api/search</code> request. Leave blank to clear.</p>
+      {invalid && <p id="whole-foods-id-error" className="notice error" role="alert">
+        Enter a Store ID with 1–10 digits and at least one nonzero digit.
+      </p>}
+      <div className="actions">
+        <button aria-label="Save ID — Whole Foods" aria-disabled={busy}>Save ID</button>
+        <button className="secondary danger" type="button" aria-label="Clear ID — Whole Foods" aria-disabled={busy || !savedId}
+          onClick={() => { if (savedId) saveStore(''); }}>Clear ID</button>
+      </div>
+    </form>
+  </div>;
 }
 
 function CredentialForm({ fields, busy, save }: { fields: CredentialField[]; busy: boolean; save: CredentialSave }) {
@@ -194,20 +246,28 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [providerError, setProviderError] = useState('');
+  const [wholeFoodsFeature, setWholeFoodsFeature] = useState<boolean>();
+  const [wholeFoodsConfigError, setWholeFoodsConfigError] = useState('');
+  const [wholeFoodsTestError, setWholeFoodsTestError] = useState('');
   const [keepError, setKeepError] = useState('');
   const [setup, setSetup] = useState<SetupStatus>();
   const [setupError, setSetupError] = useState('');
   const [credentials, setCredentials] = useState<SetupCredentials>();
-  const [credentialsUnavailable, setCredentialsUnavailable] = useState(false);
+  const [credentialsError, setCredentialsError] = useState('');
   const [credentialFeedback, setCredentialFeedback] = useState<{ scope: CredentialScope; message: string; error?: boolean }>();
   const [checks, setChecks] = useState<Partial<Record<SetupProvider, CheckStatus>>>({});
   const [keepNeedsReconnect, setKeepNeedsReconnect] = useState(false);
+  const running = useRef(false);
   const keepConfigVersion = useRef(0);
   const tasksConfigVersion = useRef(0);
   const tasksHeading = useRef<HTMLHeadingElement>(null);
   const canLoadTasks = !tasksConfigError && tasks?.configured && tasks.connected;
   const canSyncTasks = canLoadTasks && Boolean(tasks.tasklist_id);
   const selectedTasksList = tasksLists?.find((list) => list.id === tasksSelection);
+  const wholeFoodsStatus = setup?.providers.whole_foods;
+  const wholeFoodsCheck = checks.whole_foods ?? wholeFoodsStatus;
+  const wholeFoodsSupported = wholeFoodsFeature !== undefined || wholeFoodsStatus !== undefined
+    || credentials?.whole_foods_store_id !== undefined || provider === 'whole_foods';
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -225,7 +285,12 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
     const tasksVersion = tasksConfigVersion.current;
     api<{ provider: Provider }>('/settings/grocery-provider').then((value) => {
       if (active) setProvider(value.provider);
-    }).catch(() => { if (active) setProviderError('Could not load your default store. Reload the page to try again.'); });
+    }).catch((failure) => {
+      if (active) setProviderError(settingsRequestFailure(failure, 'Could not load your default store. Reload the page to try again.'));
+    });
+    api<RuntimeConfig>('/config').then((value) => {
+      if (active) setWholeFoodsFeature(value.features?.whole_foods);
+    }).catch((failure) => { if (active) setWholeFoodsConfigError(settingsRequestFailure(failure)); });
     api<KeepConfig>('/sync/keep/config').then((value) => {
       if (active && keepVersion === keepConfigVersion.current) setKeep(value);
     }).catch(() => {
@@ -238,20 +303,22 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
     });
     api<SetupStatus>('/setup/status').then((value) => {
       if (active) setSetup(value);
-    }).catch(() => { if (active) setSetupError(setupUnavailable); });
+    }).catch((failure) => { if (active) setSetupError(settingsRequestFailure(failure, setupUnavailable)); });
     api<SetupCredentials>('/setup/credentials').then((value) => {
       if (active) setCredentials(value);
-    }).catch(() => { if (active) setCredentialsUnavailable(true); });
+    }).catch((failure) => { if (active) setCredentialsError(settingsRequestFailure(failure)); });
     return () => { active = false; };
   }, []);
 
   async function run(action: () => Promise<void>) {
+    if (running.current) return;
+    running.current = true;
     setBusy(true);
     setError('');
     setNotice('');
     try { await action(); }
     catch { setError('Could not save your settings. Check that the PantryDB server is running and try again.'); }
-    finally { setBusy(false); }
+    finally { running.current = false; setBusy(false); }
   }
 
   async function loadSetup() {
@@ -262,7 +329,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
       if (status.providers.keep.status === 'error') {
         setChecks((current) => ({ ...current, keep: status.providers.keep }));
       }
-    } catch { setSetupError(setupUnavailable); }
+    } catch (failure) { setSetupError(settingsRequestFailure(failure, setupUnavailable)); }
   }
 
   function refreshSetup() {
@@ -272,13 +339,16 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
   function saveCredentials(scope: CredentialScope, changes: SetupCredentialsUpdate, onSaved?: () => void) {
     void run(async () => {
       setCredentialFeedback(undefined);
+      if (scope === 'whole_foods') setWholeFoodsTestError('');
       let saved: SetupCredentials;
       try {
         saved = await api<SetupCredentials>('/setup/credentials', 'PUT', changes);
       } catch (failure) {
         const status = failure instanceof ApiError ? failure.status : undefined;
         let message = requestFailure(failure);
-        if (scope === 'google_tasks') {
+        if (scope === 'whole_foods') {
+          message = settingsRequestFailure(failure);
+        } else if (scope === 'google_tasks') {
           message = tasksRequestFailure(failure);
         } else if (status === 403) {
           message = 'You do not have permission to change these settings. Sign in with an authorized Google account and try again.';
@@ -326,6 +396,10 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
 
   function testProvider(name: SetupProvider) {
     void run(async () => {
+      if (name === 'whole_foods') {
+        setWholeFoodsTestError('');
+        setChecks((current) => ({ ...current, whole_foods: undefined }));
+      }
       try {
         const check = await api<ProviderCheck>('/setup/test/' + name, 'POST');
         setChecks((current) => ({ ...current, [name]: check }));
@@ -336,7 +410,9 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
           });
         }
       } catch (failure) {
-        if (name === 'google_tasks') {
+        if (name === 'whole_foods') {
+          setWholeFoodsTestError(settingsRequestFailure(failure));
+        } else if (name === 'google_tasks') {
           setTasksFeedback({ message: tasksRequestFailure(failure), error: true });
         } else if (name === 'keep' || (failure instanceof ApiError && failure.status === 401)) {
           setError(requestFailure(failure));
@@ -559,10 +635,11 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
         </> : <div className="actions"><button disabled={!tasks.configured} aria-disabled={busy} onClick={connectTasks}>Connect Google Tasks</button></div>}
       </>}
     </section>
+    <AzureStandardSync refreshLists={refreshLists} />
     <section className="panel stack" aria-labelledby="setup-heading">
       <h2 id="setup-heading">Setup Checklist</h2>
-      {credentialsUnavailable && <p className="muted" role="status">Live credential editing is unavailable. You can still use the setup guides and test connections.</p>}
-      {setupError && <p className="notice error" role="alert">{setupError}</p>}
+      {credentialsError && <p className="muted" role="status">Live credential editing is unavailable. You can still use the setup guides and test connections.</p>}
+      {setupError && <p className="notice error" role="alert">Could not load setup status. {setupError}</p>}
       {!setup && (setupError
         ? <div className="actions"><button className="secondary" disabled={busy} onClick={refreshSetup}>Retry setup status</button></div>
         : <p role="status">Loading setup status…</p>)}
@@ -625,23 +702,56 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
         })}
       </>}
     </section>
-    <section className="panel stack"><h2>Default grocery store</h2>
+    <section className="panel stack" aria-labelledby="grocery-providers-heading">
+      <h2 id="grocery-providers-heading">Grocery Providers</h2>
       {providerError && <p className="notice error" role="alert">{providerError}</p>}
       {!provider && !providerError && <p role="status">Loading store setting…</p>}
       {provider && <form className="form-grid" onSubmit={(event) => {
         event.preventDefault();
+        if (busy) return;
         const next = new FormData(event.currentTarget).get('provider');
         void run(async () => {
-          const saved = await api<{ provider: Provider }>('/settings/grocery-provider', 'PUT', { provider: next });
-          setProvider(saved.provider);
-          setNotice(`Default store set to ${storeNames[saved.provider]}.`);
+          setProviderError('');
+          try {
+            const saved = await api<{ provider: Provider }>('/settings/grocery-provider', 'PUT', { provider: next });
+            setProvider(saved.provider);
+            setNotice(`Default store set to ${storeNames[saved.provider]}.`);
+          } catch (failure) {
+            setProviderError(settingsRequestFailure(failure));
+          }
         });
       }}>
         <label>Default store<select name="provider" defaultValue={provider}>
-          {Object.entries(storeNames).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          {Object.entries(storeNames).filter(([value]) => value !== 'whole_foods' || wholeFoodsSupported)
+            .map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select></label>
-        <div className="actions"><button disabled={busy}>Save store</button></div>
+        <div className="actions"><button aria-disabled={busy}>Save store</button></div>
       </form>}
+      {wholeFoodsConfigError && <p className="notice error" role="alert">Could not load grocery provider availability. {wholeFoodsConfigError}</p>}
+      {wholeFoodsSupported && <article className="whole-foods-settings stack" aria-labelledby="whole-foods-settings">
+        <div className="setup-row-heading">
+          <h3 id="whole-foods-settings">Whole Foods</h3>
+          <SetupBadge status={wholeFoodsCheck?.status ?? (wholeFoodsFeature === true ? 'ok' : 'not_configured')}>
+            {wholeFoodsCheck?.status === 'error' ? 'Needs attention'
+              : wholeFoodsCheck?.status === 'ok' ? (wholeFoodsCheck.latency_ms === null ? 'Configured' : 'Connected')
+                : wholeFoodsFeature === true && !wholeFoodsCheck ? 'Configured' : 'Not configured'}
+          </SetupBadge>
+          {wholeFoodsCheck?.latency_ms != null && <span className="muted">{wholeFoodsCheck.latency_ms} ms</span>}
+        </div>
+        <p className="muted">Set the Whole Foods catalog location for this PantryDB installation. Save your Store ID and turn Whole Foods on before testing.</p>
+        {credentials?.whole_foods_store_id !== undefined && <WholeFoodsStoreForm savedId={credentials.whole_foods_store_id}
+          enabled={credentials.toggles.whole_foods ?? false} busy={busy}
+          save={(changes, onSaved) => saveCredentials('whole_foods', changes, onSaved)} />}
+        {credentialsError && <p className="notice error" role="alert">Could not load Whole Foods settings. {credentialsError}</p>}
+        {feedback('whole_foods')}
+        <div className="actions">
+          <button className="secondary" aria-label="Test Connection — Whole Foods" aria-disabled={busy}
+            onClick={() => { if (!busy) testProvider('whole_foods'); }}>Test Connection</button>
+        </div>
+        {wholeFoodsTestError && <p className="notice error" role="alert">{wholeFoodsTestError}</p>}
+        {checks.whole_foods?.message && <p className={checks.whole_foods.status === 'error' ? 'notice error' : 'notice'}
+          role={checks.whole_foods.status === 'error' ? 'alert' : 'status'}>{checks.whole_foods.message}</p>}
+      </article>}
     </section>
     <section className="panel stack" aria-labelledby="keep-list-settings"><h2 id="keep-list-settings">Google Keep</h2>
       <p className="muted">Optional alternative to Google Tasks for list sync.</p>

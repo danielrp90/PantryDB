@@ -9,5 +9,6 @@ psycopg[binary]==3.2.10
 pydantic-settings==2.10.1
 PyJWT==2.15.0
 python-multipart==0.0.37
+recipe-scrapers==15.15.1
 SQLAlchemy==2.0.43
 uvicorn==0.35.0
