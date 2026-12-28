@@ -4,6 +4,7 @@ import asyncio
 import codecs
 import ipaddress
 import json
+import re
 import socket
 import zlib
 from urllib.parse import urlsplit
@@ -23,6 +24,8 @@ _HEADERS = {
     "Accept": "text/html,application/xhtml+xml",
     "Accept-Encoding": "gzip",
 }
+_HTML_COMMENT = re.compile(rb"<!--(?:>|->|.*?(?:-->|\Z))", re.DOTALL)
+_CHARSET_SNIFF_BYTES = 64 * 1024
 _NAT64 = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
 
 
@@ -94,7 +97,8 @@ async def _read_page(response: httpx.Response) -> str:
             raise FetchFailed
     charset = response.charset_encoding
     if not charset:
-        charset = EncodingDetector.find_declared_encoding(bytes(body), is_html=True) or "utf-8"
+        prefix = _HTML_COMMENT.sub(b"", bytes(body[:_CHARSET_SNIFF_BYTES]))
+        charset = EncodingDetector.find_declared_encoding(prefix, is_html=True) or "utf-8"
         # A declaration readable as ASCII cannot really be UTF-16 or UTF-32.
         if charset.lower().startswith(("utf-16", "utf-32")):
             charset = "utf-8"
@@ -155,7 +159,13 @@ def _optional(read):
 def _is_schema_org_vocabulary(context) -> bool:
     for entry in context if isinstance(context, list) else [context]:
         vocabulary = entry.get("@vocab") if isinstance(entry, dict) else None
-        if isinstance(vocabulary, str) and urlsplit(vocabulary).hostname in {"schema.org", "www.schema.org"}:
+        if not isinstance(vocabulary, str):
+            continue
+        try:
+            host = urlsplit(vocabulary).hostname
+        except ValueError:
+            continue
+        if host in {"schema.org", "www.schema.org"}:
             return True
     return False
 
@@ -171,11 +181,15 @@ def _expand_vocabulary(html: str) -> str:
             data = json.loads(script.get_text(), strict=False)
         except ValueError:
             continue
-        for item in data if isinstance(data, list) else [data]:
-            if isinstance(item, dict) and _is_schema_org_vocabulary(item.get("@context")):
+        items = [
+            item for item in (data if isinstance(data, list) else [data])
+            if isinstance(item, dict) and _is_schema_org_vocabulary(item.get("@context"))
+        ]
+        if items:
+            for item in items:
                 item["@context"] = "https://schema.org"
-                script.string = json.dumps(data).replace("</", "<\\/")
-                changed = True
+            script.string = json.dumps(data).replace("</", "<\\/")
+            changed = True
     return str(soup) if changed else html
 
 

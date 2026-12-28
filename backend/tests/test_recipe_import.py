@@ -308,6 +308,9 @@ def test_preview_requires_a_session_and_a_url(client, web):
     ("caster sugar to serve (optional)", "caster sugar"),
     ("1 tbsp oil plus a little extra for frying", "oil"),
     ("1 cup 00 flour", "00 flour"),
+    ("1 package 8 to 10 oz egg noodles", "egg noodles"),
+    ("1 package 8-10 oz egg noodles", "egg noodles"),
+    ("1 bag 1 1/2 to 2 lbs potatoes", "potatoes"),
     ("500g 00 flour", "00 flour"),
     ("00 flour, for dusting", "00 flour"),
     ("1 lb 2 1/2 oz beef", "beef"),
@@ -359,3 +362,35 @@ def test_accepts_a_schema_org_vocabulary_context(signed_in, web, context):
 def test_rejects_a_foreign_vocabulary_context(signed_in, web):
     web.handler = lambda _: page(recipe_html(**{"@context": {"@vocab": "https://schema.org.example/"}}))
     assert preview(signed_in).status_code == 422
+
+
+def test_each_script_is_serialized_once(monkeypatch):
+    calls = []
+    dumps = json.dumps
+    node = {"@context": {"@vocab": "https://schema.org/"}, "@type": "Thing"}
+    html = f'<script type="application/ld+json">{dumps([node] * 50)}</script>'
+    monkeypatch.setattr(recipe_import.json, "dumps", lambda data: calls.append(data) or dumps(data))
+    assert "@vocab" not in recipe_import._expand_vocabulary(html)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("vocabulary", ["http://[bad", ["x"], None])
+def test_malformed_vocabulary_does_not_block_other_scripts(signed_in, web, vocabulary):
+    broken = json.dumps({"@context": {"@vocab": vocabulary}, "@type": "Thing"})
+    recipe = recipe_html(**{"@context": {"@vocab": "https://schema.org/"}})
+    web.handler = lambda _: page(f'<script type="application/ld+json">{broken}</script>{recipe}')
+    assert preview(signed_in).raise_for_status().json()["name"] == "Garlic & Chicken"
+
+
+@pytest.mark.parametrize("comment", [
+    '<!-- <meta charset="utf-8"> -->',
+    '<!--\n<meta charset="utf-8">\n-->',
+    "<!-->",
+    f'<!-- {"x" * 5000} <meta charset="utf-8"> -->',
+])
+def test_ignores_commented_out_charsets(signed_in, web, comment):
+    recipe = {"@context": "https://schema.org", "@type": "Recipe", "name": "Crème", "recipeIngredient": ["salt"]}
+    body = (f'{comment}<meta charset="windows-1252">'
+            f'<script type="application/ld+json">{json.dumps(recipe, ensure_ascii=False)}</script>')
+    web.handler = lambda _: page(body.encode("windows-1252"), headers={"content-type": "text/html"})
+    assert preview(signed_in).raise_for_status().json()["name"] == "Crème"

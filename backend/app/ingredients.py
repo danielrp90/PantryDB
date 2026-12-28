@@ -18,7 +18,7 @@ _AMOUNT = re.compile(
     rf" ?"
 )
 _UNIT = re.compile(rf"{_UNITS}(?![\w-])\.? ?")
-_REST_OF_MEASUREMENT = re.compile(rf"(?:(?:\d+/\d+|[¼-¾⅐-⅞]) ?)?{_UNIT.pattern}")
+_REST_OF_MEASUREMENT = re.compile(rf"(?:(?:(?:-|–|—|to |or |and |\+|&) ?)?{_NUMBER} ?)*{_UNIT.pattern}")
 _UNMEASURED_UNIT = re.compile(r"(?:pinch(?:es)?|dash(?:es)?|handfuls?|cloves?|cans?|sprigs?|bunch(?:es)?) of ")
 _JOINER = re.compile(rf"(?:-|–|—|to |or |and |plus |x |\+|&|/) ?(?={_NUMBER}|a |an |half )")
 _DESCRIPTOR = re.compile(
