@@ -861,6 +861,22 @@ def test_sync_deadline_timeout_exception_preserves_partial_progress(signed_in, a
         next(gen, None)
 
 
+def test_order_lines_404_is_not_marked_complete_and_retries_later(signed_in, azure):
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    azure.orders = [{"id": "ORD-404", "status": "delivered"}]
+    azure.order_lines = {}
+
+    first = signed_in.post(f"{BASE}/orders/sync")
+    assert first.status_code == 200
+    assert first.json()["items_imported"] == 0
+
+    azure.order_lines = {"ORD-404": [{"id": "L-404", "name": "Delayed Maple Syrup", "quantity": 1}]}
+    second = signed_in.post(f"{BASE}/orders/sync")
+    assert second.status_code == 200
+    assert second.json()["items_imported"] == 1
+    assert [row["name"] for row in signed_in.get("/api/pantry").json()] == ["Delayed Maple Syrup"]
+
+
 def test_alembic_migration_0005_upgrade_and_downgrade(monkeypatch):
     engine = create_engine("sqlite://")
     monkeypatch.setattr(database, "engine", engine)

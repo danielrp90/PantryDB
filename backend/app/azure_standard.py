@@ -669,6 +669,7 @@ def fetch_order_history(
                     continue
                 purchased_orders += 1
                 raw_lines = _inline_lines(order)
+                line_fetch_missing = False
                 if raw_lines is None:
                     if oid in known:
                         continue
@@ -692,11 +693,12 @@ def fetch_order_history(
                     _reconcile_set_cookies(client, line_response)
                     if line_response.status_code == 404:
                         raw_lines = []
+                        line_fetch_missing = True
                     else:
                         raw_lines = _extract_line_list(_check_auth_response(line_response))
                 order_lines, has_unfulfilled = parse_order_lines(oid, raw_lines)
                 parsed_lines.extend(order_lines)
-                if not has_unfulfilled:
+                if not has_unfulfilled and not line_fetch_missing:
                     completed_order_ids.add(oid)
 
             return FetchResult(
