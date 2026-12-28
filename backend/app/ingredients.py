@@ -11,7 +11,7 @@ _UNITS = (
     r"bags?|box(?:es)?|packs?|packets?|packages?|pkgs?|containers?|envelopes?|cartons?|sticks?|slices?|"
     r"pieces?|sprigs?|stalks?|ribs?|heads?|bunch(?:es)?|inch(?:es)?|cm)"
 )
-_MAX_LINE_LENGTH = 500
+MAX_INGREDIENT_LINE_LENGTH = 500
 _NUMBER = rf"(?!00\b)(?:\d+(?:[.,/⁄]\d+)?|[¼-¾⅐-⅞])(?!\d|%|(?!x\b|x\d|{_UNITS}\b)[a-z])"
 _AMOUNT = re.compile(
     rf"(?:(?:about|approximately|approx\.?|heaping|scant|generous|level|rounded) )*"
@@ -40,7 +40,7 @@ _SUFFIX = re.compile(
 
 def ingredient_name(line: str) -> str:
     """Strip quantities, units and preparation notes; keep the normalized line if nothing is left."""
-    line = line[:_MAX_LINE_LENGTH]
+    line = line[:MAX_INGREDIENT_LINE_LENGTH]
     text = normalize(line).lstrip("-–—•*▢□ ")
     previous = None
     while text != previous:

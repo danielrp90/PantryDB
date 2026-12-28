@@ -20,7 +20,7 @@ from .app_settings import get_merged_config
 from .auth import CurrentUser
 from .db import DB
 from .google_tasks import exclusive_sync, stored_token, sync_tasks
-from .ingredients import ingredient_name
+from .ingredients import MAX_INGREDIENT_LINE_LENGTH, ingredient_name
 from .integrations import (
     GroceryProvider, IntegrationUnavailable, Name, ProductMatch, RecipeProvider,
     StubGroceryProvider, get_recipe_provider,
@@ -106,7 +106,9 @@ class ImportIn(BaseModel):
 
 
 class PreviewIngredient(BaseModel):
-    original: str = Field(description="The ingredient line as published or transcribed.")
+    original: str = Field(
+        max_length=MAX_INGREDIENT_LINE_LENGTH, description="The ingredient line as published or transcribed.",
+    )
     name: str = Field(description="Normalized name used for pantry matching.")
 
 
@@ -121,10 +123,10 @@ class RecipePreview(BaseModel):
 
 class RecipePhotoOutput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    name: str | None = None
-    ingredients: list[str]
-    servings: str | None
-    instructions: list[str] | None
+    name: Annotated[str, Field(max_length=512)] | None = None
+    ingredients: list[Annotated[str, Field(max_length=1024)]] = Field(max_length=256)
+    servings: Annotated[str, Field(max_length=256)] | None
+    instructions: Annotated[list[Annotated[str, Field(max_length=4096)]], Field(max_length=256)] | None
 
 
 class RecipeMissingToCartBase(BaseModel):
@@ -272,8 +274,10 @@ def search_recipes(db: DB, user: CurrentUser, provider: RecipeSearch, q: Annotat
 
 def _preview_ingredients(lines: Iterable[str]) -> list[PreviewIngredient]:
     ingredients = (line for line in lines if line and not line.endswith(":"))
-    return [PreviewIngredient(original=line, name=ingredient_name(line)[:200].strip())
-            for line in islice(ingredients, 100)]
+    return [
+        PreviewIngredient(original=line[:MAX_INGREDIENT_LINE_LENGTH].strip(), name=ingredient_name(line)[:200].strip())
+        for line in islice(ingredients, 100)
+    ]
 
 
 def _parse_preview(html: str, url: str) -> tuple[str, list[PreviewIngredient], str | None, list[str] | None]:

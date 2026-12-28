@@ -98,7 +98,10 @@ def test_photo_preview_and_save(signed_in, vision, layout, mime, image, title):
 
 
 def test_preview_truncates_to_saveable_limits(signed_in, vision):
-    ingredients = ["1 cup " + "a" * 250, *[f"2 cups Vegetable {i}, diced" for i in range(100)]]
+    ingredients = [
+        ("1 cup " + "a" * 493).ljust(500) + "discarded",
+        *[f"2 cups Vegetable {i}, diced" for i in range(100)],
+    ]
     steps = ["Bake. " + "x" * 2000, *[f"Cook step {i}." for i in range(100)]]
     set_content(vision, json.dumps({
         "name": "n" * 201, "ingredients": ["", "Section: ", *ingredients], "servings": "s" * 101,
@@ -108,7 +111,7 @@ def test_preview_truncates_to_saveable_limits(signed_in, vision):
     assert result["name"] == "n" * 200
     assert result["servings"] == "s" * 100
     assert result["ingredients"] == [
-        {"original": ingredients[0], "name": "a" * 200},
+        {"original": "1 cup " + "a" * 493, "name": "a" * 200},
         *[{"original": ingredients[i + 1], "name": f"vegetable {i}"} for i in range(99)],
     ]
     assert result["instructions"] == [steps[0][:2000], *steps[1:100]]
@@ -224,6 +227,21 @@ def test_invalid_model_output_is_not_exposed(signed_in, vision, content):
     assert response.status_code == 502
     assert response.json()["detail"]["code"] == "invalid_model_output"
     assert "mock-secret" not in response.text
+
+
+@pytest.mark.parametrize("overflow", [
+    {"name": "a" * 513},
+    {"ingredients": ["1 cup flour"] * 257},
+    {"ingredients": ["a" * 1025]},
+    {"servings": "a" * 257},
+    {"instructions": ["Bake."] * 257},
+    {"instructions": ["a" * 4097]},
+])
+def test_oversized_model_output_is_rejected(signed_in, vision, overflow):
+    set_content(vision, json.dumps(RECIPE | overflow))
+    response = signed_in.post(SCAN, files=PHOTO)
+    assert response.status_code == 502
+    assert response.json()["detail"]["code"] == "invalid_model_output"
 
 
 def test_text_only_model_has_actionable_error(signed_in, vision):

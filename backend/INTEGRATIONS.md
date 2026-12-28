@@ -108,7 +108,8 @@ not save the image or recipe.
 
 This is the same editable preview schema as URL import (whose `url` is a
 string). Ingredient names use the same normalization, and blank lines and
-section headings ending in `:` are skipped. The preview includes up to 100
+section headings ending in `:` are skipped. Both previews cap original
+ingredient text at 500 characters. The photo preview includes up to 100
 ingredients with names of at most 200 characters, a title of at most 200
 characters (`"Scanned Recipe"` if only ingredients are found), servings of
 at most 100 characters, and up to 100 nonblank instruction steps of at most
@@ -126,7 +127,7 @@ Scan errors use `{"detail":{"code":string,"message":string}}`:
 | 415 | `unsupported_image` | The file type or image signature is unsupported. |
 | 422 | `invalid_upload` | The multipart body is malformed or does not contain exactly one file named `image`. |
 | 422 | `no_recipe_found` | No recipe title or ingredient lines were recognized. |
-| 502 | `invalid_model_output` | The AI returned a malformed recipe response. |
+| 502 | `invalid_model_output` | The AI returned a malformed or oversized recipe response. |
 | 502 | `ai_provider_unavailable` | The AI provider request failed. |
 | 503 | `ai_not_configured` | The provider or required credentials are not configured. |
 
