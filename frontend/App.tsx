@@ -47,7 +47,7 @@ export function App() {
 }
 
 function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
-  const [destination, setDestination] = useState<{ page: Page } | undefined>(() =>
+  const [destination, setDestination] = useState<{ page: Page; aiSetup?: boolean } | undefined>(() =>
     new URLSearchParams(window.location.search).has('tasks') ? { page: 'Settings' } : undefined);
   const page = destination?.page ?? 'Decisions';
   const header = useRef<HTMLElement>(null);
@@ -63,6 +63,12 @@ function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
 
   useLayoutEffect(() => {
     if (!destination || reviewItem !== undefined) return;
+    if (destination.aiSetup) {
+      const heading = workspace.current?.querySelector<HTMLElement>('#ai-setup');
+      heading?.focus({ preventScroll: true });
+      heading?.scrollIntoView?.({ block: 'start' });
+      return;
+    }
     workspace.current?.focus({ preventScroll: true });
     header.current?.scrollIntoView?.({ block: 'start' });
   }, [destination, reviewItem]);
@@ -84,17 +90,18 @@ function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
     }
   }
 
-  function changePage(next: Page) {
+  function changePage(next: Page, aiSetup = false) {
     if (next === 'Recipes') setRecipesVisited(true);
     setError('');
     setScheduleRecipe(undefined);
     setReviewItem(undefined);
-    setDestination({ page: next });
+    setDestination({ page: next, aiSetup });
   }
 
   function inventory(name: ListName) {
     if (!lists.data) return null;
-    return <Inventory key={name} name={name} items={lists.data[name]} busy={busy}
+    return <Inventory key={name} name={name} items={lists.data[name]} busy={busy} isActive={page === (name === 'pantry' ? 'Pantry' : 'Grocery')}
+      refreshLists={lists.refresh} onOpenAiSettings={() => changePage('Settings', true)}
       summary={name === 'grocery' ? lists.data.summary : undefined}
       write={(suffix, method, body) => write('/' + name + suffix, method, body)}
       review={name === 'grocery' ? (item) => {
@@ -140,7 +147,7 @@ function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
         decisions={cart.decisions} setDecision={cart.setDecision} busy={busy} reviewItem={reviewItem}
         write={(suffix, method, body, afterSave) => write('/grocery' + suffix, method, body, afterSave)} /></div>}
       {page === 'Grocery' && inventory('grocery')}
-      {page === 'Pantry' && inventory('pantry')}
+      {lists.data && inventory('pantry')}
       {recipesVisited && <div hidden={page !== 'Recipes'}>
         <Recipes refreshLists={lists.refresh} isActive={page === 'Recipes'} onSchedule={(id) => {
           changePage('Meal Planner'); setScheduleRecipe(id);
