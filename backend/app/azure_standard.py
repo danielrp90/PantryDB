@@ -751,14 +751,11 @@ def fetch_order_history(
 
             # After finishing resumed history, revisit offset 0 if budget and deadline remain
             # so newly placed orders at the head of history are still picked up promptly.
-            if (
-                start_offset > 0
-                and reached_end
-                and first_unprocessed_resumed_offset is None
-                and pages_fetched < MAX_PAGES
-            ):
-                req_timeout = _remaining_timeout(deadline)
-                if req_timeout is not None:
+            if start_offset > 0 and reached_end and first_unprocessed_resumed_offset is None:
+                req_timeout = _remaining_timeout(deadline) if pages_fetched < MAX_PAGES else None
+                if req_timeout is None:
+                    truncated = True
+                else:
                     head_params: dict[str, str | int] = {"limit": PAGE_SIZE, "offset": 0}
                     if person_id:
                         head_params["filter-person"] = person_id

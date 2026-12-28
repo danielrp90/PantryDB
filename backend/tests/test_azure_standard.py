@@ -1178,14 +1178,16 @@ def test_resume_starts_directly_at_history_offset_before_revisiting_offset_zero(
     offsets = [int(req.url.params["offset"]) for req in azure.requests if req.url.path == "/orders"]
     assert offsets == [2]
 
-    # Sync 3 resumes at offset=4 and imports the final 2 items.
+    # Sync 3 resumes at offset=4, imports the final 2 items, and marks truncated=True because
+    # deadline prevented revisiting offset=0 for newly placed orders.
     azure.requests.clear()
     clock[0] = 0.0
     third = signed_in.post(f"{BASE}/orders/sync")
     assert third.status_code == 200
+    assert third.json()["truncated"] is True
     assert third.json()["items_imported"] == 2
     offsets = [int(req.url.params["offset"]) for req in azure.requests if req.url.path == "/orders"]
-    assert offsets[0] == 4
+    assert offsets == [4]
     assert len(signed_in.get("/api/pantry").json()) == 6
 
 
