@@ -60,7 +60,7 @@ export function RecipePreviewSheet({ preview, onSave, onDismiss }: {
         ingredients: ingredients.values(), servings: servings.trim() || null,
         instructions: instructions.length ? instructions : null,
       });
-      onDismiss();
+      closePreview();
     } catch (failure) {
       setError(errorMessage(failure));
     } finally {
@@ -69,8 +69,13 @@ export function RecipePreviewSheet({ preview, onSave, onDismiss }: {
     }
   }
 
+  function closePreview() {
+    dialog.current?.close();
+    onDismiss();
+  }
+
   function dismiss() {
-    if (!inFlight.current) onDismiss();
+    if (!inFlight.current) closePreview();
   }
 
   return <dialog className="recipe-preview" ref={dialog} aria-labelledby={headingId} onCancel={(event) => {
