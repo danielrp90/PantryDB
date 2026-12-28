@@ -7,17 +7,33 @@ import json
 import re
 import socket
 import zlib
+from concurrent.futures import ThreadPoolExecutor
+from threading import BoundedSemaphore
 from urllib.parse import urlsplit
 
 import httpx
 from bs4 import BeautifulSoup
 from bs4.dammit import EncodingDetector
+from fastapi.concurrency import run_in_threadpool
 from recipe_scrapers import scrape_html
 
 MAX_URL_LENGTH = 2048
 MAX_PAGE_BYTES = 5 * 1024 * 1024
 MAX_REDIRECTS = 5
 TOTAL_TIMEOUT = 15.0
+PARSE_TIMEOUT = 10.0
+PARSE_WORKERS = 4
+# A thread cannot be stopped, so parsing has its own pool and a slot is only freed when its thread finishes.
+_parse_pool = ThreadPoolExecutor(max_workers=PARSE_WORKERS, thread_name_prefix="recipe-parse")
+_parse_slots = BoundedSemaphore(PARSE_WORKERS)
+# Python also ships codecs such as punycode that are far too slow for untrusted input.
+_WEB_CODECS = frozenset({
+    "ascii", "utf-8", "utf-16", "utf-16-le", "utf-16-be",
+    *(f"iso8859-{part}" for part in range(1, 17) if part != 12),
+    *(f"cp{page}" for page in range(1250, 1259)),
+    "cp874", "cp932", "cp949", "koi8-r", "koi8-u",
+    "big5", "euc_jp", "euc_kr", "gb2312", "gbk", "gb18030", "shift_jis",
+})
 _TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 _HEADERS = {
     "User-Agent": "Mozilla/5.0 (compatible; PantryDB/1.0; recipe import)",
@@ -42,6 +58,14 @@ class FetchFailed(Exception):
 
 class NoRecipe(Exception):
     """The page has no readable recipe."""
+
+
+class ParserBusy(Exception):
+    """Every parsing slot is taken."""
+
+
+class ParseTimeout(Exception):
+    """The page took too long to read."""
 
 
 def get_import_transport() -> httpx.AsyncBaseTransport | None:
@@ -92,25 +116,32 @@ async def _read_page(response: httpx.Response) -> str:
         raise FetchFailed
     decompressor = None if encoding == "identity" else zlib.decompressobj(16 + zlib.MAX_WBITS)
     body = bytearray()
+    received = 0
     async for chunk in response.aiter_raw(65536):
+        received += len(chunk)
+        if received > MAX_PAGE_BYTES:
+            raise FetchFailed
         if decompressor:
             chunk = decompressor.decompress(chunk, MAX_PAGE_BYTES + 1 - len(body))
         body += chunk
         if len(body) > MAX_PAGE_BYTES:
             raise FetchFailed
-    charset = response.charset_encoding
+    return await run_in_threadpool(_decode, bytes(body), response.charset_encoding)
+
+
+def _decode(body: bytes, charset: str | None) -> str:
     if not charset:
-        prefix = _HTML_COMMENT.sub(b"", bytes(body[:_CHARSET_SNIFF_BYTES]))
+        prefix = _HTML_COMMENT.sub(b"", body[:_CHARSET_SNIFF_BYTES])
         tags = b"".join(_CHARSET_TAGS.findall(prefix))
         charset = EncodingDetector.find_declared_encoding(tags, is_html=True, search_entire_document=True) or "utf-8"
         # A declaration readable as ASCII cannot really be UTF-16 or UTF-32.
         if charset.lower().startswith(("utf-16", "utf-32")):
             charset = "utf-8"
     try:
-        codecs.lookup(charset)
-        return body.decode(charset, errors="replace")
+        codec = codecs.lookup(charset).name
     except (LookupError, ValueError):
-        return body.decode("utf-8", errors="replace")
+        codec = "utf-8"
+    return body.decode(codec if codec in _WEB_CODECS else "utf-8", errors="replace")
 
 
 async def _fetch(url: httpx.URL, transport: httpx.AsyncBaseTransport | None) -> tuple[str, str]:
@@ -212,3 +243,19 @@ def parse_recipe(html: str, url: str) -> tuple[str, list[str], str | None, list[
     servings = _optional(lambda: " ".join(scraper.yields().split())) or None
     steps = _optional(lambda: [step.strip() for step in scraper.instructions_list() if step.strip()]) or None
     return title, ingredients, servings, steps
+
+
+async def parse_in_pool(parse, *args):
+    """Run CPU-bound parsing with bounded concurrency, giving up on it after PARSE_TIMEOUT."""
+    if not _parse_slots.acquire(blocking=False):
+        raise ParserBusy
+    try:
+        job = _parse_pool.submit(parse, *args)
+    except BaseException:
+        _parse_slots.release()
+        raise
+    job.add_done_callback(lambda _: _parse_slots.release())
+    try:
+        return await asyncio.wait_for(asyncio.wrap_future(job), PARSE_TIMEOUT)
+    except (TimeoutError, asyncio.TimeoutError):
+        raise ParseTimeout from None

@@ -2,6 +2,7 @@ import asyncio
 import gzip
 import json
 import socket
+import threading
 import time
 
 import httpx
@@ -442,3 +443,98 @@ def test_charset_sniffing_stays_fast_on_unclosed_tags():
     response = page(body, headers={"content-type": "text/html"})
     asyncio.run(recipe_import._read_page(response))
     assert time.monotonic() - started < 1
+
+
+@pytest.mark.parametrize("declared_in", ["header", "meta"])
+@pytest.mark.parametrize("charset", ["punycode", "idna", "unicode_escape", "raw_unicode_escape", "utf-7", "rot13"])
+def test_only_web_encodings_are_decoded(declared_in, charset):
+    text = "caf\u00e9 \\u0041 +AEE-"
+    meta = f'<meta charset="{charset}">' if declared_in == "meta" else ""
+    content_type = "text/html" if meta else f"text/html; charset={charset}"
+    response = page(meta + text, headers={"content-type": content_type})
+    assert asyncio.run(recipe_import._read_page(response)) == meta + text
+
+
+@pytest.mark.parametrize("charset", ["latin-1", "windows-1251", "koi8-r", "shift_jis", "gb18030", "utf-16"])
+def test_web_encodings_are_still_decoded(charset):
+    text = {"latin-1": "caf\u00e9", "windows-1251": "\u0441\u0443\u043f", "koi8-r": "\u0441\u0443\u043f"}.get(charset, "plain")
+    response = page(text.encode(charset), headers={"content-type": f"text/html; charset={charset}"})
+    assert asyncio.run(recipe_import._read_page(response)) == text
+
+
+def test_decoding_runs_off_the_event_loop(signed_in, web, monkeypatch):
+    threads = {}
+    decode = recipe_import._decode
+
+    def record(*args):
+        try:
+            asyncio.get_running_loop()
+            threads["on_loop"] = True
+        except RuntimeError:
+            threads["on_loop"] = False
+        return decode(*args)
+
+    monkeypatch.setattr(recipe_import, "_decode", record)
+    preview(signed_in).raise_for_status()
+    assert threads == {"on_loop": False}
+
+
+@pytest.mark.parametrize("encoding", ["identity", "gzip"])
+def test_wire_bytes_are_capped(monkeypatch, encoding):
+    monkeypatch.setattr(recipe_import, "MAX_PAGE_BYTES", 1000)
+    sent = []
+
+    async def endless():
+        if encoding == "gzip":
+            yield gzip.compress(b"small page")
+        while len(sent) < 100:
+            sent.append(None)
+            yield b"x" * 65536
+
+    response = httpx.Response(200, headers={"content-type": "text/html", "content-encoding": encoding},
+                              content=endless())
+    with pytest.raises(recipe_import.FetchFailed):
+        asyncio.run(recipe_import._read_page(response))
+    assert len(sent) <= 1
+
+
+def wait_for_free_slots():
+    taken = [recipe_import._parse_slots.acquire(timeout=5) for _ in range(recipe_import.PARSE_WORKERS)]
+    for acquired in taken:
+        if acquired:
+            recipe_import._parse_slots.release()
+    assert all(taken)
+
+
+def test_slow_parsing_times_out_and_concurrency_stays_bounded(signed_in, web, monkeypatch):
+    release = threading.Event()
+    running = []
+
+    def stuck(html, url):
+        running.append(threading.current_thread().name)
+        release.wait(10)
+        raise recipe_import.NoRecipe
+
+    monkeypatch.setattr(recipes, "parse_recipe", stuck)
+    monkeypatch.setattr(recipe_import, "PARSE_TIMEOUT", 0.05)
+    try:
+        for _ in range(recipe_import.PARSE_WORKERS):
+            response = preview(signed_in)
+            assert (response.status_code, response.json()["detail"]) == (422, "That page took too long to read.")
+        # The abandoned threads still hold their slots.
+        response = preview(signed_in)
+        assert (response.status_code, response.json()["detail"]) == (503, "Recipe import is busy. Try again in a moment.")
+        assert len(running) == recipe_import.PARSE_WORKERS
+        assert all(name.startswith("recipe-parse") for name in running)
+    finally:
+        release.set()
+    wait_for_free_slots()
+
+
+def test_parsing_slots_are_released_after_success_and_failure(signed_in, web):
+    for _ in range(recipe_import.PARSE_WORKERS + 1):
+        preview(signed_in).raise_for_status()
+    web.handler = lambda _: page("<html></html>")
+    for _ in range(recipe_import.PARSE_WORKERS + 1):
+        assert preview(signed_in).status_code == 422
+    wait_for_free_slots()

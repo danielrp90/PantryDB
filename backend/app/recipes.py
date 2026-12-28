@@ -10,7 +10,6 @@ from weakref import WeakValueDictionary
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, HttpUrl, StringConstraints, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -28,7 +27,8 @@ from .items import GroceryProviders, cache_match, rank_matches
 from .models import GoogleTasksConnection, GroceryItem, PantryItem, Recipe, User
 from .normalization import normalize
 from .recipe_import import (
-    MAX_URL_LENGTH, FetchFailed, NoRecipe, UnsafeURL, fetch_page, get_import_transport, parse_recipe,
+    MAX_URL_LENGTH, FetchFailed, NoRecipe, ParserBusy, ParseTimeout, UnsafeURL, fetch_page, get_import_transport,
+    parse_in_pool, parse_recipe,
 )
 
 router = APIRouter(prefix="/recipes", tags=["Recipes"], responses={401: {"description": "No valid session"}})
@@ -258,21 +258,26 @@ def _parse_preview(html: str, url: str) -> tuple[str, list[dict], str | None, li
 
 @router.post("/import/preview", response_model=RecipePreview, summary="Preview a recipe from a web page",
              description="Nothing is saved. Edit the preview, then save it with `POST /recipes`.",
-             responses={422: {"description": "URL not allowed, or no recipe found on the page"},
-                        502: {"description": "The page could not be downloaded"}})
+             responses={422: {"description": "URL not allowed, no recipe found, or the page took too long to read"},
+                        502: {"description": "The page could not be downloaded"},
+                        503: {"description": "Too many pages are being read"}})
 async def preview_import(payload: ImportIn, db: DB, user: CurrentUser, transport: ImportTransport):
     db.close()  # Do not hold a database connection while waiting on the remote site.
     try:
         url, html = await fetch_page(payload.url.strip(), transport)
         if len(url) > MAX_URL_LENGTH:
             raise FetchFailed
-        title, ingredients, servings, steps = await run_in_threadpool(_parse_preview, html, url)
+        title, ingredients, servings, steps = await parse_in_pool(_parse_preview, html, url)
     except UnsafeURL:
         raise HTTPException(422, "Enter the address of a public http or https web page.") from None
     except FetchFailed:
         raise HTTPException(502, "The recipe page could not be downloaded.") from None
     except NoRecipe:
         raise HTTPException(422, "No recipe was found on that page.") from None
+    except ParseTimeout:
+        raise HTTPException(422, "That page took too long to read.") from None
+    except ParserBusy:
+        raise HTTPException(503, "Recipe import is busy. Try again in a moment.") from None
     source = urlsplit(url).hostname.removeprefix("www.")[:120]
     return {
         "name": title[:200].strip() or source, "source": source, "url": url,

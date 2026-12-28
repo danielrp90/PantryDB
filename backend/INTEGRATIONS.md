@@ -73,8 +73,9 @@ POST /api/recipes/import/preview {url: string}
   -> {name: string, source: string, url: string,
       ingredients: [{original: string, name: string}],
       servings: string | null, instructions: string[] | null}
-  422 {detail: string}: URL not allowed, or no recipe found
+  422 {detail: string}: URL not allowed, no recipe found, or too slow to read
   502 {detail: string}: the page could not be downloaded
+  503 {detail: string}: too many imports in progress; try again
 ```
 
 `POST /api/recipes` also accepts optional `servings` (up to 100 characters)
