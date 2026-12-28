@@ -1,3 +1,4 @@
+import logging
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request
@@ -36,13 +37,31 @@ for router in (
     app.include_router(router, prefix="/api")
 
 
+GMAIL_CALLBACK_PATH = "/api/integrations/gmail/oauth/callback"
+
+
+class GmailCallbackLogFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple) and len(record.args) == 5 and isinstance(record.args[2], str):
+            path = record.args[2].partition("?")[0]
+            if path.rstrip("/") == GMAIL_CALLBACK_PATH:
+                record.args = (*record.args[:2], path, *record.args[3:])
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(GmailCallbackLogFilter())
+
+
 @app.middleware("http")
 async def reject_cross_origin_writes(request: Request, call_next):
     origin = request.headers.get("origin")
     if request.method in {"POST", "PUT", "PATCH", "DELETE"} and origin:
         if origin not in settings.allowed_origins:
             return JSONResponse({"detail": "Cross-origin writes are not allowed."}, status_code=403)
-    return await call_next(request)
+    response = await call_next(request)
+    if request.url.path.rstrip("/") == GMAIL_CALLBACK_PATH:
+        response.headers["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 app.add_middleware(

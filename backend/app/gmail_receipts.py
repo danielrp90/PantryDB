@@ -1,9 +1,12 @@
+import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import hmac
+import json
 import re
+from secrets import token_urlsafe
 from threading import Lock
 from time import monotonic
 from typing import Literal
@@ -12,7 +15,7 @@ from urllib.parse import urlencode
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
-from httpx import Client, HTTPError
+from httpx import AsyncClient, Client, HTTPError
 import jwt
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
@@ -28,6 +31,7 @@ from .normalization import normalize
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
+REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 MESSAGES_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages"
 GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 RECEIPT_SENDERS = (
@@ -35,13 +39,17 @@ RECEIPT_SENDERS = (
 )
 MAX_MESSAGES_PER_SYNC = 100
 MAX_PAGES = 20
+MAX_MESSAGE_BYTES = 5 * 1024 * 1024
 TIMEOUT = 10.0
-SYNC_DEADLINE = 90.0
+SYNC_DEADLINE_SECONDS = 90.0
 STATE_AGE = timedelta(minutes=10)
+MAX_OAUTH_STATES = 1024
 FAILED = "Gmail could not be reached or authorization has expired. Try again or reconnect Gmail."
 NOT_CONFIGURED = "Configure the Google OAuth client ID and secret to connect Gmail."
 SYNCING: set[int] = set()
 SYNCING_LOCK = Lock()
+OAUTH_STATES: dict[str, float] = {}
+OAUTH_STATES_LOCK = Lock()
 
 router = APIRouter(
     prefix="/integrations/gmail", tags=["Gmail Receipts"], responses={401: {"description": "No valid session"}},
@@ -108,6 +116,24 @@ def state_key() -> bytes:
     return hmac.new(settings.jwt_secret.encode(), b"PantryDB Gmail OAuth state", sha256).digest()
 
 
+def issue_nonce() -> str:
+    nonce = token_urlsafe(16)
+    with OAUTH_STATES_LOCK:
+        now = monotonic()
+        while OAUTH_STATES:
+            oldest = next(iter(OAUTH_STATES))
+            if OAUTH_STATES[oldest] > now and len(OAUTH_STATES) < MAX_OAUTH_STATES:
+                break
+            del OAUTH_STATES[oldest]
+        OAUTH_STATES[nonce] = now + STATE_AGE.total_seconds()
+    return nonce
+
+
+def consume_nonce(nonce: str) -> bool:
+    with OAUTH_STATES_LOCK:
+        return OAUTH_STATES.pop(nonce, 0.0) > monotonic()
+
+
 def stored_token(connection: GmailReceiptConnection | None) -> str:
     if connection is None:
         return ""
@@ -127,7 +153,8 @@ def synced_at(connection: GmailReceiptConnection | None) -> datetime | None:
 
 
 def lock_connection(db: DB, user_id: int) -> GmailReceiptConnection | None:
-    db.execute(select(User.id).where(User.id == user_id).with_for_update()).scalar_one()
+    # FOR NO KEY UPDATE remains compatible with the FK check when a pantry item moves to grocery.
+    db.execute(select(User.id).where(User.id == user_id).with_for_update(key_share=True)).scalar_one()
     return db.scalar(
         select(GmailReceiptConnection).where(GmailReceiptConnection.user_id == user_id)
         .with_for_update().execution_options(populate_existing=True)
@@ -150,33 +177,63 @@ def json_object(response) -> dict:
     return payload
 
 
+def token_form(config: MergedConfig, **grant: str) -> dict[str, str]:
+    return {"client_id": config.google_client_id, "client_secret": config.google_client_secret, **grant}
+
+
+def check_token(token: dict) -> dict:
+    access_token = token.get("access_token")
+    if not isinstance(access_token, str) or not access_token:
+        raise GmailUnavailable
+    return token
+
+
 def request_token(client: Client, config: MergedConfig, **grant: str) -> dict:
     with google_errors():
-        token = json_object(client.post(TOKEN_URL, data={
-            "client_id": config.google_client_id, "client_secret": config.google_client_secret, **grant,
-        }))
-        access_token = token.get("access_token")
-        if not isinstance(access_token, str) or not access_token:
+        return check_token(json_object(client.post(TOKEN_URL, data=token_form(config, **grant))))
+
+
+def request_timeout(deadline: float) -> float:
+    timeout = min(TIMEOUT, deadline - monotonic())
+    if timeout <= 0:
+        raise GmailUnavailable
+    return timeout
+
+
+async def read_gmail_json(response, *, skip_unusable: bool = False) -> dict | None:
+    if skip_unusable and response.status_code == 404:
+        return None
+    response.raise_for_status()
+    if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+        if skip_unusable:
+            return None
+        raise GmailUnavailable
+    body = bytearray()
+    async for chunk in response.aiter_bytes():
+        if len(body) + len(chunk) > MAX_MESSAGE_BYTES:
+            if skip_unusable:
+                return None
             raise GmailUnavailable
-        return token
+        body.extend(chunk)
+    value = json.loads(body)
+    if not isinstance(value, dict):
+        raise GmailUnavailable
+    return value
 
 
 class GmailApi:
-    def __init__(self, client: Client, access_token: str, deadline: float):
+    def __init__(self, client: AsyncClient, access_token: str, deadline: float):
         self.client = client
         self.headers = {"Authorization": f"Bearer {access_token}"}
         self.deadline = deadline
 
-    def get(self, url: str, *, missing_ok: bool = False, **params) -> dict | None:
-        timeout = min(TIMEOUT, self.deadline - monotonic())
-        if timeout <= 0:
-            raise GmailUnavailable
-        response = self.client.get(url, headers=self.headers, params=params, timeout=timeout)
-        if missing_ok and response.status_code == 404:
-            return None
-        return json_object(response)
+    async def get(self, url: str, *, skip_unusable: bool = False, **params) -> dict | None:
+        async with self.client.stream(
+            "GET", url, headers=self.headers, params=params, timeout=request_timeout(self.deadline),
+        ) as response:
+            return await read_gmail_json(response, skip_unusable=skip_unusable)
 
-    def message_ids(self, request: SyncIn, imported_ids: set[str]) -> list[str]:
+    async def message_ids(self, request: SyncIn, imported_ids: set[str]) -> list[str]:
         query = f"newer_than:{request.lookback_days}d {RECEIPT_SENDERS}"
         ids: dict[str, None] = {}
         cursor = None
@@ -185,7 +242,7 @@ class GmailApi:
             params = {"q": query, "maxResults": MAX_MESSAGES_PER_SYNC}
             if cursor:
                 params["pageToken"] = cursor
-            payload = self.get(MESSAGES_URL, **params)
+            payload = await self.get(MESSAGES_URL, **params)
             messages = payload.get("messages", [])
             if not isinstance(messages, list):
                 raise GmailUnavailable
@@ -207,25 +264,34 @@ class GmailApi:
         return list(ids)
 
 
-def fetch_receipts(
+async def fetch_receipts(
     config: MergedConfig, refresh_token: str, request: SyncIn, imported_ids: set[str],
-) -> tuple[int, list[Receipt]]:
-    deadline = monotonic() + SYNC_DEADLINE
-    with google_errors(), Client(timeout=TIMEOUT) as client:
-        token = request_token(client, config, grant_type="refresh_token", refresh_token=refresh_token)
-        if "scope" in token and (
-            not isinstance(token["scope"], str) or not scope_granted(token["scope"])
-        ):
-            raise GmailUnavailable
-        api = GmailApi(client, token["access_token"], deadline)
-        message_ids = api.message_ids(request, imported_ids)
-        receipts = []
-        for message_id in message_ids:
-            message = api.get(f"{MESSAGES_URL}/{message_id}", format="full", missing_ok=True)
-            receipt = parse_message(message_id, message) if message is not None else None
-            if receipt is not None:
-                receipts.append(receipt)
-        return len(message_ids), receipts
+) -> dict[str, Receipt | None]:
+    deadline = monotonic() + SYNC_DEADLINE_SECONDS
+    try:
+        with google_errors():
+            async with asyncio.timeout(SYNC_DEADLINE_SECONDS), AsyncClient(
+                headers={"Accept-Encoding": "identity"}, timeout=TIMEOUT,
+            ) as client:
+                async with client.stream(
+                    "POST", TOKEN_URL,
+                    data=token_form(config, grant_type="refresh_token", refresh_token=refresh_token),
+                    timeout=request_timeout(deadline),
+                ) as response:
+                    token = check_token(await read_gmail_json(response))
+                if "scope" in token and (
+                    not isinstance(token["scope"], str) or not scope_granted(token["scope"])
+                ):
+                    raise GmailUnavailable
+                api = GmailApi(client, token["access_token"], deadline)
+                receipts = {}
+                for message_id in await api.message_ids(request, imported_ids):
+                    message = await api.get(f"{MESSAGES_URL}/{message_id}", format="full", skip_unusable=True)
+                    receipts[message_id] = parse_message(message_id, message) if message is not None else None
+                request_timeout(deadline)
+                return receipts
+    except TimeoutError:
+        raise GmailUnavailable from None
 
 
 def upsert_product(db: DB, item: ReceiptItem) -> int:
@@ -243,22 +309,28 @@ def upsert_product(db: DB, item: ReceiptItem) -> int:
     return db.execute(statement).scalar_one()
 
 
-def apply_receipts(db: DB, user_id: int, receipts: list[Receipt], result: SyncOut) -> None:
+def apply_receipts(db: DB, user_id: int, receipts: dict[str, Receipt | None], result: SyncOut) -> None:
     if not receipts:
         return
     previous = db.execute(select(GmailImportedReceipt.message_id, GmailImportedReceipt.dedupe_key).where(
         GmailImportedReceipt.user_id == user_id,
-        or_(GmailImportedReceipt.message_id.in_([r.message_id for r in receipts]),
-            GmailImportedReceipt.dedupe_key.in_([r.dedupe_key for r in receipts])),
+        or_(GmailImportedReceipt.message_id.in_(receipts),
+            GmailImportedReceipt.dedupe_key.in_([r.dedupe_key for r in receipts.values() if r is not None])),
     )).all()
     messages = {message_id for message_id, _ in previous}
     keys = {key for _, key in previous}
     new_receipts = []
-    for receipt in receipts:
-        if receipt.message_id in messages or receipt.dedupe_key in keys:
+    for message_id, receipt in receipts.items():
+        if message_id in messages:
             result.skipped_receipts += 1
             continue
-        messages.add(receipt.message_id)
+        if receipt is None or receipt.dedupe_key in keys:
+            db.add(GmailImportedReceipt(
+                user_id=user_id, message_id=message_id, dedupe_key=f"msg:{message_id}",
+                provider="unrecognized" if receipt is None else "duplicate", item_count=0,
+            ))
+            result.skipped_receipts += 1
+            continue
         keys.add(receipt.dedupe_key)
         new_receipts.append(receipt)
     if not new_receipts:
@@ -328,7 +400,9 @@ def oauth_start(request: Request, db: DB, user: CurrentUser):
     if not configured(config):
         raise HTTPException(503, NOT_CONFIGURED)
     now = datetime.now(timezone.utc)
-    state = jwt.encode({"uid": user.id, "iat": now, "exp": now + STATE_AGE}, state_key(), algorithm="HS256")
+    state = jwt.encode(
+        {"uid": user.id, "iat": now, "exp": now + STATE_AGE, "jti": issue_nonce()}, state_key(), algorithm="HS256",
+    )
     uri = redirect_uri(request)
     query = urlencode({
         "client_id": config.google_client_id, "redirect_uri": uri, "response_type": "code",
@@ -340,11 +414,11 @@ def oauth_start(request: Request, db: DB, user: CurrentUser):
 @router.get("/oauth/callback", name="gmail_oauth_callback", status_code=303, response_class=RedirectResponse)
 def oauth_callback(request: Request, db: DB, user: CurrentUser, state: str = "", code: str = "", error: str = ""):
     try:
-        claims = jwt.decode(state, state_key(), algorithms=["HS256"], options={"require": ["uid", "iat", "exp"]})
+        claims = jwt.decode(state, state_key(), algorithms=["HS256"], options={"require": ["uid", "iat", "exp", "jti"]})
     except jwt.InvalidTokenError:
         claims = {}
     user_id = user.id
-    if claims.get("uid") != user_id:
+    if claims.get("uid") != user_id or not consume_nonce(claims["jti"]):
         raise HTTPException(400, "Gmail authorization expired or is invalid. Try connecting again.")
     if error or not code:
         return RedirectResponse("/?gmail=denied", status_code=303)
@@ -377,9 +451,17 @@ def oauth_callback(request: Request, db: DB, user: CurrentUser, state: str = "",
 @router.delete("/connection", status_code=204)
 def disconnect(db: DB, user: CurrentUser):
     connection = lock_connection(db, user.id)
+    refresh_token = stored_token(connection)
     if connection is not None:
         db.delete(connection)
     db.commit()
+    if refresh_token:
+        try:
+            with Client(timeout=TIMEOUT) as client:
+                with client.stream("POST", REVOKE_URL, data={"token": refresh_token}):
+                    pass
+        except (HTTPError, ValueError):
+            pass
     return Response(status_code=204)
 
 
@@ -401,14 +483,14 @@ def run_sync(db: DB, user: CurrentUser, request: SyncIn | None = None):
         )))
         db.rollback()
         try:
-            scanned, receipts = fetch_receipts(config, refresh_token, request or SyncIn(), imported_ids)
+            receipts = asyncio.run(fetch_receipts(config, refresh_token, request or SyncIn(), imported_ids))
         except GmailUnavailable:
             raise HTTPException(502, FAILED) from None
 
         connection = lock_connection(db, user_id)
         if connection is None or connection.refresh_token != snapshot:
             raise HTTPException(409, "Gmail connection changed during sync. Try again.")
-        result = SyncOut(status="ok", scanned_messages=scanned, skipped_receipts=scanned - len(receipts))
+        result = SyncOut(status="ok", scanned_messages=len(receipts))
         apply_receipts(db, user_id, receipts, result)
         now = datetime.now(timezone.utc)
         connection.last_synced_at = now

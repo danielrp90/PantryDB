@@ -163,9 +163,11 @@ GET /api/integrations/gmail/status
 GET /api/integrations/gmail/oauth/start -> {auth_url: string, redirect_uri: string}
   503 if the shared Google OAuth client credentials are missing.
 GET /api/integrations/gmail/oauth/callback?state=&code=&error=
-  303 to /?gmail=connected or /?gmail=denied; 400 invalid or expired state.
+  303 to /?gmail=connected or /?gmail=denied; 400 invalid, expired, or reused state.
 DELETE /api/integrations/gmail/connection -> 204
-  Forgets the Gmail token but leaves imported inventory and deduplication records.
+  Removes the Gmail token locally and attempts to revoke it at Google. Imported
+  inventory and deduplication records remain. Google may also revoke other
+  Google scopes granted to the same OAuth project by that Google account.
 POST /api/integrations/gmail/sync
   Optional body: {max_messages?: integer (1–100, default 25),
                   lookback_days?: integer (1–365, default 30)}
@@ -193,9 +195,12 @@ POST /api/integrations/walmart/cart-link/from-grocery (session required; no body
 Sync imports supported Walmart, Whole Foods Market, and Club Publix emails'
 inline receipt items into the signed-in account's pantry. Gmail message IDs
 and retailer order IDs prevent repeated imports. Already-imported message
-IDs are filtered out before fetching; unrecognized messages and order
-duplicates found during parsing are counted as skipped. Gmail attachments
-are not downloaded.
+IDs and terminal skips are filtered out before fetching. Unrecognized
+messages and order duplicates found during parsing are counted as skipped
+and recorded so later syncs can reach older messages. Receipts require a
+Gmail authentication result aligned with the retailer's domain. Gmail
+attachments are not downloaded. Individual messages are capped at 5 MiB
+before parsing and each fetch has a 90-second wall-clock limit.
 Walmart items with recognized `usItemId`s are linked in the product cache.
 The grocery cart uses a grocery item's Walmart link when present, or an
 unambiguous match in the same account's pantry. It skips quantities that are

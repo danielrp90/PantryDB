@@ -18,7 +18,10 @@ MAX_ENCODED_BODY = 1_400_000
 MAX_RECEIPT_ITEMS = 200
 MAX_QUANTITY = Decimal("999999999.999")
 WALMART_ITEM_ID = r"[0-9]{1,20}"
-WALMART_LINK = re.compile(r"(?:https?://|//)?(?:[a-z0-9-]+\.)*walmart\.com(?:/[^\s<>|\[\]]+)", re.I)
+DOMAIN_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+WALMART_LINK = re.compile(
+    rf"(?<![^\s([{{<|])(?:(?:https?:)?//)?(?:{DOMAIN_LABEL}\.)*walmart\.com/[^\s<>|\[\]]+", re.I,
+)
 URL = re.compile(r"(?:https?://|//)[^\s<>|\[\]]+", re.I)
 ITEM_PARAM = re.compile(r"(?<![\w?&.:/=%-])(?:usItemId|itemId)\s*=\s*(" + WALMART_ITEM_ID + r")\b", re.I)
 ORDER_VALUE = (
@@ -28,8 +31,8 @@ ORDER_VALUE = (
 )
 ORDER = re.compile(r"\border\b" + ORDER_VALUE, re.I)
 PUBLIX_ORDER = re.compile(r"\b(?:receipt|transaction|order)\b" + ORDER_VALUE, re.I)
-AUTH_RESULT = re.compile(r"^\s*(dkim|dmarc|spf)\s*=\s*([a-z]+)\b", re.I)
-AUTH_DOMAIN = re.compile(r"\b(header\.(?:d|i|from))\s*=\s*\"?([^\s\"();]+)", re.I)
+AUTH_RESULT = re.compile(r"^\s*(dkim|dmarc|spf)\s*=\s*pass(?=\s|$)", re.I)
+AUTH_PROPERTY = re.compile(r'(?<!\S)([\w.]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^"\s]+))')
 AMAZON_ORDER = re.compile(r"\b[0-9]{3}-[0-9]{7}-[0-9]{7}\b")
 WHOLE_FOODS = re.compile(r"\bwhole\s+foods\b", re.I)
 QUANTITY_VALUE = r"[0-9]{1,9}(?:\.[0-9]{1,3})?"
@@ -125,8 +128,6 @@ class ReceiptHTML(HTMLParser):
 
 def walmart_id(text: str) -> str | None:
     for match in WALMART_LINK.finditer(text):
-        if match.start() and text[match.start() - 1] not in " \t\n([{<|":
-            continue
         raw = match[0].rstrip(".,;)>]}")
         if raw.startswith("//"):
             raw = "https:" + raw
@@ -166,29 +167,57 @@ def _header(payload: dict, name: str) -> str:
     return next(_headers(payload, name), "")
 
 
+def _auth_clauses(header: str) -> list[str]:
+    clauses = []
+    part = []
+    depth = 0
+    quoted = escaped = False
+    for char in header:
+        if escaped:
+            escaped = False
+        elif char == "\\" and (quoted or depth):
+            escaped = True
+        elif char == '"' and not depth:
+            quoted = not quoted
+        elif char == "(" and not quoted:
+            if depth == 0:
+                part.append(" ")
+            depth += 1
+            continue
+        elif char == ")" and depth:
+            depth -= 1
+            continue
+        elif char == ";" and not (quoted or depth):
+            clauses.append("".join(part))
+            part = []
+            continue
+        if not depth:
+            part.append(char)
+    return [] if depth or quoted else [*clauses, "".join(part)]
+
+
 def _acceptable_authentication(payload: dict, domain: str) -> bool:
-    headers = list(_headers(payload, "authentication-results"))
-    if not headers:
-        return True
-    # Prefer the topmost Gmail result over authentication claims from earlier hops.
-    header = next((value for value in headers if value.split(";", 1)[0].strip().lower() == "mx.google.com"), headers[0])
-    failures = False
-    for clause in header.split(";"):
+    header = next((value for value in _headers(payload, "authentication-results")
+                   if value.split(";", 1)[0].strip().lower() == "mx.google.com"), "")
+    for clause in _auth_clauses(header)[1:]:
         result = AUTH_RESULT.match(clause)
         if result is None:
             continue
-        method, status = (part.lower() for part in result.groups())
-        if status == "fail" or (method == "dkim" and status in {"temperror", "permerror"}):
-            failures = True
-        if status != "pass" or method not in {"dkim", "dmarc"}:
-            continue
-        fields = {"header.d", "header.i"} if method == "dkim" else {"header.from"}
-        for field, value in AUTH_DOMAIN.findall(clause):
-            field = field.lower()
-            signed_domain = (value.rsplit("@", 1)[-1] if field == "header.i" else value).lower().rstrip(".")
-            if field in fields and (signed_domain == domain or signed_domain.endswith("." + domain)):
-                return True
-    return not failures
+        method = result[1].lower()
+        fields = {
+            key.lower(): (quoted or bare).lower()
+            for key, quoted, bare in AUTH_PROPERTY.findall(clause[result.end():])
+        }
+        if method == "dkim":
+            value = fields.get("header.d", fields.get("header.i", "").rsplit("@", 1)[-1])
+        elif method == "dmarc":
+            value = fields.get("header.from", "")
+        else:
+            value = fields.get("smtp.mailfrom", "").rsplit("@", 1)[-1]
+        signed_domain = value.rstrip(".")
+        if re.fullmatch(rf"(?:{DOMAIN_LABEL}\.)*{re.escape(domain)}", signed_domain):
+            return True
+    return False
 
 
 def _bodies(payload: dict) -> list[str]:

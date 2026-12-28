@@ -1,9 +1,13 @@
+import asyncio
 from base64 import urlsafe_b64encode
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from email.utils import parseaddr
+import logging
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+from unittest.mock import Mock
 
 from alembic import command
 from alembic.config import Config
@@ -11,6 +15,7 @@ import httpx
 import jwt
 import pytest
 from sqlalchemy import create_engine, inspect, select, text
+from sqlalchemy.dialects import postgresql
 
 from app import auth, db as database, gmail_receipts as gmail
 from app import google_tasks
@@ -41,11 +46,15 @@ def mime(kind, value):
     return {"mimeType": kind, "body": {"data": urlsafe_b64encode(value.encode()).decode().rstrip("=")}}
 
 
-def message(sender, subject, content):
+def message(sender, subject, content, *, authenticated=True):
     payload = mime("text/plain", content) if isinstance(content, str) else content
+    headers = [{"name": "From", "value": sender}, {"name": "Subject", "value": subject}]
+    if authenticated:
+        domain = parseaddr(sender)[1].rsplit("@", 1)[-1]
+        headers.append({"name": "Authentication-Results", "value": f"mx.google.com; dkim=pass header.d={domain}"})
     return {"payload": {
         **payload,
-        "headers": [{"name": "From", "value": sender}, {"name": "Subject", "value": subject}],
+        "headers": headers,
     }}
 
 
@@ -57,6 +66,12 @@ class FakeGmail:
         self.token = {"access_token": ACCESS_TOKEN, "refresh_token": REFRESH_TOKEN, "scope": gmail.GMAIL_READONLY_SCOPE}
         self.fail_at = None
         self.before_request = lambda: None
+        self.delay = 0
+
+    async def async_request(self, request):
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        return self(request)
 
     def __call__(self, request):
         self.before_request()
@@ -64,6 +79,11 @@ class FakeGmail:
         assert request.url.scheme == "https"
         assert 0 < request.extensions["timeout"]["read"] <= gmail.TIMEOUT
         if request.url.host == "oauth2.googleapis.com":
+            if request.url.path == "/revoke":
+                assert request.method == "POST" and parse_qs(request.content.decode()) == {"token": [REFRESH_TOKEN]}
+                if self.fail_at == "revoke":
+                    raise httpx.ReadTimeout(f"{UPSTREAM_DETAIL} {REFRESH_TOKEN}", request=request)
+                return httpx.Response(200)
             assert request.method == "POST" and request.url.path == "/token"
             form = parse_qs(request.content.decode())
             assert form["client_id"] == [CLIENT_ID] and form["client_secret"] == [CLIENT_SECRET]
@@ -78,6 +98,7 @@ class FakeGmail:
             return httpx.Response(200, json=self.token)
         assert request.url.host == "gmail.googleapis.com" and request.method == "GET"
         assert request.headers["Authorization"] == f"Bearer {ACCESS_TOKEN}"
+        assert request.headers["Accept-Encoding"] == "identity"
         path = request.url.path
         assert path.startswith("/gmail/v1/users/me/messages")
         if path.endswith("/messages"):
@@ -88,6 +109,8 @@ class FakeGmail:
         if self.fail_at == "message":
             raise httpx.ReadTimeout(f"{UPSTREAM_DETAIL} {ACCESS_TOKEN}", request=request)
         message = self.messages.get(path.rsplit("/", 1)[-1])
+        if isinstance(message, httpx.Response):
+            return message
         return httpx.Response(200, json=message) if message is not None else httpx.Response(404)
 
     def list_messages(self, *message_ids):
@@ -103,7 +126,11 @@ def google(monkeypatch):
         "email": credential, "sub": credential, "email_verified": True,
     })
     fake = FakeGmail()
+    monkeypatch.setattr(gmail, "OAUTH_STATES", {})
     monkeypatch.setattr(gmail, "Client", lambda **kwargs: httpx.Client(transport=httpx.MockTransport(fake), **kwargs))
+    monkeypatch.setattr(gmail, "AsyncClient", lambda **kwargs: httpx.AsyncClient(
+        transport=httpx.MockTransport(fake.async_request), **kwargs,
+    ))
     return fake
 
 
@@ -172,12 +199,15 @@ def test_oauth_scope_state_status_and_disconnect(user, outbound_without_transact
     assert query["prompt"] == ["consent"]
     assert query["response_type"] == ["code"]
     claims = jwt.decode(query["state"][0], gmail.state_key(), algorithms=["HS256"])
-    assert claims["uid"] == user_id and claims["exp"] - claims["iat"] == 600
+    assert claims["uid"] == user_id and claims["exp"] - claims["iat"] == 600 and claims["jti"]
     with pytest.raises(jwt.InvalidSignatureError):
         jwt.decode(query["state"][0], database.settings.jwt_secret, algorithms=["HS256"])
     with pytest.raises(jwt.InvalidSignatureError):
         jwt.decode(query["state"][0], google_tasks.state_key(), algorithms=["HS256"])
-    assert callback(user, query["state"][0], code="mock-auth-code").headers["location"] == "/?gmail=connected"
+    response = callback(user, query["state"][0], code="mock-auth-code")
+    assert response.headers["location"] == "/?gmail=connected"
+    assert response.headers["referrer-policy"] == "no-referrer"
+    assert callback(user, query["state"][0], code="mock-auth-code").status_code == 400
     status = user.get(f"{GMAIL}/status").json()
     assert status["connected"] and status["scope_granted"]
     assert ACCESS_TOKEN not in str(status) and REFRESH_TOKEN not in str(status)
@@ -192,18 +222,69 @@ def test_oauth_scope_state_status_and_disconnect(user, outbound_without_transact
 
 
 def test_oauth_invalid_expired_other_account_and_denied_state(user, google):
-    state = start(user)[1]["state"][0]
     for params in ({}, {"error": "access_denied", "code": "mock-auth-code"}):
+        state = start(user)[1]["state"][0]
         response = callback(user, state, **params)
         assert response.status_code == 303 and response.headers["location"] == "/?gmail=denied"
+        assert callback(user, state, code="mock-auth-code").status_code == 400
     now = datetime.now(timezone.utc)
-    expired = jwt.encode({"uid": 1, "iat": now - timedelta(minutes=20), "exp": now - timedelta(minutes=10)},
-                         gmail.state_key(), algorithm="HS256")
+    expired = jwt.encode({
+        "uid": 1, "iat": now - timedelta(minutes=20), "exp": now - timedelta(minutes=10), "jti": gmail.issue_nonce(),
+    }, gmail.state_key(), algorithm="HS256")
     for invalid in ("not-a-valid-state", expired):
         assert callback(user, invalid, code="mock-auth-code").status_code == 400
+    state = start(user)[1]["state"][0]
     login(user, "other@example.test")
     assert callback(user, state, code="mock-auth-code").status_code == 400
     assert not google.requests
+
+
+def test_oauth_nonce_cache_is_bounded_and_expires(user, google, monkeypatch):
+    now = 200.0
+    monkeypatch.setattr(gmail, "monotonic", lambda: now)
+    monkeypatch.setattr(gmail, "MAX_OAUTH_STATES", 1)
+    first = start(user)[1]["state"][0]
+    second = start(user)[1]["state"][0]
+    assert len(gmail.OAUTH_STATES) == 1
+    assert callback(user, first, code="mock-auth-code").status_code == 400
+    now += gmail.STATE_AGE.total_seconds()
+    assert callback(user, second, code="mock-auth-code").status_code == 400
+    assert not google.requests
+
+
+def test_disconnect_commits_before_best_effort_revocation(connected, google, caplog):
+    owner_id = connected.get("/api/auth/me").json()["id"]
+
+    def verify_committed():
+        with session() as db:
+            assert db.get(GmailReceiptConnection, owner_id) is None
+
+    google.before_request = verify_committed
+    google.fail_at = "revoke"
+    for _ in range(2):
+        response = connected.delete(f"{GMAIL}/connection")
+        assert response.status_code == 204
+        assert REFRESH_TOKEN not in response.text + caplog.text
+    assert [req.url.path for req in google.requests] == ["/token", "/revoke"]
+
+
+def test_callback_access_log_redacts_query_only_for_gmail(caplog):
+    logger = logging.getLogger("uvicorn.access")
+    caplog.set_level(logging.INFO, logger.name)
+    fmt = '%s - "%s %s HTTP/%s" %s'
+    logger.info(fmt, "client", "GET", f"{GMAIL}/oauth/callback?code=private-grant&state=private-state", "1.1", 303)
+    logger.info(fmt, "client", "GET", "/api/pantry?visible=1", "1.1", 200)
+    assert "private-grant" not in caplog.text and "private-state" not in caplog.text
+    assert f"{GMAIL}/oauth/callback HTTP/" in caplog.text and "/api/pantry?visible=1" in caplog.text
+
+
+def test_postgres_connection_lock_is_compatible_with_foreign_key_checks():
+    db = Mock()
+    gmail.lock_connection(db, 1)
+    user_lock = str(db.execute.call_args.args[0].compile(dialect=postgresql.dialect()))
+    connection_lock = str(db.scalar.call_args.args[0].compile(dialect=postgresql.dialect()))
+    assert user_lock.endswith("FOR NO KEY UPDATE")
+    assert connection_lock.endswith("FOR UPDATE")
 
 
 @pytest.mark.parametrize("failure", ["upstream", "wrong_scope", "missing_scope", "missing_refresh_token"])
@@ -251,6 +332,10 @@ def test_walmart_nested_html_and_plain_alternatives():
     ("https://walmart.com/item?itemId=987", "987"),
     ("usItemId=555", "555"),
     ("https://other.example/item?usItemId=555", None),
+    ("https://evilwalmart.com/ip/0123", None),
+    ("https://www.walmart.com.evil.example/ip/0123", None),
+    ("https://www.walmart.com@evil.example/ip/0123", None),
+    ("https://evil.example/https://walmart.com/ip/0123", None),
 ])
 def test_walmart_plain_item_identifiers(link, item_id):
     receipt = parse_message("walmart-msg", message(WALMART, "Order number: 827-15", f"Tea Qty: 3 $1.20 {link}"))
@@ -309,14 +394,29 @@ def test_non_receipts_not_imported(sender, subject, body):
     (PUBLIX, "spf=fail; dkim=pass header.d=publix.com", True),
     (AMAZON, "spf=fail; dmarc=pass header.from=wholefoodsmarket.com", False),
     (AMAZON, "spf=fail; dmarc=pass header.from=amazon.com", True),
+    (WALMART, "dkim=pass header.d=evil.example header.i=@walmart.com", False),
+    (WALMART, "dkim=pass (header.d=walmart.com) header.d=evil.example", False),
+    (WALMART, "dkim=pass (nested (comment); dkim=pass header.d=walmart.com) header.d=evil.example", False),
+    (WALMART, 'dkim=pass reason="outer; dkim=pass header.d=walmart.com" header.d=evil.example', False),
+    (WALMART, "spf=pass (google.com: authorized sender) smtp.mailfrom=orders@walmart.com", True),
+    (WALMART, "spf=pass smtp.helo=walmart.com", False),
 ])
 def test_receipt_authentication(sender, result, accepted):
-    email = message(sender, "Whole Foods Market receipt #123", "Bananas $0.75")
+    email = message(sender, "Whole Foods Market receipt #123", "Bananas $0.75", authenticated=False)
     email["payload"]["headers"] += [
         {"name": "Authentication-Results", "value": f"mx.google.com; {result}"},
         {"name": "Authentication-Results", "value": "other.example; dmarc=pass header.from=walmart.com"},
     ]
     assert (parse_message("auth-message", email) is not None) == accepted
+
+
+def test_receipt_authentication_fails_closed_for_missing_or_non_gmail_results():
+    email = message(WALMART, "Order #12345", "Bananas $0.75", authenticated=False)
+    assert parse_message("auth-message", email) is None
+    email["payload"]["headers"].append({
+        "name": "Authentication-Results", "value": "attacker.example; dkim=pass header.d=walmart.com",
+    })
+    assert parse_message("auth-message", email) is None
 
 
 @pytest.mark.parametrize(("sender", "subject", "body"), [
@@ -416,7 +516,7 @@ def test_sync_paginates_updates_pantry_and_deduplicates(connected, google, outbo
     ))
     google.messages["wm"] = message(WALMART, "Order #99", "Honeycrisp Apples Qty: 2 $5.01")
     result = connected.post(f"{GMAIL}/sync", json={"max_messages": 5}).raise_for_status().json()
-    assert (result["scanned_messages"], result["imported_receipts"], result["skipped_receipts"]) == (2, 0, 2)
+    assert (result["scanned_messages"], result["imported_receipts"], result["skipped_receipts"]) == (0, 0, 0)
     assert result["items_updated"] == 0
     with session() as db:
         rows = {row.simple_id: row for row in db.scalars(select(PantryItem).where(PantryItem.user_id == user_id))}
@@ -428,7 +528,7 @@ def test_sync_paginates_updates_pantry_and_deduplicates(connected, google, outbo
                 product.category, product.stock_status) == (
                     "walmart", "12345", "Honeycrisp Apples", Decimal("4.50"), "Uncategorized", "in_stock",
                 )
-        assert len(db.scalars(select(GmailImportedReceipt).where(GmailImportedReceipt.user_id == user_id)).all()) == 3
+        assert len(db.scalars(select(GmailImportedReceipt).where(GmailImportedReceipt.user_id == user_id)).all()) == 5
 
     connected.delete(f"{GMAIL}/connection").raise_for_status()
     connect(connected)
@@ -458,6 +558,61 @@ def test_sync_advances_past_imported_messages(connected, google):
     ]
     with session() as db:
         assert db.scalar(select(PantryItem)).quantity == Decimal(6)
+
+
+def test_sync_advances_past_unrecognized_and_order_duplicate_messages(connected, google):
+    google.list_messages("new", "unrecognized", "duplicate", "old")
+    google.messages = {
+        "new": message(WALMART, "Order #12345", "Tea Qty: 2"),
+        "unrecognized": message(WALMART, "Order #12346", "Tea Qty: 50", authenticated=False),
+        "duplicate": message(WALMART, "Order #12345", "Tea Qty: 2"),
+        "old": message(WALMART, "Order #12344", "Tea Qty: 3"),
+    }
+    for expected in ((1, 0), (0, 1), (0, 1), (1, 0), (0, 0)):
+        summary = connected.post(f"{GMAIL}/sync", json={"max_messages": 1}).raise_for_status().json()
+        assert (summary["imported_receipts"], summary["skipped_receipts"]) == expected
+    with session() as db:
+        receipts = {receipt.message_id: receipt for receipt in db.scalars(select(GmailImportedReceipt))}
+        for disposition in ("unrecognized", "duplicate"):
+            receipt = receipts[disposition]
+            assert (receipt.provider, receipt.dedupe_key, receipt.item_count, receipt.order_id) == (
+                disposition, f"msg:{disposition}", 0, None,
+            )
+        assert db.scalar(select(PantryItem)).quantity == Decimal(5)
+
+
+def test_sync_stops_streaming_at_message_byte_cap(connected, google, monkeypatch):
+    class OversizedBody(httpx.AsyncByteStream):
+        chunks = 0
+        closed = False
+
+        async def __aiter__(self):
+            for _ in range(3):
+                self.chunks += 1
+                yield b"x" * 350
+
+        async def aclose(self):
+            self.closed = True
+
+    stream = OversizedBody()
+    monkeypatch.setattr(gmail, "MAX_MESSAGE_BYTES", 512)
+    google.list_messages("oversized", "valid")
+    google.messages = {
+        "oversized": httpx.Response(200, stream=stream),
+        "valid": message(WALMART, "Order #12345", "Tea Qty: 1"),
+    }
+    summary = connected.post(f"{GMAIL}/sync").raise_for_status().json()
+    assert (summary["imported_receipts"], summary["skipped_receipts"]) == (1, 1)
+    assert stream.chunks == 2 and stream.closed
+
+
+def test_sync_wall_clock_deadline_cancels_upstream_io(connected, google, monkeypatch):
+    monkeypatch.setattr(gmail, "SYNC_DEADLINE_SECONDS", 0.025)
+    google.delay = 1
+    response = connected.post(f"{GMAIL}/sync")
+    assert response.status_code == 502 and response.json() == {"detail": gmail.FAILED}
+    assert [req.url.path for req in google.requests] == ["/token"]
+    assert connected.get(f"{GMAIL}/status").json()["last_synced_at"] is None
 
 
 @pytest.mark.parametrize("max_messages", [1, 2])
