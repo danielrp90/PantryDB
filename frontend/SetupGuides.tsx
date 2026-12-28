@@ -1,7 +1,9 @@
 import { useState, type ReactNode } from 'react';
 import type { SetupProvider } from './api';
 
-function CopySnippet({ value, label }: { value: string; label: 'origin' | 'redirect URI' | 'install command' | 'helper command' }) {
+export function CopySnippet({ value, label, copyLabel }: {
+  value: string; label: 'origin' | 'redirect URI' | 'install command' | 'helper command'; copyLabel?: string;
+}) {
   const [feedback, setFeedback] = useState('');
 
   async function copy() {
@@ -32,7 +34,7 @@ function CopySnippet({ value, label }: { value: string; label: 'origin' | 'redir
 
   return <>
     <div className={label === 'origin' || label === 'redirect URI' ? 'setup-origin' : 'setup-command'}><code>{value}</code>
-      <button className="secondary" type="button" onClick={() => void copy()}>Copy {label}</button>
+      <button className="secondary" type="button" aria-label={copyLabel} onClick={() => void copy()}>Copy {label}</button>
     </div>
     <p className="setup-copy-status muted" role="status">{feedback}</p>
   </>;
@@ -44,7 +46,7 @@ export function GoogleSetupSteps({ liveSetup }: { liveSetup?: ReactNode }) {
       a project. In Google Auth Platform, configure the OAuth consent screen with an <strong>External</strong> audience,
       leave publishing status in <strong>Testing</strong> mode, and add your Google account under <strong>Test users</strong>.</li>
     <li>Create an <strong>OAuth client ID</strong> of type <strong>Web application</strong>. Add this site’s origin under <strong>Authorized JavaScript origins</strong>.
-      Google Sign-In alone does not need a redirect URI or client secret. Set them up only if you also enable Google Tasks sync.
+      Google Sign-In alone does not need a redirect URI or client secret. Set them up if you also use Google Tasks sync or Gmail Receipt Sync.
       <CopySnippet value={window.location.origin} label="origin" />
     </li>
     {liveSetup ? <li>{liveSetup}</li> : <>

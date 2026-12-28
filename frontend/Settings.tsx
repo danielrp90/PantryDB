@@ -6,6 +6,7 @@ import {
   type ProviderCheck, type RuntimeConfig, type SecretFieldState, type SetupCredentials, type SetupCredentialsUpdate, type SetupProvider, type SetupStatus,
 } from './api';
 import { AzureStandardSync } from './AzureStandardSync';
+import { GmailReceiptSync } from './GmailReceiptSync';
 import { SetupGuide } from './SetupGuides';
 
 type ChecklistProvider = Exclude<SetupProvider, 'whole_foods'>;
@@ -241,6 +242,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
   const [tasksSelection, setTasksSelection] = useState('');
   const [tasksAction, setTasksAction] = useState<TasksAction>();
   const [tasksConfigError, setTasksConfigError] = useState('');
+  const [gmailConfigVersion, setGmailConfigVersion] = useState(0);
   const [tasksFeedback, setTasksFeedback] = useState<TasksFeedback>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -374,6 +376,9 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
         }
       }
       const refreshTasks = scope === 'google_tasks' || changes.google_client_id !== undefined;
+      if (changes.google_client_id !== undefined || changes.google_client_secret !== undefined) {
+        setGmailConfigVersion((version) => version + 1);
+      }
       if (refreshTasks) {
         setTasksLists(undefined);
         setTasksSelection('');
@@ -584,6 +589,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
     <div className="page-heading"><p className="eyebrow">MAKE IT YOURS</p><h1>Settings &amp; Sync</h1><p>Choose your preferred store and configure grocery list sync.</p></div>
     {error && <p className="notice error" role="alert">{error}</p>}
     {notice && <p className="notice" role="status">{notice}</p>}
+    <GmailReceiptSync refreshLists={refreshLists} configVersion={gmailConfigVersion} />
     <section className="panel stack" aria-labelledby="ai-setup">
       <h2 id="ai-setup" tabIndex={-1}>AI setup</h2>
       <p className="muted">Photo scanning needs a vision-capable AI model. Configure it in your deployment’s <code>.env</code> file.

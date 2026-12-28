@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { money, safeHttpsUrl, unitMoney, type GrocerySummary, type Item, type ItemInput, type ListName } from './api';
 import { PhotoScanner } from './PhotoScanner';
+import { WalmartCartAction } from './WalmartCartAction';
 
 export function ItemForm({ item, busy, onSave, onCancel }: {
   item?: Item; busy: boolean; onSave: (item: ItemInput & { product_id?: null }) => Promise<boolean>; onCancel?: () => void;
@@ -79,6 +80,7 @@ export function Inventory({ name, items, summary, busy, isActive, write, review,
     </section>}
     {!grocery && <PhotoScanner isActive={isActive} onSaved={refreshLists} onOpenSettings={onOpenAiSettings} />}
     {isActive && <>
+    {grocery && <WalmartCartAction key={JSON.stringify(items.map(({ id, name, quantity, product_id }) => [id, name, quantity, product_id]))} />}
     <section className="panel"><h2>Add to {grocery ? 'grocery' : 'pantry'}</h2>
       <ItemForm busy={busy} onSave={(item) => write('', 'POST', item)} />
     </section>
