@@ -16,11 +16,18 @@ from sqlalchemy.orm import Session
 from .db import settings
 from .models import AppSetting, User
 
-SetupProviderName = Literal["azure_standard", "kroger", "themealdb", "ollama", "keep", "google_tasks"]
+SetupProviderName = Literal[
+    "azure_standard", "kroger", "whole_foods", "themealdb", "ollama", "keep", "google_tasks",
+]
 SECRET_KEYS = frozenset({
     "kroger_client_id", "kroger_client_secret", "keep_email", "keep_master_token", "google_client_secret",
 })
 BOOTSTRAP_LOCK = "bootstrap_completed"
+
+
+def is_store_id(value: str) -> bool:
+    # Whole Foods answers store 0 with its fallback store's results.
+    return value.isascii() and value.isdigit() and len(value) <= 10 and int(value) > 0
 
 
 def _fernet() -> Fernet:
@@ -58,6 +65,8 @@ class MergedConfig:
     llm_provider: str
     google_client_secret: str = field(repr=False)
     google_tasks_enabled: bool
+    whole_foods_store_id: str
+    whole_foods_enabled: bool
 
     @property
     def allowed_email_set(self) -> set[str]:
@@ -75,6 +84,8 @@ class MergedConfig:
                 return self.themealdb_enabled
             case "kroger":
                 return self.kroger_enabled and all(self.kroger_config[:3])
+            case "whole_foods":
+                return self.whole_foods_enabled and is_store_id(self.whole_foods_store_id)
             case "keep":
                 return self.keep_enabled and bool(self.keep_email and self.keep_master_token)
             case "ollama":
@@ -124,6 +135,7 @@ def get_merged_config(db: Session | None = None, *, allow_unavailable: bool = Fa
     keep_email, keep_token = value("keep_email"), value("keep_master_token")
     google_client_secret = value("google_client_secret")
     llm_provider = os.getenv("LLM_PROVIDER", "").strip().lower()
+    whole_foods_store_id = value("whole_foods_store_id")
     ollama_enabled = flag("ollama_enabled", llm_provider == "ollama")
     return MergedConfig(
         google_client_id=google_client_id,
@@ -143,6 +155,8 @@ def get_merged_config(db: Session | None = None, *, allow_unavailable: bool = Fa
         llm_provider="ollama" if ollama_enabled else ("" if llm_provider == "ollama" else llm_provider),
         google_client_secret=google_client_secret,
         google_tasks_enabled=flag("google_tasks_enabled", bool(google_client_id and google_client_secret)),
+        whole_foods_store_id=whole_foods_store_id,
+        whole_foods_enabled=flag("whole_foods_enabled", bool(whole_foods_store_id)),
     )
 
 

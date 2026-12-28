@@ -8,15 +8,38 @@ from time import monotonic
 import httpx
 from pydantic import ValidationError
 
-from .app_settings import get_merged_config
+from .app_settings import get_merged_config, is_store_id
 from .db import DB
 from .integrations import (
-    GroceryProvider, IntegrationUnavailable, ProductMatch, ProviderName, get_grocery_providers,
+    GroceryProvider, IntegrationUnavailable, ProductMatch, ProviderName, get_grocery_providers, is_asin,
 )
 
 LIMIT = 20
 _AZURE_CATEGORY_WORKERS = 8
 _AZURE_CATEGORY_TTL = 3600
+# The search endpoint answers HTTP 500 above this.
+_WHOLE_FOODS_MAX_LIMIT = 60
+_PACK_OF = re.compile(r"\bpack of (\d+)\b", re.IGNORECASE)
+_PACK = re.compile(
+    r"(?<![\d.])\b(\d+)\s*-?\s*(?:pk|packs?|count|ct|cans|bottles|bars|pouches|cups)\b", re.IGNORECASE,
+)
+_UNKNOWN_PACK = re.compile(r"\b(?:multi|twin|two)[ -]?packs?\b", re.IGNORECASE)
+_CUPS = re.compile(r"(?<![\d.])\b(\d+(?:\.\d+)?)\s*-?\s*cups?\b", re.IGNORECASE)
+# On these, a volume is how much the product holds, not how much is sold.
+_CAPACITY = re.compile(
+    r"\b(?:trash|garbage|liners?|containers?|(?:paper|plastic|party|compostable) cups?|"
+    r"(?:kitchen|storage|freezer|sandwich|snack|gallon|quart|zipper|zip|slider|drawstring|"
+    r"compost|compostable|lawn|leaf|wastebasket) bags?)\b",
+    re.IGNORECASE,
+)
+_MULTIPLIED = re.compile(r"\d+(?:\s*[x×]|\s+/\s)", re.IGNORECASE)
+_DAIRY = re.compile(r"\b(?:milk|yogurt)\b", re.IGNORECASE)
+_NUTRIENT = re.compile(r"\b(?:protein|sugar|fiber|carbs?|caffeine|fat)\b", re.IGNORECASE)
+_TRAILING_SIZE = re.compile(
+    r"(?<![\w./])(?:\d+\s*[x×]\s*)?(?:\d+(?:\.\d+)?|\.\d+)\s*"
+    r"(?:fl\.? ?oz|fz|oz|ounce|lbs?|kg|g|ml|lt?|gal|gl|qt|pt|pint|ct)\.?$",
+    re.IGNORECASE,
+)
 
 
 _UNITS = {
@@ -25,7 +48,9 @@ _UNITS = {
     "g": ("oz", "0.03527396195"), "gram": ("oz", "0.03527396195"),
     "kg": ("oz", "35.27396195"), "kilogram": ("oz", "35.27396195"),
     "fl oz": ("fl oz", "1"), "fluid ounce": ("fl oz", "1"),
-    "gal": ("fl oz", "128"), "gallon": ("fl oz", "128"),
+    "gal": ("fl oz", "128"), "gallon": ("fl oz", "128"), "gl": ("fl oz", "128"),
+    "fz": ("fl oz", "1"), "qt": ("fl oz", "32"), "quart": ("fl oz", "32"),
+    "pt": ("fl oz", "16"), "pint": ("fl oz", "16"), "lt": ("fl oz", "33.8140227"),
     "ml": ("fl oz", "0.0338140227"), "milliliter": ("fl oz", "0.0338140227"),
     "l": ("fl oz", "33.8140227"), "liter": ("fl oz", "33.8140227"),
     "ct": ("ct", "1"), "count": ("ct", "1"), "each": ("ct", "1"), "ea": ("ct", "1"),
@@ -301,6 +326,125 @@ class KrogerProvider:
         return matches[:limit]
 
 
+def _money(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        amount = Decimal(str(value))
+        if amount.is_finite() and amount >= 0:
+            return amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    except ArithmeticError:
+        pass
+    return None
+
+
+def _offer(price, quantity):
+    price = _money(price)
+    if price is None:
+        return None, None
+    return price, quantity if type(quantity) is int and quantity > 1 else 1
+
+
+def _whole_foods_size(product, name):
+    uom = product.get("uom")
+    if isinstance(uom, str) and uom.strip():
+        return f"1 {uom.strip()}"[:80]
+    head = re.sub(r"(?i)(\d)-(?=(?:ounce|oz)\b)", r"\1 ", name.split("|")[0])
+    sizes = []
+    for part in map(str.strip, re.split(r"(?i)[,()]| - |/(?=\s*[\d.]+\s*cups?\b)", head)):
+        if _NUTRIENT.search(part):
+            continue
+        if not _size_unit(part):
+            trailing = _TRAILING_SIZE.search(part)
+            part = trailing[0] if trailing else ""
+        unit = _size_unit(part)
+        if unit and not (unit == "fl oz" and _CAPACITY.search(head)):
+            sizes.append(part)
+    if not sizes:
+        return None
+    # A weight or volume says more than a trailing "1 Count".
+    size = next((part for part in reversed(sizes) if _size_unit(part) != "ct"), sizes[-1])
+    if not _MULTIPLIED.match(size):
+        count = _whole_foods_pack(head, size)
+        if count is None:
+            return None
+        if count > 1:
+            size = f"{count} x {size}"
+    return size if len(size) <= 80 and _size_unit(size) else None
+
+
+def _whole_foods_pack(head, size):
+    """Return how many of `size` are sold, or None when the title does not say."""
+    quoted = re.escape(size)
+    total = rf"\btotal(?: of| volume)?:?\s*{quoted}|(?<![\d.]){quoted}\s*\(?(?:in )?total\b"
+    if re.search(total, head, re.IGNORECASE) or re.search(r"\btotal\b", size, re.IGNORECASE):
+        return 1
+    if pack_of := _PACK_OF.search(head):
+        return int(pack_of[1])
+    amount, unit = _size_amount(size)
+    if unit == "fl oz":
+        # "16 FZ, 2 Cups" measures the volume in 8 fl oz cups.
+        head = _CUPS.sub(lambda cups: "" if Decimal(cups[1]) * 8 == amount else cups[0], head)
+    counts = {int(match[1]) for match in _PACK.finditer(head) if int(match[1]) >= 2}
+    if unit == "ct":
+        counts.discard(amount)
+    # Drinks list one container's volume. Weights, counts and dairy volumes are
+    # listed per item on some products and as the pack total on others.
+    if unit == "fl oz" and len(counts) == 1 and not _DAIRY.search(head):
+        return counts.pop()
+    return None if counts or _UNKNOWN_PACK.search(head) else 1
+
+
+def _whole_foods_match(product):
+    slug, name = product.get("slug"), product.get("name")
+    if not isinstance(slug, str) or not isinstance(name, str):
+        return None
+    asin = slug.rsplit("-", 1)[-1].upper()
+    if not is_asin(asin):
+        return None
+    regular = _money(product.get("regularPrice"))
+    sale, sale_quantity = _offer(product.get("salePrice"), product.get("saleMultiple"))
+    prime, prime_quantity = _offer(product.get("incrementalSalePrice"), product.get("primeMultiple"))
+    # Multi-buy and Prime offers are conditional, so they never set the item price.
+    price = sale if sale_quantity == 1 else regular
+    size = _whole_foods_size(product, name)
+    brand = product.get("brand")
+    return _match(
+        "whole_foods", asin, name.strip()[:400],
+        brand=brand.strip()[:200] or None if isinstance(brand, str) else None,
+        size=size, price=price, unit_price=price_per_size(price, size), size_unit=_size_unit(size),
+        stock_status="UNKNOWN", regular_price=regular, sale_price=sale, sale_quantity=sale_quantity,
+        prime_price=prime, prime_quantity=prime_quantity,
+    )
+
+
+class WholeFoodsProvider:
+    name = "whole_foods"
+
+    def __init__(self, store_id: str):
+        self._store_id = store_id
+
+    def search(self, term: str, *, limit: int = LIMIT) -> list[ProductMatch]:
+        term = term.strip()
+        if not term or limit <= 0:
+            return []
+        if not is_store_id(self._store_id):
+            raise IntegrationUnavailable("Set WHOLE_FOODS_STORE_ID to use Whole Foods.")
+        try:
+            with httpx.Client(base_url="https://www.wholefoodsmarket.com", timeout=6) as client:
+                response = client.get("/api/search", params={
+                    "text": term, "store": self._store_id, "limit": min(limit, _WHOLE_FOODS_MAX_LIMIT),
+                })
+                response.raise_for_status()
+                results = _mapping(response.json()).get("results")
+            if not isinstance(results, list):
+                raise ValueError("Expected a Whole Foods result list")
+        except (httpx.HTTPError, ValueError) as exc:
+            raise IntegrationUnavailable("Whole Foods catalog lookup is unavailable.") from exc
+        matches = [match for product in _records(results) if (match := _whole_foods_match(product))]
+        return matches[:limit]
+
+
 _AZURE = AzureStandardProvider()
 
 
@@ -316,4 +460,6 @@ def configured_grocery_providers(db: DB = None) -> dict[ProviderName, GroceryPro
         adapters["azure_standard"] = _AZURE
     if config.is_provider_configured("kroger"):
         adapters["kroger"] = _kroger_provider(config.kroger_config)
+    if config.is_provider_configured("whole_foods"):
+        adapters["whole_foods"] = WholeFoodsProvider(config.whole_foods_store_id)
     return adapters
