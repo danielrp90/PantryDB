@@ -912,6 +912,7 @@ describe('cart decisions', () => {
     await screen.findByRole('article', { name: 'Rice' });
     click('Find Store Matches for Rice');
     const choices = within(await screen.findByRole('group', { name: 'Choose a store product' }));
+    expect(choices.getAllByText('Whole Foods', { exact: true })).toHaveLength(2);
     expect(choices.getByText('365 by Whole Foods Market')).toBeInTheDocument();
     expect(choices.getByText('Regular: $4.99')).toBeInTheDocument();
     expect(choices.getByText('Sale: 2 for $7.00')).toBeInTheDocument();
@@ -926,6 +927,10 @@ describe('cart decisions', () => {
     fireEvent.click(link);
     expect(choices.getByRole('radio', { name: /Organic Jasmine Rice/ })).not.toBeChecked();
     expect(api.request('/products/search', 'POST')?.body).toEqual({ term: 'Rice' });
+    fireEvent.click(choices.getByRole('radio', { name: /Organic Jasmine Rice/ }));
+    click('Approve for Cart');
+    const approved = within(screen.getByRole('region', { name: 'Approved Cart' }));
+    expect(await approved.findByText('Organic Jasmine Rice · Whole Foods', { exact: true })).toBeVisible();
   });
 
   it('surfaces a catalog 503 detail and leaves manual entry available', async () => {
