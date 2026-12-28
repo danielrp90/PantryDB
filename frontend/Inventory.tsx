@@ -83,7 +83,10 @@ export function Inventory({ name, items, summary, busy, write, review }: {
     {[...categories].sort(([a], [b]) => a.localeCompare(b)).map(([category, entries]) => <section className="panel" key={category}>
       <h2>{category}</h2>
       {entries.map((item) => <article className="list-row" key={item.id} aria-label={item.name}>
-        <div><h3>{item.name}</h3><p className="muted">Qty {item.quantity}{item.size ? ` · ${item.size}` : ''}{item.price != null ? ` · ${money(item.price)} each` : ' · No price'}{item.unit_price != null ? ` · ${unitMoney(item.unit_price)} unit price` : ''}</p></div>
+        <div><h3>{item.name}</h3><p className="muted">Qty {item.quantity}{item.size ? ` · ${item.size}` : ''}{item.price != null ? ` · ${money(item.price)} each` : ' · No price'}{item.unit_price != null ? ` · ${unitMoney(item.unit_price)} unit price` : ''}</p>
+          {item.product_url && <a className="catalog-link" href={item.product_url} target="_blank" rel="noopener noreferrer"
+            aria-label={`Open ${item.name} at Amazon Whole Foods`}>Amazon Whole Foods</a>}
+        </div>
         {editing === item.id ? <ItemForm item={item} busy={busy} onCancel={() => setEditing(undefined)} onSave={async (update) => {
           const saved = await write('/' + item.id, 'PATCH', update);
           if (saved) setEditing(undefined);

@@ -14,6 +14,7 @@ const product = (id: string, description: string, price: string): Product => ({
   provider: 'azure_standard', provider_product_id: id, description, price, category: 'Grains',
   size: '16 oz', unit_price: '0.125', size_unit: 'oz', stock_status: 'IN_STOCK',
 });
+const wholeFoodsUrl = 'https://www.amazon.com/gp/product/B012345678?fpw=alm&almBrandId=VUZHIFdob2xlIEZvb2Rz';
 const runtimeConfig: RuntimeConfig = {
   google_client_id: '', dev_auth_enabled: true, secure_cookies: false, allowed_emails_configured: false,
   default_grocery_provider: 'azure_standard', features: { azure_standard: false, kroger: false, themealdb: false, ollama: false, keep: false, google_tasks: false },
@@ -545,6 +546,25 @@ describe('kitchen navigation', () => {
 });
 
 describe('lists', () => {
+  it.each([
+    ['Grocery', 'Grocery List', 'grocery'],
+    ['Pantry', 'Pantry Inventory', 'pantry'],
+  ] as const)('shows the Amazon Whole Foods link only for linked items in %s', async (page, heading, list) => {
+    fakeApi({ [list]: [
+      item(1, 'Oranges', { product_url: wholeFoodsUrl }),
+      item(2, 'Apples', { product_url: null }),
+    ] });
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Cart Decisions' });
+    selectPage(page);
+    await screen.findByRole('heading', { name: heading });
+    const link = row('Oranges').getByRole('link', { name: 'Open Oranges at Amazon Whole Foods' });
+    expect(link).toHaveAttribute('href', wholeFoodsUrl);
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(row('Apples').queryByRole('link')).not.toBeInTheDocument();
+  });
+
   describe.each(['grocery', 'pantry'] as const)('%s add form', (list) => {
     it.each(['edited', 'unchanged', 'failed', 'partial decimal'] as const)('handles a save with a %s draft', async (scenario) => {
       const pending = deferredReply();
@@ -658,17 +678,62 @@ describe('cart decisions', () => {
     click('Review All');
     const progress = await screen.findByText(/Ranking store matches.*local model can take a minute or two/);
     expect(progress).toHaveAttribute('role', 'status');
-    expect(screen.getByRole('button', { name: 'Find Store Matches' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Review All' })).toBeDisabled();
-    click('Find Store Matches');
+    const find = screen.getByRole('button', { name: 'Find Store Matches for Rice' });
+    const reviewAll = screen.getByRole('button', { name: 'Review All' });
+    expect(find).toBeEnabled();
+    expect(find).toHaveAttribute('aria-disabled', 'true');
+    expect(reviewAll).toBeEnabled();
+    expect(reviewAll).toHaveAttribute('aria-disabled', 'true');
+    click('Find Store Matches for Rice');
     click('Review All');
     expect(catalog).toHaveBeenCalledTimes(1);
     expect(ranking.handler).toHaveBeenCalledTimes(1);
     ranking.respond([200, [{ item: 'Short Grain Rice', source: 'azure_standard', reason: 'Lower price' }]]);
     expect(await screen.findByText('AI Recommended')).toBeInTheDocument();
     expect(progress).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Find Store Matches' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Review All' })).toBeEnabled();
+    expect(find).toHaveAttribute('aria-disabled', 'false');
+    expect(reviewAll).toHaveAttribute('aria-disabled', 'false');
+  });
+
+  it('shows Whole Foods brand, price tiers and safe links without selecting the product', async () => {
+    const rice = { ...product('short', 'Organic Jasmine Rice', '4.99'), provider: 'whole_foods', brand: '365 by Whole Foods Market',
+      regular_price: '4.99', sale_price: '7.00', sale_quantity: 2, prime_price: '3.25', prime_quantity: 1,
+      product_url: wholeFoodsUrl };
+    const plain = { ...product('long', 'Plain Rice', '5.25'), provider: 'whole_foods', brand: null,
+      regular_price: '5.25', sale_price: null, sale_quantity: null, prime_price: null, prime_quantity: null, product_url: null };
+    const api = fakeApi({ grocery: [item(1, 'Rice')], routes: {
+      'POST /products/search': success([rice, plain]),
+      'POST /suggestions/items': success([]),
+    } });
+    render(<App />);
+    await screen.findByRole('article', { name: 'Rice' });
+    click('Find Store Matches for Rice');
+    const choices = within(await screen.findByRole('group', { name: 'Choose a store product' }));
+    expect(choices.getByText('365 by Whole Foods Market')).toBeInTheDocument();
+    expect(choices.getByText('Regular: $4.99')).toBeInTheDocument();
+    expect(choices.getByText('Sale: 2 for $7.00')).toBeInTheDocument();
+    expect(choices.getByText('Prime: $3.25')).toBeInTheDocument();
+    expect(choices.getByText('Regular: $5.25')).toBeInTheDocument();
+    const link = choices.getByRole('link', { name: 'Open at Whole Foods: Organic Jasmine Rice (match for Rice)' });
+    expect(choices.getAllByRole('link')).toHaveLength(1);
+    expect(link).toHaveAttribute('href', wholeFoodsUrl);
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    link.addEventListener('click', (event) => event.preventDefault(), { once: true });
+    fireEvent.click(link);
+    expect(choices.getByRole('radio', { name: /Organic Jasmine Rice/ })).not.toBeChecked();
+    expect(api.request('/products/search', 'POST')?.body).toEqual({ term: 'Rice' });
+  });
+
+  it('surfaces a catalog 503 detail and leaves manual entry available', async () => {
+    fakeApi({ grocery: [item(1, 'Rice')], routes: {
+      'POST /products/search': () => [503, { detail: 'Whole Foods catalog lookup is temporarily unavailable.' }],
+    } });
+    render(<App />);
+    await screen.findByRole('article', { name: 'Rice' });
+    click('Find Store Matches for Rice');
+    expect(await screen.findByText(/Whole Foods catalog lookup is temporarily unavailable/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Enter price / size manually' })).toBeEnabled();
   });
 
   it('uses ranked matches, patches the chosen product and moves a purchase to the pantry', async () => {
@@ -714,7 +779,7 @@ describe('cart decisions', () => {
     } });
     render(<App />);
     await screen.findByRole('article', { name: 'Rice' });
-    click('Find Store Matches');
+    click('Find Store Matches for Rice');
     const match = await screen.findByRole('radio', { name: /Short Grain Rice/ });
     expect(ranking.handler).toHaveBeenCalledTimes(1);
     for (const name of ['Enter price / size manually', 'Skip / Keep Manual', 'Remove']) {
@@ -739,7 +804,7 @@ describe('cart decisions', () => {
     } });
     render(<App />);
     await screen.findByRole('article', { name: 'Rice' });
-    click('Find Store Matches');
+    click('Find Store Matches for Rice');
     fireEvent.click(await screen.findByRole('radio', { name: /Long Grain Rice/ }));
     ranking.respond([200, [{ item: 'Short Grain Rice', source: 'azure_standard', reason: 'Lower price' }]]);
     expect(await screen.findByRole('radio', { name: /Short Grain Rice.*AI Recommended/ })).not.toBeChecked();
@@ -754,7 +819,7 @@ describe('cart decisions', () => {
       selectPage('Grocery');
       await screen.findByRole('article', { name: 'Rice' });
       click('Review for Cart');
-      click('Find Store Matches');
+      click('Find Store Matches for Rice');
       expect(await screen.findByText(message)).toBeInTheDocument();
       expect(api.request('/suggestions/items', 'POST')).toBeUndefined();
       click('Enter price / size manually');
@@ -774,7 +839,7 @@ describe('cart decisions', () => {
       } });
       render(<App />);
       await screen.findByRole('article', { name: 'Rice' });
-      click('Find Store Matches');
+      click('Find Store Matches for Rice');
       expect(await screen.findByText(message)).toBeInTheDocument();
       fireEvent.click(screen.getByRole('radio', { name: /Short Grain Rice/ }));
       expect(screen.getByRole('button', { name: 'Approve for Cart' })).toBeEnabled();
@@ -808,7 +873,7 @@ describe('cart decisions', () => {
     } });
     render(<App />);
     await screen.findByRole('article', { name: 'Rice' });
-    click('Find Store Matches');
+    click('Find Store Matches for Rice');
     fireEvent.click(await screen.findByRole('radio', { name: /Short Grain Rice/ }));
     click('Approve for Cart');
     const cart = within(screen.getByRole('region', { name: 'Approved Cart' }));
@@ -928,7 +993,7 @@ describe('cart decisions', () => {
     } });
     render(<App />);
     await screen.findByRole('article', { name: 'Rice' });
-    click('Find Store Matches');
+    click('Find Store Matches for Rice');
     await screen.findByText(/No AI recommendations/);
     fireEvent.click(screen.getByRole('radio', { name: /Short Grain Rice/ }));
     click('Enter price / size manually');
@@ -938,7 +1003,7 @@ describe('cart decisions', () => {
     expect(screen.queryByLabelText('Manual price')).not.toBeInTheDocument();
     expect(screen.queryByRole('radio')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Approve for Cart' })).toBeDisabled();
-    click('Find Store Matches');
+    click('Find Store Matches for Beans');
     await screen.findByText(/No AI recommendations/);
     expect(screen.getByRole('radio', { name: /Short Grain Rice/ })).not.toBeChecked();
     click('Enter price / size manually');
@@ -1206,6 +1271,119 @@ describe('recipes and meal planner', () => {
 });
 
 describe('settings', () => {
+  const withWholeFoods = { ...runtimeConfig, features: { ...runtimeConfig.features, whole_foods: false } };
+  const wholeFoodsStatus = { ...setupStatus, providers: { ...setupStatus.providers, whole_foods: integrationCheck('whole_foods', 'not_configured') } };
+  const wholeFoodsCredentials = { ...credentialStatus, whole_foods_store_id: '', toggles: { ...credentialStatus.toggles, whole_foods: false } };
+
+  async function openWholeFoods(routes: Record<string, Handler> = {}) {
+    const { api } = await openChecklist({
+      'GET /config': success(withWholeFoods),
+      'GET /setup/status': success(wholeFoodsStatus),
+      'GET /setup/credentials': success(wholeFoodsCredentials),
+      ...routes,
+    });
+    const panel = await screen.findByRole('article', { name: 'Whole Foods' });
+    return { api, panel: within(panel), providers: within(screen.getByRole('region', { name: 'Grocery Providers' })) };
+  }
+
+  it('offers Whole Foods even when the backend reports it is not configured, and saves it as the default', async () => {
+    const { api, panel, providers } = await openWholeFoods({ 'PUT /settings/grocery-provider': (body) => [200, body] });
+    expect(await panel.findByText('Not configured')).toBeInTheDocument();
+    fireEvent.change(await providers.findByLabelText('Default store'), { target: { value: 'whole_foods' } });
+    fireEvent.click(providers.getByRole('button', { name: 'Save store' }));
+    expect(await screen.findByText('Default store set to Whole Foods.')).toBeInTheDocument();
+    expect(api.request('/settings/grocery-provider', 'PUT')?.body).toEqual({ provider: 'whole_foods' });
+    expect(api.request('/config', 'GET')).toBeDefined();
+  });
+
+  it('validates, saves, enables and clears Whole Foods settings', async () => {
+    let saved = wholeFoodsCredentials;
+    const update = vi.fn<Handler>((body) => {
+      const changes = body as { whole_foods_store_id?: string; whole_foods_enabled?: boolean };
+      saved = { ...saved, whole_foods_store_id: changes.whole_foods_store_id ?? saved.whole_foods_store_id,
+        toggles: { ...saved.toggles, whole_foods: changes.whole_foods_enabled ?? saved.toggles.whole_foods } };
+      return [200, saved];
+    });
+    const { panel } = await openWholeFoods({ 'PUT /setup/credentials': update });
+    const storeId = await panel.findByLabelText('Whole Foods Store ID', { exact: true });
+    const save = panel.getByRole('button', { name: 'Save ID — Whole Foods' });
+    const clear = panel.getByRole('button', { name: 'Clear ID — Whole Foods' });
+    expect(clear).toHaveAttribute('aria-disabled', 'true');
+    for (const value of ['000', '1234abc', '12345678901']) {
+      fireEvent.change(storeId, { target: { value } });
+      fireEvent.click(save);
+      expect(panel.getByRole('alert')).toHaveTextContent('1–10 digits and at least one nonzero digit');
+      expect(storeId).toHaveAttribute('aria-invalid', 'true');
+    }
+    expect(update).not.toHaveBeenCalled();
+    fireEvent.change(storeId, { target: { value: '0000001234' } });
+    fireEvent.click(save);
+    await waitFor(() => expect(save).toHaveAttribute('aria-disabled', 'false'));
+    expect(await panel.findByText('Settings saved.')).toBeInTheDocument();
+    expect(update).toHaveBeenNthCalledWith(1, { whole_foods_store_id: '0000001234' });
+    const enabled = panel.getByRole('switch', { name: 'Whole Foods enabled' });
+    fireEvent.click(enabled);
+    await waitFor(() => expect(enabled).toHaveAttribute('aria-disabled', 'false'));
+    expect(enabled).toBeChecked();
+    expect(update).toHaveBeenNthCalledWith(2, { whole_foods_enabled: true });
+    fireEvent.click(clear);
+    await waitFor(() => expect(storeId).toHaveValue(''));
+    expect(update).toHaveBeenNthCalledWith(3, { whole_foods_store_id: '' });
+    expect(clear).toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it('keeps Test Connection focusable during the probe and shows its result', async () => {
+    const probe = deferredReply();
+    const { api, panel } = await openWholeFoods({ 'POST /setup/test/whole_foods': probe.handler });
+    const test = panel.getByRole('button', { name: 'Test Connection — Whole Foods' });
+    test.focus();
+    fireEvent.click(test);
+    expect(test).toHaveFocus();
+    expect(test).toBeEnabled();
+    expect(test).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(test);
+    expect(probe.handler).toHaveBeenCalledTimes(1);
+    probe.respond([200, { ...integrationCheck('whole_foods', 'ok', 27), message: 'Provider check succeeded.' }]);
+    expect(await panel.findByText('Connected')).toBeInTheDocument();
+    expect(panel.getByText('27 ms')).toBeInTheDocument();
+    expect(api.request('/setup/test/whole_foods', 'POST')).toEqual({ body: undefined });
+    expect(test).toHaveAttribute('aria-disabled', 'false');
+  });
+
+  it('displays a failed Whole Foods probe returned with HTTP 200', async () => {
+    const { panel } = await openWholeFoods({ 'POST /setup/test/whole_foods': success({
+      ...integrationCheck('whole_foods', 'error', 20), message: 'Whole Foods returned no products. Check the store ID.',
+    }) });
+    fireEvent.click(panel.getByRole('button', { name: 'Test Connection — Whole Foods' }));
+    expect(await panel.findByRole('alert')).toHaveTextContent('Whole Foods returned no products. Check the store ID.');
+    expect(panel.getByText('Needs attention')).toBeInTheDocument();
+  });
+
+  it.each([
+    [401, 'Sign in to change the store.', 'Sign in to change the store.'],
+    [403, 'Only an installation administrator can change this.', 'Only an installation administrator can change this.'],
+    [409, 'Store settings changed elsewhere.', 'Store settings changed elsewhere.'],
+    [422, [{ loc: ['body', 'whole_foods_store_id'], msg: 'Use a valid store.' }], 'whole_foods_store_id: Use a valid store.'],
+    [502, 'The catalog gateway failed.', 'The catalog gateway failed.'],
+    [503, 'The catalog is temporarily unavailable.', 'The catalog is temporarily unavailable.'],
+  ] as const)('surfaces the backend detail on a Whole Foods settings HTTP %s', async (status, detail, message) => {
+    const fail: Handler = () => [status, { detail }];
+    const { panel, providers } = await openWholeFoods({
+      'PUT /setup/credentials': fail, 'POST /setup/test/whole_foods': fail, 'PUT /settings/grocery-provider': fail,
+    });
+    fireEvent.change(await panel.findByLabelText('Whole Foods Store ID', { exact: true }), { target: { value: '123' } });
+    fireEvent.click(panel.getByRole('button', { name: 'Save ID — Whole Foods' }));
+    expect(await panel.findByRole('alert')).toHaveTextContent(message);
+    const test = panel.getByRole('button', { name: 'Test Connection — Whole Foods' });
+    fireEvent.click(test);
+    await waitFor(() => expect(panel.getAllByRole('alert')).toHaveLength(2));
+    expect(panel.getAllByRole('alert')[1]).toHaveTextContent(message);
+    fireEvent.change(await providers.findByLabelText('Default store'), { target: { value: 'whole_foods' } });
+    fireEvent.click(providers.getByRole('button', { name: 'Save store' }));
+    await waitFor(() => expect(providers.getAllByRole('alert')).toHaveLength(3));
+    expect(providers.getAllByRole('alert')[0]).toHaveTextContent(message);
+  });
+
   it('changes the provider, configures Keep lists, and shows the sync result', async () => {
     const keep = { ...keepConfig, configured: true };
     const api = fakeApi({ routes: {

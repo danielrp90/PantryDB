@@ -1,10 +1,11 @@
 export type Decimal = string | number;
 export type ListName = 'grocery' | 'pantry';
-export type Provider = 'azure_standard' | 'kroger';
-export const storeNames: Record<Provider, string> = { azure_standard: 'Azure Standard', kroger: 'Kroger' };
+export type Provider = 'azure_standard' | 'kroger' | 'whole_foods';
+export const storeNames: Record<Provider, string> = { azure_standard: 'Azure Standard', kroger: 'Kroger', whole_foods: 'Whole Foods' };
 
 export type User = { id: number; name: string; email: string };
 export type SetupProvider = Provider | 'themealdb' | 'ollama' | 'keep' | 'google_tasks';
+type ProviderFields<T> = Record<Exclude<SetupProvider, 'whole_foods'>, T> & { whole_foods?: T };
 export type RuntimeConfig = {
   google_client_id: string;
   bootstrap_available?: boolean;
@@ -12,7 +13,7 @@ export type RuntimeConfig = {
   secure_cookies: boolean;
   allowed_emails_configured: boolean;
   default_grocery_provider: Provider;
-  features: Record<SetupProvider, boolean>;
+  features: ProviderFields<boolean>;
 };
 export type BootstrapResponse = Pick<RuntimeConfig, 'google_client_id' | 'allowed_emails_configured'> & {
   bootstrap_available: true;
@@ -23,11 +24,12 @@ export type SetupCredentials = Pick<RuntimeConfig, 'google_client_id' | 'allowed
   allowed_emails_count: number;
   google_client_secret: SecretFieldState;
   kroger_location_id: string;
+  whole_foods_store_id?: string;
   kroger_client_id: SecretFieldState;
   kroger_client_secret: SecretFieldState;
   keep_email: SecretFieldState;
   keep_master_token: SecretFieldState;
-  toggles: Record<SetupProvider, boolean>;
+  toggles: ProviderFields<boolean>;
 };
 export type SetupCredentialsUpdate = Partial<{
   google_client_id: string;
@@ -36,6 +38,7 @@ export type SetupCredentialsUpdate = Partial<{
   kroger_client_id: string;
   kroger_client_secret: string;
   kroger_location_id: string;
+  whole_foods_store_id: string;
   keep_email: string;
   keep_master_token: string;
 } & Record<`${SetupProvider}_enabled`, boolean>>;
@@ -55,13 +58,13 @@ export type SetupStatus = {
     allowed_emails_configured: boolean;
     secure_cookies: boolean;
   };
-  providers: Record<SetupProvider, ProviderCheck>;
+  providers: ProviderFields<ProviderCheck>;
 };
 export type ItemInput = {
   name: string; category: string; quantity: Decimal; price: Decimal | null;
   size: string | null; unit_price: Decimal | null;
 };
-export type Item = ItemInput & { id: number; simple_id: string; product_id: number | null };
+export type Item = ItemInput & { id: number; simple_id: string; product_id: number | null; product_url?: string | null };
 export type GrocerySummary = {
   estimated_total: Decimal; categories: Record<string, Decimal>; unpriced_items: number;
 };
@@ -69,6 +72,10 @@ export type Product = {
   product_id: number; provider: Provider; provider_product_id: string; description: string; category: string;
   price: Decimal | null; size: string | null; size_unit: string | null;
   unit_price: Decimal | null; stock_status: string;
+  brand?: string | null; regular_price?: Decimal | null;
+  sale_price?: Decimal | null; sale_quantity?: number | null;
+  prime_price?: Decimal | null; prime_quantity?: number | null;
+  product_url?: string | null;
 };
 export type Recommendation = { item: string; source: string | null; reason: string };
 export type MealSuggestion = { name: string; ingredients: string[]; reason: string | null };
