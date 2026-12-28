@@ -1,18 +1,34 @@
-from typing import Annotated
+from collections.abc import Mapping
+from decimal import Decimal
+from typing import Annotated, Literal
+from urllib.parse import quote, quote_plus
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, Field, HttpUrl, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .app_settings import get_merged_config
 from .auth import CurrentUser
 from .db import DB
-from .integrations import IntegrationUnavailable, Name, RecipeProvider, get_recipe_provider
-from .items import normalize
-from .models import GroceryItem, PantryItem, Recipe
+from .google_tasks import exclusive_sync, stored_token, sync_tasks
+from .integrations import (
+    GroceryProvider, IntegrationUnavailable, Name, ProductMatch, RecipeProvider,
+    StubGroceryProvider, get_recipe_provider,
+)
+from .items import GroceryProviders, cache_match, rank_matches
+from .models import GoogleTasksConnection, GroceryItem, PantryItem, Recipe
+from .normalization import normalize
 
 router = APIRouter(prefix="/recipes", tags=["Recipes"], responses={401: {"description": "No valid session"}})
 RecipeSearch = Annotated[RecipeProvider, Depends(get_recipe_provider)]
+StoreName = Literal["azure_standard", "kroger", "whole_foods", "walmart"]
+STORES: dict[StoreName, tuple[str, str]] = {
+    "azure_standard": ("Azure Standard", "https://www.azurestandard.com/cart"),
+    "kroger": ("Kroger", "https://www.kroger.com/cart"),
+    "whole_foods": ("Whole Foods", "https://www.amazon.com/alm/storefront?almBrandId=VUZHIFdob2xlIEZvb2Rz"),
+    "walmart": ("Walmart", "https://www.walmart.com/cart"),
+}
 
 
 def normalize_ingredients(ingredients: list[str]) -> list[str]:
@@ -46,8 +62,70 @@ class AddedIngredients(BaseModel):
     added: list[str]
 
 
+class RecipeMissingToCartBase(BaseModel):
+    selected_ingredients: list[Name] | None = Field(default=None, max_length=100)
+    add_to_grocery_list: bool = True
+    sync_google_tasks: bool = True
+    stores: list[StoreName] | None = None
+
+
+class RecipeMissingToCartIn(RecipeMissingToCartBase):
+    recipe_id: int | None = None
+    ingredients: list[Name] | None = Field(default=None, max_length=100)
+
+    @model_validator(mode="after")
+    def one_recipe_source(self):
+        if (self.recipe_id is None) == (self.ingredients is None):
+            raise ValueError("Provide exactly one of recipe_id or ingredients.")
+        return self
+
+
+class GoogleTasksSyncStatus(BaseModel):
+    status: Literal["synced", "not_configured", "skipped", "failed"]
+    message: str | None = None
+
+
+class StoreItemHandoff(BaseModel):
+    ingredient: str
+    matched: bool
+    product_id: int | None = None
+    provider_product_id: str | None = None
+    description: str | None = None
+    price: Decimal | None = None
+    size: str | None = None
+    unit_price: Decimal | None = None
+    stock_status: str | None = None
+    item_url: str
+
+
+class StoreCartHandoff(BaseModel):
+    store: StoreName
+    display_name: str
+    catalog_available: bool
+    action_type: Literal["cart_deep_link", "item_links"]
+    cart_url: str
+    warning: str | None = None
+    items: list[StoreItemHandoff]
+
+
+class RecipeMissingToCartOut(BaseModel):
+    recipe_id: int | None
+    recipe_name: str | None
+    found_ingredients: list[str]
+    missing_ingredients: list[str]
+    selected_ingredients: list[str]
+    added_to_grocery: list[str]
+    already_in_grocery: list[str]
+    google_tasks_sync: GoogleTasksSyncStatus
+    stores: list[StoreCartHandoff]
+
+
 def pantry_ids(db: Session, user_id: int) -> set[str]:
     return set(db.scalars(select(PantryItem.simple_id).where(PantryItem.user_id == user_id)))
+
+
+def grocery_ids(db: Session, user_id: int) -> set[str]:
+    return set(db.scalars(select(GroceryItem.simple_id).where(GroceryItem.user_id == user_id)))
 
 
 def score_recipe(recipe: Recipe, pantry: set[str]) -> dict:
@@ -62,9 +140,7 @@ def score_recipe(recipe: Recipe, pantry: set[str]) -> dict:
 
 
 def add_missing(db: Session, recipe: Recipe, user_id: int) -> list[str]:
-    already_listed = pantry_ids(db, user_id) | set(db.scalars(
-        select(GroceryItem.simple_id).where(GroceryItem.user_id == user_id)
-    ))
+    already_listed = pantry_ids(db, user_id) | grocery_ids(db, user_id)
     missing = [ingredient for ingredient in recipe.ingredients if ingredient not in already_listed]
     for ingredient in missing:
         db.add(GroceryItem(user_id=user_id, name=ingredient, simple_id=ingredient))
@@ -139,3 +215,125 @@ def delete_recipe(recipe_id: int, db: DB, user: CurrentUser):
              responses={404: {"description": "Recipe not found"}})
 def recipe_groceries(recipe_id: int, db: DB, user: CurrentUser):
     return {"added": add_missing(db, find_recipe(db, user.id, recipe_id), user.id)}
+
+
+def sync_recipe_groceries(db: Session, user_id: int, should_sync: bool) -> GoogleTasksSyncStatus:
+    if not should_sync:
+        return GoogleTasksSyncStatus(status="skipped", message="No new grocery items to sync or sync not requested.")
+    connection = db.get(GoogleTasksConnection, user_id)
+    if not (
+        connection and connection.tasklist_id
+        and get_merged_config(db).is_provider_configured("google_tasks") and stored_token(connection)
+    ):
+        return GoogleTasksSyncStatus(status="not_configured", message="Connect Google Tasks and select a list in Settings.")
+    try:
+        with exclusive_sync(user_id):
+            result = sync_tasks(db, user_id)
+    except (HTTPException, IntegrationUnavailable):
+        db.rollback()
+        return GoogleTasksSyncStatus(status="failed", message="Google Tasks sync failed. Try syncing again in Settings.")
+    return GoogleTasksSyncStatus(status=result.status, message=result.message)
+
+
+def store_item_url(store: StoreName, ingredient: str, match: ProductMatch | None) -> str:
+    if store == "azure_standard":
+        search = quote_plus(match.provider_product_id if match else ingredient)
+        return f"https://www.azurestandard.com/shop/search/{search}"
+    search = quote_plus(ingredient)
+    if store == "kroger":
+        if match:
+            return f"https://www.kroger.com/p/-/{quote(match.provider_product_id, safe='')}"
+        return f"https://www.kroger.com/search?query={search}"
+    if store == "whole_foods":
+        return getattr(match, "product_url", None) or f"https://www.amazon.com/s?k={search}&i=wholefoods"
+    return f"https://www.walmart.com/search?q={search}"
+
+
+def store_handoffs(
+    db: Session, selected: list[str], requested: list[StoreName] | None, adapters: Mapping[str, GroceryProvider],
+) -> list[StoreCartHandoff]:
+    handoffs = []
+    matched_items: list[tuple[ProductMatch, StoreItemHandoff]] = []
+    for store in dict.fromkeys(STORES if requested is None else requested):
+        display_name, cart_url = STORES[store]
+        adapter = adapters.get(store)
+        handoff = StoreCartHandoff(
+            store=store, display_name=display_name, catalog_available=adapter is not None
+            and not isinstance(adapter, StubGroceryProvider),
+            action_type="item_links", cart_url=cart_url, items=[],
+        )
+        for ingredient in selected:
+            match = None
+            if adapter is not None and handoff.catalog_available:
+                try:
+                    matches = rank_matches(adapter.search(ingredient))
+                    match = matches[0] if matches else None
+                except IntegrationUnavailable:
+                    handoff.catalog_available = False
+                    handoff.warning = "Catalog lookup is unavailable. Search for unmatched items using their store links."
+            item = StoreItemHandoff(
+                ingredient=ingredient, matched=match is not None, item_url=store_item_url(store, ingredient, match),
+            )
+            if match is not None:
+                item.provider_product_id = match.provider_product_id
+                item.description = match.description
+                item.price = match.price
+                item.size = match.size
+                item.unit_price = match.unit_price
+                item.stock_status = match.stock_status
+                matched_items.append((match, item))
+            handoff.items.append(item)
+        handoffs.append(handoff)
+
+    for match, item in sorted(matched_items, key=lambda pair: (pair[0].provider, pair[0].provider_product_id)):
+        item.product_id = cache_match(db, match).id
+    if matched_items:
+        db.commit()
+    return handoffs
+
+
+def missing_to_cart(
+    payload: RecipeMissingToCartBase, recipe_id: int | None, ingredients: list[str] | None,
+    db: Session, user_id: int, adapters: Mapping[str, GroceryProvider],
+) -> RecipeMissingToCartOut:
+    recipe = find_recipe(db, user_id, recipe_id) if recipe_id is not None else None
+    recipe_ingredients = recipe.ingredients if recipe else normalize_ingredients(ingredients or [])
+    recipe_name = recipe.name if recipe else None
+    pantry = pantry_ids(db, user_id)
+    found = [ingredient for ingredient in recipe_ingredients if ingredient in pantry]
+    missing = [ingredient for ingredient in recipe_ingredients if ingredient not in pantry]
+    selected = missing
+    if payload.selected_ingredients is not None:
+        missing_ids = set(missing)
+        selected = [
+            ingredient for ingredient in normalize_ingredients(payload.selected_ingredients) if ingredient in missing_ids
+        ]
+
+    existing = grocery_ids(db, user_id) if selected else set()
+    already_in_grocery = [ingredient for ingredient in selected if ingredient in existing]
+    added = [ingredient for ingredient in selected if ingredient not in existing] if payload.add_to_grocery_list else []
+    if added:
+        db.add_all(GroceryItem(user_id=user_id, name=ingredient, simple_id=ingredient) for ingredient in added)
+        db.commit()
+    sync = sync_recipe_groceries(db, user_id, bool(added) and payload.sync_google_tasks)
+    return RecipeMissingToCartOut(
+        recipe_id=recipe_id, recipe_name=recipe_name, found_ingredients=found, missing_ingredients=missing,
+        selected_ingredients=selected, added_to_grocery=added, already_in_grocery=already_in_grocery,
+        google_tasks_sync=sync, stores=store_handoffs(db, selected, payload.stores, adapters),
+    )
+
+
+@router.post("/missing-to-cart", response_model=RecipeMissingToCartOut,
+             summary="Send missing ingredients from a saved or ad-hoc recipe to shopping",
+             responses={404: {"description": "Recipe not found"}})
+def recipe_missing_to_cart(payload: RecipeMissingToCartIn, db: DB, user: CurrentUser, adapters: GroceryProviders):
+    return missing_to_cart(payload, payload.recipe_id, payload.ingredients, db, user.id, adapters)
+
+
+@router.post("/{recipe_id}/missing-to-cart", response_model=RecipeMissingToCartOut,
+             summary="Send a saved recipe's missing ingredients to shopping",
+             responses={404: {"description": "Recipe not found"}})
+def saved_recipe_missing_to_cart(
+    recipe_id: int, payload: RecipeMissingToCartBase, db: DB, user: CurrentUser, adapters: GroceryProviders,
+):
+    return missing_to_cart(payload, recipe_id, None, db, user.id, adapters)
