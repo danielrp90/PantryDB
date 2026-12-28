@@ -2,7 +2,7 @@ from decimal import Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
@@ -60,6 +60,14 @@ class ItemOut(ItemIn):
     id: int
     simple_id: str
     product_id: int | None
+
+
+class BulkPantryItemIn(ItemIn):
+    size: Size | None = Field(default=None, validation_alias=AliasChoices("size", "unit"))
+
+
+class BulkPantryIn(BaseModel):
+    items: list[BulkPantryItemIn] = Field(min_length=1, max_length=100)
 
 
 class SearchIn(BaseModel):
@@ -122,6 +130,16 @@ def owned_items(model, user_id: int):
     return select(model).where(model.user_id == user_id)
 
 
+def save_items(db: Session, user: User, model, payloads: list[ItemIn]):
+    added = [
+        model(**payload.model_dump(), user_id=user.id, simple_id=normalize(payload.name))
+        for payload in payloads
+    ]
+    db.add_all(added)
+    db.commit()
+    return added
+
+
 def transfer(db: Session, item, destination):
     moved = destination(
         **{field: getattr(item, field) for field in ITEM_FIELDS},
@@ -176,6 +194,14 @@ def set_provider(payload: ProviderSettings, db: DB, user: CurrentUser):
     return payload
 
 
+@router.post(
+    "/pantry/bulk", tags=["Pantry"], response_model=list[ItemOut], status_code=201,
+    summary="Save a batch of confirmed pantry items", responses={401: {"description": "No valid session"}},
+)
+def add_pantry_items(payload: BulkPantryIn, db: DB, user: CurrentUser):
+    return save_items(db, user, PantryItem, payload.items)
+
+
 def list_router(prefix: str, model, destination):
     label = prefix[1:].capitalize()
     endpoints = APIRouter(prefix=prefix, tags=[label], responses={401: {"description": "No valid session"}})
@@ -193,10 +219,7 @@ def list_router(prefix: str, model, destination):
 
     @endpoints.post("", response_model=ItemOut, status_code=201, summary=f"Add a {label.lower()} item")
     def add_item(payload: ItemIn, db: DB, user: CurrentUser):
-        item = model(**payload.model_dump(), user_id=user.id, simple_id=normalize(payload.name))
-        db.add(item)
-        db.commit()
-        return item
+        return save_items(db, user, model, [payload])[0]
 
     @endpoints.patch("/{item_id}", response_model=ItemOut, summary=f"Update a {label.lower()} item", responses=missing)
     def update_item(item_id: int, payload: ItemPatch, db: DB, user: CurrentUser):
