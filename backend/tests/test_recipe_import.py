@@ -278,6 +278,13 @@ def test_graph_data_and_preview_limits_are_saveable(signed_in, web):
     signed_in.post("/api/recipes", json={**result, "ingredients": names}).raise_for_status()
 
 
+def test_preview_caps_original_ingredient_text(signed_in, web):
+    line = "1 cup " + "a" * 600
+    web.handler = lambda _: page(recipe_html(recipeIngredient=[line]))
+    result = preview(signed_in).raise_for_status().json()
+    assert result["ingredients"] == [{"original": line[:500], "name": "a" * 200}]
+
+
 def test_preview_requires_a_session_and_a_url(client, web):
     assert preview(client).status_code == 401
     client.post("/api/auth/dev-login").raise_for_status()
