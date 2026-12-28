@@ -176,13 +176,13 @@ class GmailApi:
             return None
         return json_object(response)
 
-    def message_ids(self, request: SyncIn) -> list[str]:
+    def message_ids(self, request: SyncIn, imported_ids: set[str]) -> list[str]:
         query = f"newer_than:{request.lookback_days}d {RECEIPT_SENDERS}"
         ids: dict[str, None] = {}
         cursor = None
         cursors = set()
         for _ in range(MAX_PAGES):
-            params = {"q": query, "maxResults": request.max_messages - len(ids)}
+            params = {"q": query, "maxResults": MAX_MESSAGES_PER_SYNC}
             if cursor:
                 params["pageToken"] = cursor
             payload = self.get(MESSAGES_URL, **params)
@@ -193,6 +193,8 @@ class GmailApi:
                 message_id = message.get("id") if isinstance(message, dict) else None
                 if not isinstance(message_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,220}", message_id):
                     raise GmailUnavailable
+                if message_id in imported_ids:
+                    continue
                 ids[message_id] = None
                 if len(ids) >= request.max_messages:
                     return list(ids)
@@ -205,7 +207,9 @@ class GmailApi:
         return list(ids)
 
 
-def fetch_receipts(config: MergedConfig, refresh_token: str, request: SyncIn) -> tuple[int, list[Receipt]]:
+def fetch_receipts(
+    config: MergedConfig, refresh_token: str, request: SyncIn, imported_ids: set[str],
+) -> tuple[int, list[Receipt]]:
     deadline = monotonic() + SYNC_DEADLINE
     with google_errors(), Client(timeout=TIMEOUT) as client:
         token = request_token(client, config, grant_type="refresh_token", refresh_token=refresh_token)
@@ -214,7 +218,7 @@ def fetch_receipts(config: MergedConfig, refresh_token: str, request: SyncIn) ->
         ):
             raise GmailUnavailable
         api = GmailApi(client, token["access_token"], deadline)
-        message_ids = api.message_ids(request)
+        message_ids = api.message_ids(request, imported_ids)
         receipts = []
         for message_id in message_ids:
             message = api.get(f"{MESSAGES_URL}/{message_id}", format="full", missing_ok=True)
@@ -392,9 +396,12 @@ def run_sync(db: DB, user: CurrentUser, request: SyncIn | None = None):
             return SyncOut(status="not_configured", message="Connect Gmail before syncing receipts.",
                            last_synced_at=synced_at(connection))
         snapshot = connection.refresh_token
+        imported_ids = set(db.scalars(select(GmailImportedReceipt.message_id).where(
+            GmailImportedReceipt.user_id == user_id,
+        )))
         db.rollback()
         try:
-            scanned, receipts = fetch_receipts(config, refresh_token, request or SyncIn())
+            scanned, receipts = fetch_receipts(config, refresh_token, request or SyncIn(), imported_ids)
         except GmailUnavailable:
             raise HTTPException(502, FAILED) from None
 

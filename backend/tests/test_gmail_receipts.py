@@ -300,6 +300,76 @@ def test_non_receipts_not_imported(sender, subject, body):
     assert parse_message("no-receipt", message(sender, subject, body)) is None
 
 
+@pytest.mark.parametrize(("sender", "result", "accepted"), [
+    (WALMART, "dkim=fail header.i=@walmart.com; spf=pass smtp.mailfrom=other.example", False),
+    (WALMART, "dkim=temperror; dkim=pass header.i=@walmart.com.other.example", False),
+    (WALMART, "dkim=permerror; dmarc=pass header.from=walmart.com", True),
+    (WALMART, "spf=fail; dkim=pass header.i=@orders.walmart.com", True),
+    (PUBLIX, "dmarc=fail header.from=publix.com", False),
+    (PUBLIX, "spf=fail; dkim=pass header.d=publix.com", True),
+    (AMAZON, "spf=fail; dmarc=pass header.from=wholefoodsmarket.com", False),
+    (AMAZON, "spf=fail; dmarc=pass header.from=amazon.com", True),
+])
+def test_receipt_authentication(sender, result, accepted):
+    email = message(sender, "Whole Foods Market receipt #123", "Bananas $0.75")
+    email["payload"]["headers"] += [
+        {"name": "Authentication-Results", "value": f"mx.google.com; {result}"},
+        {"name": "Authentication-Results", "value": "other.example; dmarc=pass header.from=walmart.com"},
+    ]
+    assert (parse_message("auth-message", email) is not None) == accepted
+
+
+@pytest.mark.parametrize(("sender", "subject", "body"), [
+    (WALMART, "Order number is 12345", "Tea $2.00"),
+    (WALMART, "Order number is coming soon", mime("text/html", """
+        <table><tr><td>Order #</td><td>12345</td></tr><tr><td>Tea</td><td>$2.00</td></tr></table>
+    """)),
+    (PUBLIX, "Club Publix receipt", "Transaction number is:\n#12345\nTea $2.00"),
+    (PUBLIX, "Club Publix receipt", mime("text/html", """
+        <table><tr><td>Receipt #</td><td>12345</td></tr><tr><td>Tea</td><td>$2.00</td></tr></table>
+    """)),
+])
+def test_order_id_ignores_prose_and_supports_cell_boundaries(sender, subject, body):
+    receipt = parse_message("order-message", message(sender, subject, body))
+    assert receipt.order_id == "12345"
+
+
+def test_card_payment_and_delivery_metadata_are_not_items():
+    receipt = parse_message("metadata-message", message(WALMART, "Order #12345", """
+        Items:
+        Tea $2.00
+        • Visa ending in 1234 $42.50
+        Mastercard $25.00
+        Amex $5.00
+        Discover $5.00
+        Debit $5.00
+        Payment $5.00
+        Card $5.00
+        Leave at door $2.00
+        Delivery instructions: Use door 2
+        Driver tip $4.00
+        Drop off by 5
+    """))
+    assert receipt.items == (ReceiptItem("Tea", Decimal(1), Decimal("2.00"), None),)
+
+
+def test_walmart_explicit_plain_text_quantity_survives_html_link_selection():
+    content = {"mimeType": "multipart/alternative", "parts": [
+        mime("text/plain", "2 x Whole MILK $4.50\nTea $2.00"),
+        mime("text/html", """
+            <table>
+              <tr><td><a href="https://walmart.com/ip/whole-milk/12345">Whole milk</a></td><td>$4.50</td></tr>
+              <tr><td><a href="https://walmart.com/ip/tea/67890">Tea</a></td><td>Qty: 3</td><td>$2.00</td></tr>
+            </table>
+        """),
+    ]}
+    receipt = parse_message("quantity-message", message(WALMART, "Order #12345", content))
+    assert receipt.items == (
+        ReceiptItem("Whole milk", Decimal(2), Decimal("4.50"), "12345"),
+        ReceiptItem("Tea", Decimal(3), Decimal("2.00"), "67890"),
+    )
+
+
 def test_sync_paginates_updates_pantry_and_deduplicates(connected, google, outbound_without_transaction):
     user_id = connected.get("/api/auth/me").json()["id"]
     connected.post("/api/pantry", json={"name": "Honeycrisp Apples", "quantity": "3"}).raise_for_status()
@@ -323,14 +393,15 @@ def test_sync_paginates_updates_pantry_and_deduplicates(connected, google, outbo
     assert summary["last_synced_at"]
     assert connected.get(f"{GMAIL}/status").json()["last_synced_at"] == summary["last_synced_at"]
     listing = [req.url.params for req in google.requests if req.url.path.endswith("/messages")]
-    assert [params["maxResults"] for params in listing] == ["5", "3"]
+    assert [params["maxResults"] for params in listing] == ["100", "100"]
     assert listing[1]["pageToken"] == "next"
     assert all(value in listing[0]["q"] for value in (
         "newer_than:8d", "receipts@walmart.com", "auto-confirm@amazon.com", "Whole Foods", "from:publix.com",
     ))
     google.messages["wm"] = message(WALMART, "Order #99", "Honeycrisp Apples Qty: 2 $5.01")
     result = connected.post(f"{GMAIL}/sync", json={"max_messages": 5}).raise_for_status().json()
-    assert (result["imported_receipts"], result["skipped_receipts"], result["items_updated"]) == (0, 5, 0)
+    assert (result["scanned_messages"], result["imported_receipts"], result["skipped_receipts"]) == (2, 0, 2)
+    assert result["items_updated"] == 0
     with session() as db:
         rows = {row.simple_id: row for row in db.scalars(select(PantryItem).where(PantryItem.user_id == user_id))}
         assert set(rows) == {"honeycrisp apples", "frozen corn", "peaches"}
@@ -349,6 +420,28 @@ def test_sync_paginates_updates_pantry_and_deduplicates(connected, google, outbo
     login(connected, "other@example.test")
     connect(connected)
     assert connected.post(f"{GMAIL}/sync").raise_for_status().json()["imported_receipts"] == 4
+
+
+def test_sync_advances_past_imported_messages(connected, google):
+    google.pages = {
+        None: {"messages": [{"id": "newest"}, {"id": "middle"}], "nextPageToken": "older"},
+        "older": {"messages": [{"id": "oldest"}]},
+    }
+    google.messages = {
+        "newest": message(WALMART, "Order #123", "Tea Qty: 1"),
+        "middle": message(WALMART, "Order #124", "Tea Qty: 2"),
+        "oldest": message(WALMART, "Order #125", "Tea Qty: 3"),
+    }
+    google.requests.clear()
+    for count in (1, 1, 1, 0):
+        summary = connected.post(f"{GMAIL}/sync", json={"max_messages": 1}).raise_for_status().json()
+        assert summary["scanned_messages"] == summary["imported_receipts"] == count
+    assert [req.url.path.rsplit("/", 1)[-1] for req in google.requests
+            if req.url.host == "gmail.googleapis.com" and not req.url.path.endswith("/messages")] == [
+        "newest", "middle", "oldest",
+    ]
+    with session() as db:
+        assert db.scalar(select(PantryItem)).quantity == Decimal(6)
 
 
 def test_sync_not_configured_empty_and_exclusive(signed_in, monkeypatch):

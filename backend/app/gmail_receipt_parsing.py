@@ -1,5 +1,7 @@
 from base64 import b64decode
 from binascii import Error as Base64Error
+from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass
 from decimal import Decimal
 from email.utils import parseaddr
@@ -19,14 +21,15 @@ WALMART_ITEM_ID = r"[0-9]{1,20}"
 WALMART_LINK = re.compile(r"(?:https?://|//)?(?:[a-z0-9-]+\.)*walmart\.com(?:/[^\s<>|\[\]]+)", re.I)
 URL = re.compile(r"(?:https?://|//)[^\s<>|\[\]]+", re.I)
 ITEM_PARAM = re.compile(r"(?<![\w?&.:/=%-])(?:usItemId|itemId)\s*=\s*(" + WALMART_ITEM_ID + r")\b", re.I)
-ORDER = re.compile(
-    r"\border\s*(?:number\b|no\.?\s*(?=[#:]|\d)|id\b|(?=#))\s*[:#]?\s*"
-    r"([A-Z0-9][A-Z0-9-]{0,119})(?![A-Z0-9-])", re.I,
+ORDER_VALUE = (
+    r"[\s|]*(?:number\b|no\b\.?|id\b|(?=[#:]))"
+    r"[\s|:#]*(?:is\b[\s|:#]*)?"
+    r"(?=[A-Z0-9-]{0,119}[0-9])([A-Z0-9][A-Z0-9-]{0,119})(?![A-Z0-9-])"
 )
-PUBLIX_ORDER = re.compile(
-    r"\b(?:receipt|transaction|order)\s*(?:number\b|no\.?\s*(?=[#:]|\d)|id\b|(?=[#:]))\s*[:#]?\s*"
-    r"([A-Z0-9][A-Z0-9-]{0,119})(?![A-Z0-9-])", re.I,
-)
+ORDER = re.compile(r"\border\b" + ORDER_VALUE, re.I)
+PUBLIX_ORDER = re.compile(r"\b(?:receipt|transaction|order)\b" + ORDER_VALUE, re.I)
+AUTH_RESULT = re.compile(r"^\s*(dkim|dmarc|spf)\s*=\s*([a-z]+)\b", re.I)
+AUTH_DOMAIN = re.compile(r"\b(header\.(?:d|i|from))\s*=\s*\"?([^\s\"();]+)", re.I)
 AMAZON_ORDER = re.compile(r"\b[0-9]{3}-[0-9]{7}-[0-9]{7}\b")
 WHOLE_FOODS = re.compile(r"\bwhole\s+foods\b", re.I)
 QUANTITY_VALUE = r"[0-9]{1,9}(?:\.[0-9]{1,3})?"
@@ -38,7 +41,9 @@ PRICE = re.compile(r"\$\s*((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,10})\.[0-9]{2})(?
 REGISTER_PRICE = re.compile(r"(?:\s|\|)([0-9]{1,10}\.[0-9]{2})(?:\s+[A-Z])?\s*\|?\s*$")
 NON_ITEM = re.compile(
     r"^(?:order\b|receipt\b|transaction\b|subtotal\b|sub\s+total\b|total\b|sales\s+tax\b|tax\b|"
-    r"amount\s+(?:paid|due)\b|payment\b|savings\b|discount\b|(?:delivery|service)\s+fee\b|"
+    r"amount\s+(?:paid|due)\b|(?:payment|visa|master\s*card|amex|american\s+express|discover|debit|card)\b|"
+    r"leave\s+at\s+(?:the\s+)?door\b|delivery\s+instructions?\b|driver\s+tip\b|drop[-\s]+off\b|"
+    r"savings\b|discount\b|(?:delivery|service)\s+fee\b|"
     r"tip\b|shipping\b|balance\b|price\b|view\s+(?:order|item)\b|"
     r"thank\s+you\b|welcome\b|club\s+publix\b|whole\s+foods\s+market\b|"
     r"walmart\s+(?:receipt|order)\b|items?\s*[:|]|product\s*[|:]\s*(?:qty|quantity))", re.I,
@@ -143,14 +148,42 @@ def _dict(value) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _header(payload: dict, name: str) -> str:
+def _headers(payload: dict, name: str) -> Iterator[str]:
     headers = payload.get("headers")
     if isinstance(headers, list):
         for header in headers:
             key, value = _dict(header).get("name"), _dict(header).get("value")
             if isinstance(key, str) and key.lower() == name and isinstance(value, str):
-                return value
-    return ""
+                yield value
+
+
+def _header(payload: dict, name: str) -> str:
+    return next(_headers(payload, name), "")
+
+
+def _acceptable_authentication(payload: dict, domain: str) -> bool:
+    headers = list(_headers(payload, "authentication-results"))
+    if not headers:
+        return True
+    # Prefer the topmost Gmail result over authentication claims from earlier hops.
+    header = next((value for value in headers if value.split(";", 1)[0].strip().lower() == "mx.google.com"), headers[0])
+    failures = False
+    for clause in header.split(";"):
+        result = AUTH_RESULT.match(clause)
+        if result is None:
+            continue
+        method, status = (part.lower() for part in result.groups())
+        if status == "fail" or (method == "dkim" and status in {"temperror", "permerror"}):
+            failures = True
+        if status != "pass" or method not in {"dkim", "dmarc"}:
+            continue
+        fields = {"header.d", "header.i"} if method == "dkim" else {"header.from"}
+        for field, value in AUTH_DOMAIN.findall(clause):
+            field = field.lower()
+            signed_domain = (value.rsplit("@", 1)[-1] if field == "header.i" else value).lower().rstrip(".")
+            if field in fields and (signed_domain == domain or signed_domain.endswith("." + domain)):
+                return True
+    return not failures
 
 
 def _bodies(payload: dict) -> list[str]:
@@ -212,7 +245,7 @@ def _fields(
 
 def _parse_items(
     body: str, *, capture_id: bool = False, register_prices: bool = False,
-) -> tuple[ReceiptItem, ...]:
+) -> list[tuple[str, Decimal | None, Decimal | None, str | None]]:
     items = []
     pending: tuple[str, Decimal | None, Decimal | None, str | None] | None = None
     in_items = False
@@ -224,13 +257,13 @@ def _parse_items(
         if (in_items or quantity is not None or price is not None or item_id) and (
             quantity is None or 0 < quantity <= MAX_QUANTITY
         ):
-            items.append(ReceiptItem(name, quantity if quantity is not None else Decimal(1), price, item_id))
+            items.append(pending)
 
     for raw in body.splitlines():
         line = " ".join(raw.split())
         if not line:
             continue
-        if ITEM_HEADING.fullmatch(line) or NON_ITEM.match(line):
+        if ITEM_HEADING.fullmatch(line) or NON_ITEM.match(line.lstrip("•*- ")):
             flush()
             pending = None
             in_items = bool(ITEM_HEADING.fullmatch(line))
@@ -252,28 +285,38 @@ def _parse_items(
                 old_id if item_id is None else item_id,
             )
         if len(items) > MAX_RECEIPT_ITEMS:
-            return ()
+            return []
     flush()
-    return tuple(items) if len(items) <= MAX_RECEIPT_ITEMS else ()
+    return items if len(items) <= MAX_RECEIPT_ITEMS else []
 
 
 def _best_items(
     bodies: list[str], *, capture_id: bool = False, register_prices: bool = False,
 ) -> tuple[ReceiptItem, ...]:
     variants = [_parse_items(body, capture_id=capture_id, register_prices=register_prices) for body in bodies]
-    best = max(variants, key=lambda lines: (len(lines), sum(bool(item.us_item_id) for item in lines)), default=())
+    best = max(variants, key=lambda lines: (len(lines), sum(bool(item_id) for _, _, _, item_id in lines)), default=[])
+    quantities: dict[str, Decimal] = {}
+    ids: dict[str, set[str]] = {}
     if capture_id:
-        ids: dict[str, set[str]] = {}
+        if variants and best is not variants[0]:
+            text_names = Counter(normalize(name) for name, _, _, _ in variants[0])
+            best_names = Counter(normalize(name) for name, _, _, _ in best)
+            quantities = {
+                key: quantity for name, quantity, _, _ in variants[0]
+                if quantity is not None and text_names[key := normalize(name)] == best_names[key] == 1
+            }
         for variant in variants:
-            for item in variant:
-                if item.us_item_id:
-                    ids.setdefault(normalize(item.name), set()).add(item.us_item_id)
-        best = tuple(
-            ReceiptItem(item.name, item.quantity, item.price, next(iter(matches)))
-            if not item.us_item_id and len(matches := ids.get(normalize(item.name), set())) == 1 else item
-            for item in best
-        )
-    return best
+            for name, _, _, item_id in variant:
+                if item_id:
+                    ids.setdefault(normalize(name), set()).add(item_id)
+    items = []
+    for name, quantity, price, item_id in best:
+        key = normalize(name)
+        quantity = quantities.get(key, quantity)
+        if not item_id and len(matches := ids.get(key, set())) == 1:
+            item_id = next(iter(matches))
+        items.append(ReceiptItem(name, quantity if quantity is not None else Decimal(1), price, item_id))
+    return tuple(items)
 
 
 def parse_walmart(subject: str, bodies: list[str]) -> tuple[str | None, tuple[ReceiptItem, ...]]:
@@ -312,6 +355,8 @@ def parse_message(message_id: str, message: dict) -> Receipt | None:
     elif sender.endswith("@publix.com") and sender.count("@") == 1:
         provider, parse = "publix", parse_publix
     else:
+        return None
+    if not _acceptable_authentication(payload, sender.rsplit("@", 1)[1]):
         return None
     order_id, items = parse(subject, _bodies(payload))
     if not items:

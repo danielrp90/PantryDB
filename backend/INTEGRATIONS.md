@@ -192,8 +192,10 @@ POST /api/integrations/walmart/cart-link/from-grocery (session required; no body
 
 Sync imports supported Walmart, Whole Foods Market, and Club Publix emails'
 inline receipt items into the signed-in account's pantry. Gmail message IDs
-and retailer order IDs prevent repeated imports. Unrecognized messages and
-duplicates are counted as skipped. Gmail attachments are not downloaded.
+and retailer order IDs prevent repeated imports. Already-imported message
+IDs are filtered out before fetching; unrecognized messages and order
+duplicates found during parsing are counted as skipped. Gmail attachments
+are not downloaded.
 Walmart items with recognized `usItemId`s are linked in the product cache.
 The grocery cart uses a grocery item's Walmart link when present, or an
 unambiguous match in the same account's pantry. It skips quantities that are
