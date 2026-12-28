@@ -57,6 +57,8 @@ def test_authentication_precedes_photo_parsing_and_bulk_saving(client, gemini):
     ({"files": [("image", PHOTO["image"]), ("image", PHOTO["image"])]}, 422, "invalid_upload"),
     ({"content": b"--broken\r\n", "headers": {"Content-Type": "multipart/form-data; boundary=broken"}},
      422, "invalid_upload"),
+    ({"content": b'--wrong\r\nContent-Disposition: form-data; name="image"\r\n\r\nphoto\r\n--wrong--\r\n',
+      "headers": {"Content-Type": "multipart/form-data; boundary=expected"}}, 422, "invalid_upload"),
     ({"files": {"image": ("photo.gif", b"GIF89a", "image/gif")}}, 415, "unsupported_image"),
     ({"files": {"image": ("photo.png", b"not an image", "image/png")}}, 415, "unsupported_image"),
     ({"files": {"image": ("photo.jpg", PNG, "image/jpeg")}}, 415, "unsupported_image"),
