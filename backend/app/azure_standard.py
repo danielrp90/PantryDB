@@ -562,8 +562,6 @@ def parse_order_lines(order_id: str, lines: list[dict]) -> tuple[list[ParsedOrde
                 provider_product_id or "",
                 normalize(name),
                 str(_size_key(size) or ""),
-                str(quantity),
-                str(price) if price is not None else "",
             ))
             digest = hashlib.sha256(fp_input.encode("utf-8")).hexdigest()[:24]
             occurrence = fallback_counts.get(digest, 0)

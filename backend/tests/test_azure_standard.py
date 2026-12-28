@@ -734,7 +734,8 @@ def test_idless_lines_reordered_do_not_double_count(signed_in, azure):
     assert first.status_code == 200
     assert first.json()["items_imported"] == 2
 
-    azure.orders = [{"id": "ORD-IDLESS", "status": "delivered", "lines": [line_b, line_a]}]
+    revised_b = {**line_b, "price": "15.50", "quantity": 3}
+    azure.orders = [{"id": "ORD-IDLESS", "status": "delivered", "lines": [revised_b, line_a]}]
     second = signed_in.post(f"{BASE}/orders/sync")
     assert second.status_code == 200
     assert second.json()["items_imported"] == 0
