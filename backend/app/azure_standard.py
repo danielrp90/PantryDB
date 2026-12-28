@@ -500,6 +500,45 @@ def fetch_order_history(
         raise IntegrationUnavailable("Could not load Azure Standard order history.") from exc
 
 
+def _size_key(value: str | None) -> str | None:
+    if not value:
+        return None
+    cleaned = " ".join(value.split()).casefold()
+    return cleaned or None
+
+
+def _match_pantry_item(
+    by_product_id: dict[int, PantryItem],
+    by_simple_id: dict[str, list[PantryItem]],
+    *,
+    product_id: int | None,
+    simple: str,
+    size: str | None,
+) -> PantryItem | None:
+    if product_id is not None:
+        linked = by_product_id.get(product_id)
+        if linked is not None:
+            return linked
+
+    candidates = by_simple_id.get(simple, [])
+    if product_id is not None:
+        candidates = [row for row in candidates if row.product_id is None]
+    if not candidates:
+        return None
+
+    target_size = _size_key(size)
+    ordered = sorted(candidates, key=lambda row: row.product_id is not None)
+    if target_size is None:
+        return ordered[0]
+    for row in ordered:
+        if _size_key(row.size) == target_size:
+            return row
+    for row in ordered:
+        if _size_key(row.size) is None:
+            return row
+    return None
+
+
 def ingest_order_lines(
     db: DB, user_id: int, lines: list[ParsedOrderLine],
 ) -> tuple[int, int, int, int]:
@@ -522,15 +561,11 @@ def ingest_order_lines(
         owned_items(PantryItem, user_id).order_by(PantryItem.id).with_for_update()
     ).all()
     by_product_id: dict[int, PantryItem] = {}
-    by_unlinked_simple_id: dict[str, PantryItem] = {}
-    by_simple_id: dict[str, PantryItem] = {}
+    by_simple_id: dict[str, list[PantryItem]] = {}
     for row in pantry_rows:
         if row.product_id is not None and row.product_id not in by_product_id:
             by_product_id[row.product_id] = row
-        if row.product_id is None and row.simple_id not in by_unlinked_simple_id:
-            by_unlinked_simple_id[row.simple_id] = row
-        if row.simple_id not in by_simple_id:
-            by_simple_id[row.simple_id] = row
+        by_simple_id.setdefault(row.simple_id, []).append(row)
 
     items_imported = 0
     items_skipped = 0
@@ -562,10 +597,13 @@ def ingest_order_lines(
                 product = None
 
         simple = normalize(line.name)
-        if product is not None:
-            item = by_product_id.get(product.id) or by_unlinked_simple_id.get(simple)
-        else:
-            item = by_unlinked_simple_id.get(simple) or by_simple_id.get(simple)
+        item = _match_pantry_item(
+            by_product_id,
+            by_simple_id,
+            product_id=product.id if product is not None else None,
+            simple=simple,
+            size=line.size,
+        )
         if item is None:
             item = PantryItem(
                 user_id=user_id,
@@ -582,17 +620,13 @@ def ingest_order_lines(
             db.flush()
             if product is not None:
                 by_product_id[product.id] = item
-            else:
-                by_unlinked_simple_id.setdefault(simple, item)
-            by_simple_id.setdefault(simple, item)
+            by_simple_id.setdefault(simple, []).append(item)
             created_ids.add(item.id)
         else:
             item.quantity = min(item.quantity + line.quantity, MAX_QUANTITY)
             if product is not None and item.product_id is None:
                 item.product_id = product.id
                 by_product_id.setdefault(product.id, item)
-                if by_unlinked_simple_id.get(simple) is item:
-                    by_unlinked_simple_id.pop(simple, None)
             if line.category != "Uncategorized":
                 item.category = line.category
             if line.price is not None:

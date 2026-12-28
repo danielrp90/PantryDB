@@ -577,6 +577,43 @@ def test_price_change_without_size_recalculates_unit_price(signed_in, azure):
     assert Decimal(row["unit_price"]) == Decimal("0.250000")
 
 
+def test_code_free_purchase_matches_same_size_pack_without_overwriting_other_pack(
+    signed_in, azure
+):
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    assert signed_in.post("/api/pantry", json={
+        "name": "Organic Rolled Oats", "quantity": 1, "size": "5 lb",
+    }).status_code == 201
+
+    azure.orders = [
+        {
+            "id": "ORD-LINKED",
+            "status": "delivered",
+            "lines": [
+                {
+                    "id": "L-1", "product_code": "GP019", "name": "Organic Rolled Oats",
+                    "quantity": 1, "size": "25 lb", "price": "45.00",
+                },
+            ],
+        },
+        {
+            "id": "ORD-CODE-FREE",
+            "status": "delivered",
+            "lines": [
+                {"id": "L-2", "name": "Organic Rolled Oats", "quantity": 2, "size": "25 lb"},
+            ],
+        },
+    ]
+    assert signed_in.post(f"{BASE}/orders/sync").status_code == 200
+    pantry = signed_in.get("/api/pantry").json()
+    by_size = {row["size"]: row for row in pantry}
+    assert set(by_size) == {"5 lb", "25 lb"}
+    assert Decimal(by_size["5 lb"]["quantity"]) == Decimal("1")
+    assert by_size["5 lb"]["product_id"] is None
+    assert Decimal(by_size["25 lb"]["quantity"]) == Decimal("3")
+    assert by_size["25 lb"]["product_id"] is not None
+
+
 def test_alembic_migration_0005_upgrade_and_downgrade(monkeypatch):
     engine = create_engine("sqlite://")
     monkeypatch.setattr(database, "engine", engine)
