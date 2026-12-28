@@ -100,6 +100,28 @@ def test_multipack_sizes(mock_http, name, size):
     assert match.unit_price == providers.price_per_size(Decimal("9.60"), size)
 
 
+@pytest.mark.parametrize(("name", "size", "unit", "unit_price"), [
+    ("Phish Food Ice Cream, 1 PT", "1 PT", "fl oz", "0.600000"),
+    ("Organic Chocolate Ice Cream, 1 pint", "1 pint", "fl oz", "0.600000"),
+    ("Organic White Mushrooms 8oz", "8oz", "oz", "1.200000"),
+    ("Vanilla Ice Cream Pint 16 oz", "16 oz", "oz", "0.600000"),
+    ("Coconut Yogurt - 8 oz - Probiotic", "8 oz", "oz", "1.200000"),
+    ("Kombucha - Mango - 16 fl oz Bottle - Raw", "16 fl oz Bottle", "fl oz", "0.600000"),
+    ("Ice Cream, 14 oz (Frozen)", "14 oz", "oz", "0.685714"),
+    ("Seltzer, 1 LT", "1 LT", "fl oz", "0.283906"),
+    ("Soda, 12 Fl Oz, 1 Count, Packaging May Vary", "12 Fl Oz", "fl oz", "0.800000"),
+    ("Protein Bar, 20g Protein", None, None, None),
+    ("Organic Blueberries Pint", None, None, None),
+    ("Berry Chantilly Cake 6in", None, None, None),
+])
+def test_size_formats(mock_http, name, size, unit, unit_price):
+    mock_http(results({"name": name, "slug": "item-b07d7byq61", "regularPrice": 9.6}))
+    [match] = providers.WholeFoodsProvider("10031").search("x")
+
+    assert (match.size, match.size_unit) == (size, unit)
+    assert match.unit_price == (Decimal(unit_price) if unit_price else None)
+
+
 def test_multipack_unit_price_covers_every_container(mock_http):
     mock_http(results({"name": "Water 8pk, 12 FZ", "slug": "water-b07d7byq61", "regularPrice": 9.6}))
     [match] = providers.WholeFoodsProvider("10031").search("water")

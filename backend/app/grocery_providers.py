@@ -22,6 +22,12 @@ _WHOLE_FOODS_MAX_LIMIT = 60
 _PACK_OF = re.compile(r"\bpack of (\d+)\b", re.IGNORECASE)
 _PACK = re.compile(r"\b(\d+)\s*-?\s*(?:pk|pack)\b", re.IGNORECASE)
 _DAIRY = re.compile(r"\b(?:milk|yogurt)\b", re.IGNORECASE)
+_NUTRIENT = re.compile(r"\b(?:protein|sugar|fiber|carbs?|caffeine|fat)\b", re.IGNORECASE)
+_TRAILING_SIZE = re.compile(
+    r"(?<![\w./])(?:\d+(?:\.\d+)?|\.\d+)\s*"
+    r"(?:fl\.? ?oz|fz|oz|ounce|lbs?|kg|g|ml|lt?|gal|gl|qt|pt|pint|ct)\.?$",
+    re.IGNORECASE,
+)
 
 
 _UNITS = {
@@ -32,6 +38,7 @@ _UNITS = {
     "fl oz": ("fl oz", "1"), "fluid ounce": ("fl oz", "1"),
     "gal": ("fl oz", "128"), "gallon": ("fl oz", "128"), "gl": ("fl oz", "128"),
     "fz": ("fl oz", "1"), "qt": ("fl oz", "32"), "quart": ("fl oz", "32"),
+    "pt": ("fl oz", "16"), "pint": ("fl oz", "16"), "lt": ("fl oz", "33.8140227"),
     "ml": ("fl oz", "0.0338140227"), "milliliter": ("fl oz", "0.0338140227"),
     "l": ("fl oz", "33.8140227"), "liter": ("fl oz", "33.8140227"),
     "ct": ("ct", "1"), "count": ("ct", "1"), "each": ("ct", "1"), "ea": ("ct", "1"),
@@ -331,10 +338,19 @@ def _whole_foods_size(product, name):
     if isinstance(uom, str) and uom.strip():
         return f"1 {uom.strip()}"[:80]
     head = re.sub(r"(?i)(\d)-(?=(?:ounce|oz)\b)", r"\1 ", name.split("|")[0])
-    sizes = [part for part in map(str.strip, re.split(r"[,()]", head)) if _size_unit(part)]
+    sizes = []
+    for part in map(str.strip, re.split(r"[,()]| - ", head)):
+        if _NUTRIENT.search(part):
+            continue
+        if not _size_unit(part):
+            trailing = _TRAILING_SIZE.search(part)
+            part = trailing[0] if trailing else ""
+        if _size_unit(part):
+            sizes.append(part)
     if not sizes:
         return None
-    size = sizes[-1]
+    # A weight or volume says more than a trailing "1 Count".
+    size = next((part for part in reversed(sizes) if _size_unit(part) != "ct"), sizes[-1])
     pack = _PACK_OF.search(head)
     # "Pack of N" lists one item's size, as do drinks sold as "Npk". Dry goods and
     # dairy multipacks list the total.
