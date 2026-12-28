@@ -114,6 +114,7 @@ legend { margin-bottom: .55rem; font-weight: 650; }
 button.keep-list-load[aria-disabled="true"] { cursor: default; filter: none; opacity: .55; }
 .decision-card form { margin-top: .8rem; }
 .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: .65rem; }
+.recipe-photo-scanner { margin-bottom: .8rem; }
 .photo-scanner button[aria-pressed="true"] { background: var(--green); border-color: var(--green); color: white; }
 .photo-scanner input[type=file] { padding: .25rem; }
 .photo-scanner input[type=file]::file-selector-button {
