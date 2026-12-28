@@ -352,6 +352,8 @@ def _whole_foods_size(product, name):
     # A weight or volume says more than a trailing "1 Count".
     size = next((part for part in reversed(sizes) if _size_unit(part) != "ct"), sizes[-1])
     pack = _PACK_OF.search(head)
+    if not pack and size.lower().endswith("bars"):
+        pack = re.search(r"\b(\d+) count\b", head, re.IGNORECASE)
     # "Pack of N" lists one item's size, as do drinks sold as "Npk". Dry goods and
     # dairy multipacks list the total.
     if not pack and _size_unit(size) == "fl oz" and not _DAIRY.search(head):

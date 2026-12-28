@@ -85,6 +85,7 @@ def test_unusable_rows_and_fields(mock_http):
     ("Italian Soda, 11.2 Fl Oz, 4 Pack", "4 x 11.2 Fl Oz"),
     ("Sparkling Water, 12 Fl Oz (pack of 12)", "12 x 12 Fl Oz"),
     ("Protein Bars, 1.98-Ounce Bars, (Pack of 5)", "5 x 1.98 Ounce Bars"),
+    ("Vegan Protein Bars (2.3 Ounce Bars, 12 Count)", "12 x 2.3 Ounce Bars"),
     ("Strawberry Yogurt 4 Pack, 21.2 OZ", "21.2 OZ"),
     ("Drinkable Yogurt 4 Pack, 24 FZ", "24 FZ"),
     ("Organic Whole Milk 6pk, 48 FZ", "48 FZ"),
