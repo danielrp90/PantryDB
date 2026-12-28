@@ -149,6 +149,13 @@ def search_recipes(db: DB, user: CurrentUser, provider: RecipeSearch, q: Annotat
     return {"recipes": results, "warning": warning}
 
 
+def _parse_preview(html: str, url: str) -> tuple[str, list[dict], str | None, list[str] | None]:
+    title, lines, servings, steps = parse_recipe(html, url)
+    lines = [line for line in lines if not line.endswith(":")][:100]
+    ingredients = [{"original": line, "name": ingredient_name(line)[:200].strip()} for line in lines]
+    return title, ingredients, servings, steps
+
+
 @router.post("/import/preview", response_model=RecipePreview, summary="Preview a recipe from a web page",
              description="Nothing is saved. Edit the preview, then save it with `POST /recipes`.",
              responses={422: {"description": "URL not allowed, or no recipe found on the page"},
@@ -159,7 +166,7 @@ async def preview_import(payload: ImportIn, db: DB, user: CurrentUser, transport
         url, html = await fetch_page(payload.url.strip(), transport)
         if len(url) > MAX_URL_LENGTH:
             raise FetchFailed
-        title, lines, servings, steps = await run_in_threadpool(parse_recipe, html, url)
+        title, ingredients, servings, steps = await run_in_threadpool(_parse_preview, html, url)
     except UnsafeURL:
         raise HTTPException(422, "Enter the address of a public http or https web page.") from None
     except FetchFailed:
@@ -169,10 +176,7 @@ async def preview_import(payload: ImportIn, db: DB, user: CurrentUser, transport
     source = urlsplit(url).hostname.removeprefix("www.")[:120]
     return {
         "name": title[:200].strip() or source, "source": source, "url": url,
-        "ingredients": [
-            {"original": line, "name": ingredient_name(line)[:200].strip()}
-            for line in lines if not line.endswith(":")
-        ][:100],
+        "ingredients": ingredients,
         "servings": (servings or "")[:100].strip() or None,
         "instructions": [step[:2000].strip() for step in steps[:100]] if steps else None,
     }

@@ -26,6 +26,9 @@ _HEADERS = {
 }
 _HTML_COMMENT = re.compile(rb"<!--(?:>|->|.*?(?:-->|\Z))", re.DOTALL)
 _CHARSET_SNIFF_BYTES = 64 * 1024
+# Tags end at the next angle bracket, which keeps the sniffer's own regexes linear.
+_CHARSET_TAGS = re.compile(rb"\A\s*<\?xml[^<>]*>|<meta\b[^<>]*>", re.IGNORECASE)
+_XML_DECLARATION = re.compile(r"\A\ufeff?\s*<\?xml[^<>]*>")
 _NAT64 = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
 
 
@@ -98,7 +101,8 @@ async def _read_page(response: httpx.Response) -> str:
     charset = response.charset_encoding
     if not charset:
         prefix = _HTML_COMMENT.sub(b"", bytes(body[:_CHARSET_SNIFF_BYTES]))
-        charset = EncodingDetector.find_declared_encoding(prefix, is_html=True) or "utf-8"
+        tags = b"".join(_CHARSET_TAGS.findall(prefix))
+        charset = EncodingDetector.find_declared_encoding(tags, is_html=True, search_entire_document=True) or "utf-8"
         # A declaration readable as ASCII cannot really be UTF-16 or UTF-32.
         if charset.lower().startswith(("utf-16", "utf-32")):
             charset = "utf-8"
@@ -195,6 +199,8 @@ def _expand_vocabulary(html: str) -> str:
 
 def parse_recipe(html: str, url: str) -> tuple[str, list[str], str | None, list[str] | None]:
     """Return the title, ingredient lines, servings and instruction steps of the page's recipe."""
+    # recipe-scrapers cannot read a decoded XHTML page that still declares its encoding.
+    html = _XML_DECLARATION.sub("", html)
     try:
         scraper = scrape_html(_expand_vocabulary(html), url, supported_only=False)
         ingredients = [line.strip() for line in scraper.ingredients() if line.strip()]

@@ -2,11 +2,12 @@ import asyncio
 import gzip
 import json
 import socket
+import time
 
 import httpx
 import pytest
 
-from app import recipe_import
+from app import recipe_import, recipes
 from app.ingredients import ingredient_name
 from app.main import app
 from app.recipe_import import get_import_transport
@@ -309,6 +310,7 @@ def test_preview_requires_a_session_and_a_url(client, web):
     ("1 tbsp oil plus a little extra for frying", "oil"),
     ("1 cup 00 flour", "00 flour"),
     ("1 package 8 to 10 oz egg noodles", "egg noodles"),
+    ("1 package 8 1/2 to 10 1/2 oz egg noodles", "egg noodles"),
     ("1 package 8-10 oz egg noodles", "egg noodles"),
     ("1 bag 1 1/2 to 2 lbs potatoes", "potatoes"),
     ("500g 00 flour", "00 flour"),
@@ -394,3 +396,49 @@ def test_ignores_commented_out_charsets(signed_in, web, comment):
             f'<script type="application/ld+json">{json.dumps(recipe, ensure_ascii=False)}</script>')
     web.handler = lambda _: page(body.encode("windows-1252"), headers={"content-type": "text/html"})
     assert preview(signed_in).raise_for_status().json()["name"] == "Crème"
+
+
+@pytest.mark.parametrize("line", [
+    "1 cup " + "1 to " * 100_000, "1 cup " + "2 " * 100_000, "1 cup " + "9" * 100_000, "(" * 100_000,
+])
+def test_adversarial_ingredient_lines_are_handled_quickly(line):
+    started = time.monotonic()
+    ingredient_name(line)
+    assert time.monotonic() - started < 1
+
+
+def test_ingredient_names_are_normalized_off_the_event_loop(signed_in, web, monkeypatch):
+    on_loop = []
+
+    def record(line):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return line
+
+    monkeypatch.setattr(recipes, "ingredient_name", record)
+    preview(signed_in).raise_for_status()
+    assert on_loop and not any(on_loop)
+
+
+@pytest.mark.parametrize("head", [
+    "<style>" + "a" * 10_000 + '</style><meta charset="windows-1252">',
+    "<style>" + "a" * 60_000 + '</style><META http-equiv="Content-Type" content="text/html; charset=windows-1252">',
+    '<?xml version="1.0" encoding="windows-1252"?>',
+])
+def test_finds_charsets_declared_deep_in_the_prefix(signed_in, web, head):
+    recipe = {"@context": "https://schema.org", "@type": "Recipe", "name": "Soup", "recipeIngredient": ["2 jalapeños"]}
+    body = f'{head}<script type="application/ld+json">{json.dumps(recipe, ensure_ascii=False)}</script>'
+    web.handler = lambda _: page(body.encode("windows-1252"), headers={"content-type": "text/html"})
+    result = preview(signed_in).raise_for_status().json()
+    assert result["ingredients"][0]["name"] == "jalapeños"
+
+
+def test_charset_sniffing_stays_fast_on_unclosed_tags():
+    body = b"<meta " * 11_000
+    started = time.monotonic()
+    response = page(body, headers={"content-type": "text/html"})
+    asyncio.run(recipe_import._read_page(response))
+    assert time.monotonic() - started < 1
