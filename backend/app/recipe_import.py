@@ -136,8 +136,15 @@ async def fetch_page(url: str, transport: httpx.AsyncBaseTransport | None = None
         raise FetchFailed from None
 
 
-def parse_recipe(html: str, url: str) -> tuple[str, list[str]]:
-    """Return the title and raw ingredient lines from schema.org data or a site-specific scraper."""
+def _optional(read):
+    try:
+        return read()
+    except Exception:
+        return None
+
+
+def parse_recipe(html: str, url: str) -> tuple[str, list[str], str | None, list[str] | None]:
+    """Return the title, ingredient lines, servings and instruction steps of the page's recipe."""
     try:
         scraper = scrape_html(html, url, supported_only=False)
         ingredients = [line.strip() for line in scraper.ingredients() if line.strip()]
@@ -145,8 +152,7 @@ def parse_recipe(html: str, url: str) -> tuple[str, list[str]]:
         raise NoRecipe from None
     if not ingredients:
         raise NoRecipe
-    try:
-        title = " ".join(scraper.title().split())
-    except Exception:
-        title = ""
-    return title, ingredients
+    title = _optional(lambda: " ".join(scraper.title().split())) or ""
+    servings = _optional(lambda: " ".join(scraper.yields().split())) or None
+    steps = _optional(lambda: [step.strip() for step in scraper.instructions_list() if step.strip()]) or None
+    return title, ingredients, servings, steps

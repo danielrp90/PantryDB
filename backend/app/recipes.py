@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, Field, HttpUrl, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -27,11 +27,17 @@ def normalize_ingredients(ingredients: list[str]) -> list[str]:
     return list(dict.fromkeys(normalize(ingredient) for ingredient in ingredients if ingredient.strip()))
 
 
+Servings = Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)]
+Step = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+
+
 class RecipeIn(BaseModel):
     name: Name
     source: str = Field(default="Custom", max_length=120)
     url: Annotated[HttpUrl, Field(max_length=2048)] | None = None
     ingredients: list[Name] = Field(default_factory=list, max_length=100)
+    servings: Servings | None = None
+    instructions: list[Step] | None = Field(default=None, max_length=100)
 
 
 class RecipeOut(BaseModel):
@@ -43,6 +49,8 @@ class RecipeOut(BaseModel):
     score: float = Field(ge=0, le=1, description="Fraction of distinct ingredients already in the pantry.")
     found_ingredients: list[str]
     missing_ingredients: list[str]
+    servings: str | None
+    instructions: list[str] | None
 
 
 class RecipeSearchOut(BaseModel):
@@ -68,6 +76,8 @@ class RecipePreview(BaseModel):
     source: str
     url: str
     ingredients: list[PreviewIngredient]
+    servings: str | None
+    instructions: list[str] | None
 
 
 def pantry_ids(db: Session, user_id: int) -> set[str]:
@@ -82,6 +92,7 @@ def score_recipe(recipe: Recipe, pantry: set[str]) -> dict:
         "url": recipe.url, "ingredients": recipe.ingredients,
         "score": len(found) / len(recipe.ingredients) if recipe.ingredients else 0,
         "found_ingredients": found, "missing_ingredients": missing,
+        "servings": recipe.servings, "instructions": recipe.instructions,
     }
 
 
@@ -148,7 +159,7 @@ async def preview_import(payload: ImportIn, db: DB, user: CurrentUser, transport
         url, html = await fetch_page(payload.url.strip(), transport)
         if len(url) > MAX_URL_LENGTH:
             raise FetchFailed
-        title, lines = await run_in_threadpool(parse_recipe, html, url)
+        title, lines, servings, steps = await run_in_threadpool(parse_recipe, html, url)
     except UnsafeURL:
         raise HTTPException(422, "Enter the address of a public http or https web page.") from None
     except FetchFailed:
@@ -162,6 +173,8 @@ async def preview_import(payload: ImportIn, db: DB, user: CurrentUser, transport
             {"original": line, "name": ingredient_name(line)[:200].strip()}
             for line in lines if not line.endswith(":")
         ][:100],
+        "servings": (servings or "")[:100].strip() or None,
+        "instructions": [step[:2000].strip() for step in steps[:100]] if steps else None,
     }
 
 
@@ -171,6 +184,7 @@ def create_recipe(payload: RecipeIn, db: DB, user: CurrentUser):
         user_id=user.id, name=payload.name, source=payload.source,
         url=str(payload.url) if payload.url else None,
         ingredients=normalize_ingredients(payload.ingredients),
+        servings=payload.servings or None, instructions=payload.instructions or None,
     )
     db.add(recipe)
     db.commit()

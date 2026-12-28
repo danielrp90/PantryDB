@@ -71,10 +71,15 @@ ingredient's `name` as a string.
 ```text
 POST /api/recipes/import/preview {url: string}
   -> {name: string, source: string, url: string,
-      ingredients: [{original: string, name: string}]}
+      ingredients: [{original: string, name: string}],
+      servings: string | null, instructions: string[] | null}
   422 {detail: string}: URL not allowed, or no recipe found
   502 {detail: string}: the page could not be downloaded
 ```
+
+`POST /api/recipes` also accepts optional `servings` (up to 100 characters)
+and `instructions` (up to 100 steps of 2000 characters each). Every recipe
+response includes both, as `null` when unknown.
 
 Pages are read from `schema.org/Recipe` data or a
 [`recipe-scrapers`](https://github.com/hhursev/recipe-scrapers) site scraper.

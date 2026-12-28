@@ -121,7 +121,7 @@ in SQL Server. Legacy rows are not imported automatically.
 | `products` | Enrichment cache keyed by provider and provider product ID; holds category, description, price, package size, unit price, and stock status. |
 | `sync_state` | Per-user Keep list mapping and last successful sync timestamps. |
 | `google_tasks_connections` | Per-user encrypted Google Tasks refresh token, selected list, and last synced snapshot. |
-| `recipes` | Recipe names, sources, URLs, and normalized ingredients. Pantry scores depend on the requesting user's current inventory. |
+| `recipes` | Recipe names, sources, URLs, normalized ingredients, and optional servings and instruction steps. Pantry scores depend on the requesting user's current inventory. |
 | `meal_plans` | Per-user recipe selections and scheduled dates for the weekly plan. |
 
 ## Agent & Development Guidelines

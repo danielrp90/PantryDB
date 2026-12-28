@@ -58,6 +58,13 @@ def recipe_html(**overrides):
             "1 lb boneless, skinless Chicken   Breast", "3 cloves garlic, minced",
             "2 tbsp olive oil", "Salt, to taste",
         ],
+        "recipeYield": "4",
+        "recipeInstructions": [
+            {"@type": "HowToStep", "text": "Brown the chicken."},
+            {"@type": "HowToSection", "name": "Sauce", "itemListElement": [
+                {"@type": "HowToStep", "text": "Add the garlic."},
+            ]},
+        ],
         **overrides,
     }
     return f'<html><head><script type="application/ld+json">{json.dumps(recipe)}</script></head></html>'
@@ -88,6 +95,8 @@ def test_preview_then_save_matches_the_pantry(signed_in, web):
             {"original": "2 tbsp olive oil", "name": "olive oil"},
             {"original": "Salt, to taste", "name": "salt"},
         ],
+        "servings": "4 servings",
+        "instructions": ["Brown the chicken.", "Sauce", "Add the garlic."],
     }
     assert signed_in.get("/api/recipes").json() == []
 
@@ -97,6 +106,44 @@ def test_preview_then_save_matches_the_pantry(signed_in, web):
     assert saved["url"] == result["url"]
     assert saved["found_ingredients"] == ["chicken breast", "garlic"]
     assert saved["missing_ingredients"] == ["olive oil"]
+    assert (saved["servings"], saved["instructions"]) == (result["servings"], result["instructions"])
+    assert signed_in.get("/api/recipes").json() == [saved]
+    meal = signed_in.post("/api/meal-plans", json={"recipe_id": saved["id"], "scheduled_date": "2030-01-01"})
+    assert meal.raise_for_status().json()["recipe"] == saved
+
+
+@pytest.mark.parametrize(("servings", "instructions"), [(None, None), ("", []), ("  ", None)])
+def test_missing_servings_and_instructions_save_as_null(signed_in, servings, instructions):
+    saved = signed_in.post("/api/recipes", json={
+        "name": "Toast", "servings": servings, "instructions": instructions,
+    }).raise_for_status().json()
+    assert (saved["servings"], saved["instructions"]) == (None, None)
+
+
+@pytest.mark.parametrize("field", [
+    {"servings": "x" * 101}, {"instructions": ["x"] * 101}, {"instructions": ["x" * 2001]},
+    {"instructions": [" "]}, {"instructions": "Toast it."},
+])
+def test_save_rejects_invalid_servings_and_instructions(signed_in, field):
+    assert signed_in.post("/api/recipes", json={"name": "Toast", **field}).status_code == 422
+
+
+def test_preview_without_servings_or_instructions(signed_in, web):
+    web.handler = lambda _: page(recipe_html(recipeYield=None, recipeInstructions=[]))
+    result = preview(signed_in).raise_for_status().json()
+    assert (result["servings"], result["instructions"]) == (None, None)
+
+
+def test_long_servings_and_instructions_are_truncated_to_saveable_limits(signed_in, web):
+    web.handler = lambda _: page(recipe_html(
+        recipeYield="serves " + "many " * 50, recipeInstructions=[{"@type": "HowToStep", "text": "y" * 3000}] * 120,
+    ))
+    result = preview(signed_in).raise_for_status().json()
+    assert len(result["servings"] or "") <= 100
+    assert len(result["instructions"]) == 100 and result["instructions"][0] == "y" * 2000
+    signed_in.post("/api/recipes", json={
+        **result, "ingredients": [item["name"] for item in result["ingredients"]],
+    }).raise_for_status()
 
 
 def test_connects_to_the_validated_address_with_the_original_host(signed_in, web):
