@@ -1,5 +1,6 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { money, unitMoney, type GrocerySummary, type Item, type ItemInput, type ListName } from './api';
+import { PhotoScanner } from './PhotoScanner';
 
 export function ItemForm({ item, busy, onSave, onCancel }: {
   item?: Item; busy: boolean; onSave: (item: ItemInput & { product_id?: null }) => Promise<boolean>; onCancel?: () => void;
@@ -51,10 +52,11 @@ export function ItemForm({ item, busy, onSave, onCancel }: {
   </form>;
 }
 
-export function Inventory({ name, items, summary, busy, write, review }: {
+export function Inventory({ name, items, summary, busy, write, review, refreshLists, onOpenAiSettings }: {
   name: ListName; items: Item[]; summary?: GrocerySummary; busy: boolean;
   write: (suffix: string, method: string, body?: unknown) => Promise<boolean>;
   review?: (item: Item) => void;
+  refreshLists: () => Promise<void>; onOpenAiSettings: () => void;
 }) {
   const [query, setQuery] = useState('');
   const [editing, setEditing] = useState<number>();
@@ -75,6 +77,7 @@ export function Inventory({ name, items, summary, busy, write, review }: {
         <ul className="pills">{Object.entries(summary.categories).map(([category, cost]) => <li key={category}>{category} · {money(cost)}</li>)}</ul>
       </div>
     </section>}
+    {!grocery && <PhotoScanner onSaved={refreshLists} onOpenSettings={onOpenAiSettings} />}
     <section className="panel"><h2>Add to {grocery ? 'grocery' : 'pantry'}</h2>
       <ItemForm busy={busy} onSave={(item) => write('', 'POST', item)} />
     </section>

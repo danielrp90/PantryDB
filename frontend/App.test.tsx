@@ -56,6 +56,7 @@ type Reply = [status: number, data?: unknown];
 type Handler = (body: unknown) => Reply | Promise<Reply>;
 const success = (value: unknown): Handler => () => [200, value];
 const unavailable: Handler = () => [503, { detail: 'Not configured' }];
+const requestBody = ({ body }: RequestInit) => body instanceof FormData ? body : body ? JSON.parse(String(body)) : undefined;
 
 function deferredReply() {
   let respond!: (reply: Reply) => void;
@@ -71,7 +72,7 @@ function fakeApi(options: { signedIn?: boolean; grocery?: Item[]; pantry?: Item[
     expect(request.credentials).toBe('include');
     const path = url.replace(/^\/api/, '');
     const method = request.method ?? 'GET';
-    const body = request.body ? JSON.parse(String(request.body)) : undefined;
+    const body = requestBody(request);
     const reply = (status: number, data?: unknown) => new Response(data === undefined ? null : JSON.stringify(data), { status });
     const handler = options.routes?.[method + ' ' + path];
     if (handler) return reply(...await handler(body));
@@ -127,8 +128,9 @@ function fakeApi(options: { signedIn?: boolean; grocery?: Item[]; pantry?: Item[
   return {
     request(url: string, method: string) {
       const entry = fetcher.mock.calls.find(([path, request]) => path === '/api' + url && request.method === method);
-      return entry && { body: entry[1].body ? JSON.parse(String(entry[1].body)) : undefined };
+      return entry && { body: requestBody(entry[1]) };
     },
+    fetcher,
   };
 }
 
@@ -154,6 +156,147 @@ async function renameGroceryItem(from: string, to: string) {
   await screen.findByRole('article', { name: to });
   selectPage(/^Decisions/);
 }
+
+describe('pantry photo scanner', () => {
+  const photo = new File(['photo bytes'], 'pantry.jpg', { type: 'image/jpeg' });
+  const scannerRoutes = {
+    'GET /setup/status': success(setupStatus),
+    'GET /setup/credentials': success(credentialStatus),
+    'GET /settings/grocery-provider': success({ provider: 'azure_standard' }),
+    'GET /sync/keep/config': success(keepConfig),
+  };
+
+  async function openScanner() {
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Cart Decisions' });
+    selectPage('Pantry');
+    const entry = screen.getByRole('button', { name: 'Scan Photo' });
+    expect(entry).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(entry);
+    return within(screen.getByRole('region', { name: 'Pantry photo scanner' }));
+  }
+
+  it('scans a receipt, edits and selects items, then bulk saves and refreshes the pantry', async () => {
+    const scan = deferredReply();
+    const save = deferredReply();
+    const pantry = vi.fn<Handler>().mockReturnValueOnce([200, []]).mockReturnValue([200, [item(100, 'Oat milk')]]);
+    const api = fakeApi({ routes: {
+      'POST /pantry/scan-photo': scan.handler, 'POST /pantry/bulk': save.handler, 'GET /pantry': pantry,
+    } });
+    await openScanner();
+    selectPage('Grocery');
+    expect(screen.queryByRole('button', { name: 'Scan Photo' })).not.toBeInTheDocument();
+    selectPage('Pantry');
+    click('Scan Photo');
+    const scanner = within(screen.getByRole('region', { name: 'Pantry photo scanner' }));
+    expect(scanner.getByRole('button', { name: 'Fridge / Pantry' })).toHaveAttribute('aria-pressed', 'true');
+    const receipt = scanner.getByRole('button', { name: 'Receipt' });
+    fireEvent.click(receipt);
+    expect(receipt).toHaveAttribute('aria-pressed', 'true');
+    expect(scanner.getByRole('button', { name: 'Fridge / Pantry' })).toHaveAttribute('aria-pressed', 'false');
+    const input = scanner.getByLabelText('Photo');
+    expect(input).toHaveAttribute('accept', 'image/jpeg,image/png,image/webp');
+    expect(input).toHaveAttribute('capture', 'environment');
+    const scanButton = scanner.getByRole('button', { name: 'Scan for items' });
+    expect(scanButton).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.change(input, { target: { files: [photo] } });
+    scanButton.focus();
+    fireEvent.click(scanButton);
+    expect(scanButton).toHaveFocus();
+    expect(scanButton).not.toBeDisabled();
+    expect(scanButton).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(scanButton);
+    expect(scan.handler).toHaveBeenCalledTimes(1);
+    const request = api.request('/pantry/scan-photo', 'POST');
+    expect(api.fetcher.mock.calls.find(([path]) => path === '/api/pantry/scan-photo')?.[1].headers).toBeUndefined();
+    expect(request?.body).toBeInstanceOf(FormData);
+    expect(request?.body.get('mode')).toBe('receipt');
+    expect(request?.body.get('image')).toBe(photo);
+    await act(async () => scan.respond([200, { items: [
+      { name: 'Milk', quantity: '1', unit: null, category: 'Dairy' },
+      { name: 'Eggs', quantity: 1, unit: 'dozen', category: 'Dairy' },
+      { name: 'Bananas', quantity: 3, unit: null, category: 'Produce' },
+    ] }]));
+
+    const first = within(scanner.getByRole('group', { name: 'Item 1' }));
+    expect(first.getByRole('checkbox', { name: 'Include item' })).toBeChecked();
+    field('Item name', ' Oat milk ', first);
+    field('Quantity', '2.5', first);
+    field('Unit', ' 1 L ', first);
+    field('Category', ' Drinks ', first);
+    fireEvent.click(within(scanner.getByRole('group', { name: 'Item 2' })).getByRole('checkbox'));
+    click('Remove Bananas');
+    expect(scanner.queryByDisplayValue('Bananas')).not.toBeInTheDocument();
+    click('Add missed item');
+    field('Item name', 'Rice', within(scanner.getByRole('group', { name: 'Item 3' })));
+    const saveButton = scanner.getByRole('button', { name: 'Add Selected to Pantry' });
+    saveButton.focus();
+    fireEvent.click(saveButton);
+    expect(saveButton).toHaveFocus();
+    expect(saveButton).not.toBeDisabled();
+    expect(saveButton).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(saveButton);
+    expect(save.handler).toHaveBeenCalledTimes(1);
+    expect(save.handler).toHaveBeenCalledWith({ items: [
+      { name: 'Oat milk', quantity: '2.5', unit: '1 L', category: 'Drinks' },
+      { name: 'Rice', quantity: '1', unit: null, category: 'Uncategorized' },
+    ] });
+    await act(async () => save.respond([201, [item(100, 'Oat milk'), item(101, 'Rice')]]));
+    expect(await screen.findByRole('article', { name: 'Oat milk' })).toBeInTheDocument();
+    expect(pantry).toHaveBeenCalledTimes(2);
+    expect(scanner.getByRole('status')).toHaveTextContent('Added 2 items to your pantry.');
+  });
+
+  it('allows a missed item after an empty scan and preserves edits when bulk save fails', async () => {
+    const scan = vi.fn(success({ items: [] }));
+    const save = vi.fn<Handler>().mockReturnValue([422, { detail: [{ loc: ['body', 'quantity'], msg: 'Invalid quantity' }] }]);
+    fakeApi({ routes: { 'POST /pantry/scan-photo': scan, 'POST /pantry/bulk': save } });
+    const scanner = await openScanner();
+    fireEvent.change(scanner.getByLabelText('Photo'), { target: { files: [photo] } });
+    click('Scan for items');
+    expect(await scanner.findByRole('status')).toHaveTextContent('No items to review');
+    expect(scan.mock.calls[0][0]).toBeInstanceOf(FormData);
+    expect((scan.mock.calls[0][0] as FormData).get('mode')).toBe('pantry');
+    const addSelected = scanner.getByRole('button', { name: 'Add Selected to Pantry' });
+    expect(addSelected).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(addSelected);
+    expect(save).not.toHaveBeenCalled();
+    click('Add missed item');
+    fireEvent.click(addSelected);
+    expect(scanner.getByRole('alert')).toHaveTextContent('Each selected item needs a name');
+    expect(save).not.toHaveBeenCalled();
+    const missed = within(scanner.getByRole('group', { name: 'Item 1' }));
+    field('Item name', 'Tomatoes', missed);
+    fireEvent.click(addSelected);
+    await waitFor(() => expect(scanner.getByRole('alert')).toHaveTextContent('quantity: Invalid quantity'));
+    expect(missed.getByLabelText('Item name')).toHaveValue('Tomatoes');
+  });
+
+  it.each([
+    [503, 'ai_not_configured', 'Set up a vision provider first.'],
+    [409, 'vision_not_supported', 'This model does not support images.'],
+    [413, 'image_too_large', 'The image exceeds 10 MiB.'],
+    [415, 'unsupported_image', 'Choose a JPEG, PNG, or WebP image.'],
+    [422, 'invalid_upload', 'The photo could not be read.'],
+    [502, 'ai_provider_unavailable', 'The provider could not scan the image.'],
+  ])('shows the structured %s photo scan error', async (status, code, message) => {
+    fakeApi({ routes: { ...scannerRoutes, 'POST /pantry/scan-photo': () => [status, { detail: { code, message } }] } });
+    const scanner = await openScanner();
+    fireEvent.change(scanner.getByLabelText('Photo'), { target: { files: [photo] } });
+    click('Scan for items');
+    const alert = await scanner.findByRole('alert');
+    expect(alert).toHaveTextContent(message);
+    if (status === 503) {
+      expect(alert).toHaveTextContent(/Gemini.*Groq.*OpenRouter/);
+      click('Open AI Settings');
+      expect(await screen.findByRole('heading', { name: 'AI setup' })).toHaveFocus();
+      expect(screen.getByRole('link', { name: 'Read the photo scanning setup guide' }))
+        .toHaveAttribute('href', expect.stringContaining('#pantry-photo-scanning'));
+    } else {
+      expect(scanner.queryByRole('button', { name: 'Open AI Settings' })).not.toBeInTheDocument();
+    }
+  });
+});
 
 describe('sign-in gate', () => {
   it('requires sign-in, supports demo login and signs out', async () => {
