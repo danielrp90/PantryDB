@@ -2,7 +2,7 @@ from decimal import Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
@@ -62,8 +62,12 @@ class ItemOut(ItemIn):
     product_id: int | None
 
 
+class BulkPantryItemIn(ItemIn):
+    size: Size | None = Field(default=None, validation_alias=AliasChoices("size", "unit"))
+
+
 class BulkPantryIn(BaseModel):
-    items: list[ItemIn] = Field(min_length=1, max_length=100)
+    items: list[BulkPantryItemIn] = Field(min_length=1, max_length=100)
 
 
 class SearchIn(BaseModel):

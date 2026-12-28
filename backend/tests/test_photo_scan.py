@@ -249,6 +249,17 @@ def test_bulk_creates_normalized_account_owned_items_in_request_order(signed_in)
     assert signed_in.get("/api/pantry").json() == []
 
 
+def test_bulk_accepts_scan_candidates_directly_and_prefers_explicit_size(signed_in, gemini):
+    scan = signed_in.post(SCAN, files=PHOTO)
+    scan.raise_for_status()
+    candidate = scan.json()["items"][0]
+    saved = signed_in.post(BULK, json={"items": [
+        candidate, dict(candidate, size="2 quarts"), dict(candidate, size=None),
+    ]})
+    assert saved.status_code == 201
+    assert [item["size"] for item in saved.json()] == ["1 gallon", "2 quarts", None]
+
+
 @pytest.mark.parametrize("items", [[], [{"name": "Apples"}] * 101, [{"name": "Milk"}, {"name": "Rice", "quantity": 0}]])
 def test_invalid_bulk_payload_saves_nothing(signed_in, items):
     assert signed_in.post(BULK, json={"items": items}).status_code == 422
