@@ -1,0 +1,516 @@
+import json
+import logging
+from decimal import Decimal
+from pathlib import Path
+
+import httpx
+import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine, inspect, select, text
+
+from app import auth, azure_standard, db as database
+from app.app_settings import decrypt_value
+from app.db import get_db, settings
+from app.main import app
+from app.models import (
+    AzureStandardConnection, AzureStandardImportedLine, PantryItem, Product,
+)
+
+BASE = "/api/sync/azure-standard"
+USERNAME = "shopper@example.test"
+PASSWORD = "super-secret-azure-password-123"
+COOKIE_VALUE = "azure-session-cookie-secret-xyz"
+SECRETS = (PASSWORD, COOKIE_VALUE)
+
+
+class FakeAzure:
+    def __init__(self):
+        self.requests: list[httpx.Request] = []
+        self.login_status = 200
+        self.login_body: dict = {"person": {"id": 4242}}
+        self.login_cookies: dict[str, str] = {"as_session": COOKIE_VALUE}
+        self.orders: list[dict] = []
+        self.order_lines: dict[str, list[dict]] = {}
+        self.orders_status = 200
+        self.lines_status = 200
+        self.fail_on = lambda request: False
+        self.during_orders = lambda: None
+        self.rotated_cookie: str | None = None
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if self.fail_on(request):
+            return httpx.Response(500, text=f"upstream boom {PASSWORD} {COOKIE_VALUE}")
+        assert request.url.host == "api.azurestandard.com"
+        path = request.url.path
+
+        if path == "/login":
+            assert request.method == "POST"
+            body = json.loads(request.content)
+            assert body["username"] == USERNAME
+            if self.login_status != 200:
+                return httpx.Response(self.login_status, json=self.login_body)
+            headers = [
+                ("set-cookie", f"{name}={value}; Path=/; HttpOnly")
+                for name, value in self.login_cookies.items()
+            ]
+            return httpx.Response(200, json=self.login_body, headers=headers)
+
+        cookie_header = request.headers.get("cookie", "")
+        if self.orders_status in {401, 403} and path == "/orders":
+            return httpx.Response(self.orders_status, json={"code": self.orders_status, "message": "unauthorized"})
+        if self.lines_status in {401, 403} and path == "/order-lines":
+            return httpx.Response(self.lines_status, json={"code": self.lines_status, "message": "unauthorized"})
+        assert f"as_session={COOKIE_VALUE}" in cookie_header or (
+            self.rotated_cookie and f"as_session={self.rotated_cookie}" in cookie_header
+        )
+
+        if path == "/orders":
+            self.during_orders()
+            if self.orders_status != 200:
+                return httpx.Response(self.orders_status, text=f"error {COOKIE_VALUE}")
+            limit = int(request.url.params.get("limit", "100"))
+            offset = int(request.url.params.get("offset", "0"))
+            headers = []
+            if self.rotated_cookie:
+                headers.append(("set-cookie", f"as_session={self.rotated_cookie}; Path=/; HttpOnly"))
+            return httpx.Response(200, json=self.orders[offset:offset + limit], headers=headers)
+
+        if path == "/order-lines":
+            if self.lines_status != 200:
+                return httpx.Response(self.lines_status, text=f"error {COOKIE_VALUE}")
+            order_id = request.url.params.get("filter-order", "")
+            if order_id not in self.order_lines:
+                return httpx.Response(404, json={"code": 404})
+            return httpx.Response(200, json=self.order_lines[order_id])
+
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+
+@pytest.fixture
+def azure(monkeypatch):
+    fake = FakeAzure()
+    client_type = httpx.Client
+
+    def mock_client(**kwargs):
+        assert 0 < kwargs["timeout"] <= 10
+        return client_type(transport=httpx.MockTransport(fake), **kwargs)
+
+    monkeypatch.setattr(azure_standard, "Client", mock_client)
+    return fake
+
+
+def db_session():
+    gen = app.dependency_overrides[get_db]()
+    db = next(gen)
+    return db, gen
+
+
+def sign_in_google(client, email: str):
+    assert client.post("/api/auth/google", json={"credential": email}).status_code == 200
+
+
+def test_requires_pantrydb_session(client):
+    assert client.get(f"{BASE}/status").status_code == 401
+    assert client.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 401
+    assert client.delete(f"{BASE}/connection").status_code == 401
+    assert client.post(f"{BASE}/orders/sync").status_code == 401
+
+
+def test_status_unconnected_defaults(signed_in):
+    response = signed_in.get(f"{BASE}/status")
+    assert response.status_code == 200
+    assert response.json() == {
+        "connected": False,
+        "session_expired": False,
+        "account_hint": None,
+        "last_synced_at": None,
+        "imported_orders_count": 0,
+        "imported_lines_count": 0,
+    }
+
+
+def test_login_stores_only_encrypted_cookies_never_password(signed_in, azure, caplog):
+    with caplog.at_level(logging.DEBUG):
+        response = signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["connected"] is True
+    assert body["session_expired"] is False
+    assert body["account_hint"] == "••••test"
+    assert body["last_synced_at"] is None
+    assert body["imported_orders_count"] == 0
+    assert body["imported_lines_count"] == 0
+
+    for secret in SECRETS:
+        assert secret not in response.text
+        assert secret not in caplog.text
+
+    db, gen = db_session()
+    try:
+        conn = db.scalar(select(AzureStandardConnection))
+        assert conn is not None
+        assert conn.person_id == "4242"
+        assert conn.session_expired is False
+        assert PASSWORD not in conn.session_cookies
+        assert COOKIE_VALUE not in conn.session_cookies
+        decrypted = json.loads(decrypt_value(conn.session_cookies))
+        assert decrypted == {"as_session": COOKIE_VALUE}
+    finally:
+        gen.close()
+
+
+def test_login_rejected_credentials_not_retried_and_no_secret_leak(signed_in, azure, caplog):
+    azure.login_status = 401
+    azure.login_body = {"code": 401, "message": "login failed"}
+
+    with caplog.at_level(logging.DEBUG):
+        response = signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD})
+
+    assert response.status_code == 400
+    assert "rejected" in response.json()["detail"].lower()
+    assert len(azure.requests) == 1  # Never retry failed logins
+    for secret in SECRETS:
+        assert secret not in response.text
+        assert secret not in caplog.text
+
+    assert signed_in.get(f"{BASE}/status").json()["connected"] is False
+
+
+def test_login_locked_and_inactive_messages(signed_in, azure):
+    azure.login_status = 403
+    azure.login_body = {"code": 403, "message": "Account is temporarily locked"}
+    locked = signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD})
+    assert locked.status_code == 400
+    assert "locked" in locked.json()["detail"].lower()
+
+    azure.login_body = {"code": 403, "message": "this account is inactive"}
+    inactive = signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD})
+    assert inactive.status_code == 400
+    assert "inactive" in inactive.json()["detail"].lower()
+
+
+def test_login_validation_error_does_not_echo_password(signed_in):
+    response = signed_in.post(f"{BASE}/login", json={"username": "", "password": PASSWORD})
+    assert response.status_code == 422
+    assert PASSWORD not in response.text
+    for error in response.json()["detail"]:
+        assert "input" not in error
+
+
+def test_login_missing_cookie_or_upstream_error_returns_502(signed_in, azure):
+    azure.login_cookies = {}
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 502
+
+    azure.login_cookies = {"as_session": COOKIE_VALUE}
+    azure.fail_on = lambda _req: True
+    failed = signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD})
+    assert failed.status_code == 502
+    for secret in SECRETS:
+        assert secret not in failed.text
+
+
+def test_order_sync_ingests_items_preserves_pack_codes_and_deduplicates(signed_in, azure):
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+
+    # Pre-existing pantry item that should be incremented by order sync
+    existing = signed_in.post("/api/pantry", json={"name": "Organic Rolled Oats", "quantity": 1})
+    assert existing.status_code == 201
+
+    azure.orders = [
+        {
+            "id": "ORD-OPEN",
+            "status": "open",
+            "lines": [{"id": "L-OPEN", "code": "FG999", "name": "Unpurchased Cart Item", "quantity": 3}],
+        },
+        {
+            "id": "ORD-CANCELLED",
+            "status": "cancelled",
+            "lines": [{"id": "L-CAN", "code": "FG998", "name": "Cancelled Item", "quantity": 2}],
+        },
+        {
+            "id": "ORD-100",
+            "status": "delivered",
+            "lines": [
+                {
+                    "id": "LINE-1",
+                    "code": "FG055",
+                    "name": "Organic Rolled Oats",
+                    "quantity-shipped": 2,
+                    "unit-price": {"retail": {"dollars": "14.50"}},
+                    "size": "5 lb",
+                    "category": "Grains",
+                },
+                {
+                    "id": "LINE-2",
+                    "code": "FG120",
+                    "name": "Raw Wildflower Honey",
+                    "quantity": 1,
+                    "price": "22.00",
+                    "size": "3 lb",
+                    "category": "Sweeteners",
+                },
+                {
+                    "id": "LINE-OOS",
+                    "code": "FG121",
+                    "name": "Out Of Stock Flour",
+                    "quantity": 2,
+                    "quantity-shipped": 0,
+                },
+            ],
+        },
+        {
+            "id": "ORD-101",
+            "status": "placed",
+        },
+    ]
+    azure.order_lines["ORD-101"] = [
+        {
+            "id": "LINE-3",
+            "packaged-product": {"code": "FG120", "name": "Raw Wildflower Honey", "size": "3 lb"},
+            "quantity": 2,
+            "unit-price": "22.00",
+        },
+        {
+            "id": "LINE-4",
+            "name": "Sea Salt Fine",
+            "quantity": 1,
+            "price": "6.25",
+            "size": "2 lb",
+        },
+    ]
+
+    first = signed_in.post(f"{BASE}/orders/sync")
+    assert first.status_code == 200
+    payload = first.json()
+    assert payload["status"] == "synced"
+    assert payload["orders_fetched"] == 2  # ORD-100 and ORD-101 (skipped open & cancelled)
+    assert payload["items_imported"] == 4
+    assert payload["items_skipped"] == 0
+    assert payload["pantry_items_created"] == 2  # Honey + Sea Salt
+    assert payload["pantry_items_updated"] == 1  # Rolled Oats
+    assert payload["last_synced_at"] is not None
+
+    pantry = {item["name"]: item for item in signed_in.get("/api/pantry").json()}
+    assert set(pantry.keys()) == {"Organic Rolled Oats", "Raw Wildflower Honey", "Sea Salt Fine"}
+    assert Decimal(pantry["Organic Rolled Oats"]["quantity"]) == Decimal("3.000")
+    assert pantry["Organic Rolled Oats"]["category"] == "Grains"
+    assert pantry["Organic Rolled Oats"]["size"] == "5 lb"
+    assert Decimal(pantry["Organic Rolled Oats"]["price"]) == Decimal("14.50")
+    assert pantry["Organic Rolled Oats"]["product_id"] is not None
+    # Honey was bought across ORD-100 (qty 1) and ORD-101 (qty 2) -> merged to qty 3
+    assert Decimal(pantry["Raw Wildflower Honey"]["quantity"]) == Decimal("3.000")
+    assert pantry["Raw Wildflower Honey"]["product_id"] is not None
+    # Sea Salt had no pack code -> still ingested into pantry without product_id
+    assert Decimal(pantry["Sea Salt Fine"]["quantity"]) == Decimal("1.000")
+    assert pantry["Sea Salt Fine"]["product_id"] is None
+
+    db, gen = db_session()
+    try:
+        products = {
+            p.provider_product_id: p
+            for p in db.scalars(select(Product).where(Product.provider == "azure_standard"))
+        }
+        assert set(products.keys()) == {"FG055", "FG120"}
+        assert products["FG055"].id == pantry["Organic Rolled Oats"]["product_id"]
+        assert products["FG120"].id == pantry["Raw Wildflower Honey"]["product_id"]
+    finally:
+        gen.close()
+
+    # Re-syncing is strictly idempotent: no double counting!
+    second = signed_in.post(f"{BASE}/orders/sync")
+    assert second.status_code == 200
+    second_body = second.json()
+    assert second_body["items_imported"] == 0
+    assert second_body["items_skipped"] == 4
+    assert second_body["pantry_items_created"] == 0
+    assert second_body["pantry_items_updated"] == 0
+
+    pantry_after = {item["name"]: item for item in signed_in.get("/api/pantry").json()}
+    assert Decimal(pantry_after["Organic Rolled Oats"]["quantity"]) == Decimal("3.000")
+    assert Decimal(pantry_after["Raw Wildflower Honey"]["quantity"]) == Decimal("3.000")
+
+    status = signed_in.get(f"{BASE}/status").json()
+    assert status["imported_orders_count"] == 2
+    assert status["imported_lines_count"] == 4
+    assert status["last_synced_at"] is not None
+
+
+def test_disconnect_and_reconnect_keeps_idempotency_and_survives_pantry_delete(signed_in, azure):
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    azure.orders = [{
+        "id": "ORD-200",
+        "status": "shipped",
+        "lines": [{"id": "L-200", "code": "FG200", "name": "Organic Lentils", "quantity": 2}],
+    }]
+    assert signed_in.post(f"{BASE}/orders/sync").json()["items_imported"] == 1
+
+    # Delete the pantry item locally (e.g., user used it up)
+    lentils_id = signed_in.get("/api/pantry").json()[0]["id"]
+    assert signed_in.delete(f"/api/pantry/{lentils_id}").status_code == 204
+
+    # Disconnect Azure Standard
+    assert signed_in.delete(f"{BASE}/connection").status_code == 204
+    status = signed_in.get(f"{BASE}/status").json()
+    assert status["connected"] is False
+    assert status["imported_orders_count"] == 1
+    assert signed_in.post(f"{BASE}/orders/sync").status_code == 409
+
+    # Reconnect and re-sync -> old order must NOT be re-imported
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    resync = signed_in.post(f"{BASE}/orders/sync")
+    assert resync.status_code == 200
+    assert resync.json()["items_imported"] == 0
+    assert resync.json()["items_skipped"] == 1
+    assert signed_in.get("/api/pantry").json() == []
+
+
+def test_expired_cookie_clears_session_and_returns_409_not_401(signed_in, azure):
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    azure.orders_status = 401
+
+    response = signed_in.post(f"{BASE}/orders/sync")
+    # Must be 409 (not 401) so the frontend doesn't log the user out of PantryDB
+    assert response.status_code == 409
+    assert "expired" in response.json()["detail"].lower()
+
+    status = signed_in.get(f"{BASE}/status").json()
+    assert status["connected"] is False
+    assert status["session_expired"] is True
+
+    db, gen = db_session()
+    try:
+        conn = db.scalar(select(AzureStandardConnection))
+        assert conn is not None
+        assert conn.session_cookies == ""
+        assert conn.session_expired is True
+    finally:
+        gen.close()
+
+    # Re-authenticating restores the session and clears session_expired
+    azure.orders_status = 200
+    relogin = signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD})
+    assert relogin.status_code == 200
+    assert relogin.json()["connected"] is True
+    assert relogin.json()["session_expired"] is False
+
+
+def test_expired_cookie_on_order_lines_endpoint(signed_in, azure):
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    azure.orders = [{"id": "ORD-300", "status": "shipped"}]
+    azure.lines_status = 403
+
+    response = signed_in.post(f"{BASE}/orders/sync")
+    assert response.status_code == 409
+    assert signed_in.get(f"{BASE}/status").json()["session_expired"] is True
+
+
+def test_order_sync_pagination_and_cookie_rotation(signed_in, azure, monkeypatch):
+    monkeypatch.setattr(azure_standard, "PAGE_SIZE", 2)
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    azure.rotated_cookie = "rotated-session-cookie-999"
+    azure.orders = [
+        {"id": f"ORD-{i}", "status": "delivered", "lines": [{"id": f"L-{i}", "name": f"Item {i}", "quantity": 1}]}
+        for i in range(3)
+    ]
+
+    response = signed_in.post(f"{BASE}/orders/sync")
+    assert response.status_code == 200
+    assert response.json()["orders_fetched"] == 3
+    assert response.json()["items_imported"] == 3
+
+    db, gen = db_session()
+    try:
+        conn = db.scalar(select(AzureStandardConnection))
+        assert json.loads(decrypt_value(conn.session_cookies))["as_session"] == "rotated-session-cookie-999"
+    finally:
+        gen.close()
+
+
+def test_order_sync_upstream_failure_returns_502_without_leaking_cookie(signed_in, azure, caplog):
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    azure.orders_status = 500
+
+    with caplog.at_level(logging.DEBUG):
+        response = signed_in.post(f"{BASE}/orders/sync")
+
+    assert response.status_code == 502
+    assert COOKIE_VALUE not in response.text
+    assert COOKIE_VALUE not in caplog.text
+    # Connection remains intact on transient upstream 500
+    assert signed_in.get(f"{BASE}/status").json()["connected"] is True
+
+
+def test_concurrent_sync_rejected_with_409(signed_in, azure):
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    azure.orders = [{"id": "ORD-1", "status": "delivered", "lines": [{"id": "L-1", "name": "Flour", "quantity": 1}]}]
+
+    nested_status = []
+
+    def overlap():
+        nested_status.append(signed_in.post(f"{BASE}/orders/sync").status_code)
+
+    azure.during_orders = overlap
+    first = signed_in.post(f"{BASE}/orders/sync")
+    assert first.status_code == 200
+    assert nested_status == [409]
+
+
+def test_multi_user_isolation(client, azure, monkeypatch):
+    monkeypatch.setattr(settings, "dev_auth_enabled", False)
+    monkeypatch.setattr(settings, "google_client_id", "test-client.apps.googleusercontent.com")
+    monkeypatch.setattr(auth.id_token, "verify_oauth2_token", lambda credential, *_: {
+        "email": credential, "sub": credential, "email_verified": True,
+    })
+
+    sign_in_google(client, "alice@example.test")
+    assert client.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    azure.orders = [{
+        "id": "ORD-ALICE",
+        "status": "delivered",
+        "lines": [{"id": "L-A", "code": "FG500", "name": "Alice Oats", "quantity": 1}],
+    }]
+    assert client.post(f"{BASE}/orders/sync").json()["items_imported"] == 1
+
+    sign_in_google(client, "bob@example.test")
+    bob_status = client.get(f"{BASE}/status").json()
+    assert bob_status["connected"] is False
+    assert bob_status["imported_orders_count"] == 0
+    assert client.get("/api/pantry").json() == []
+
+
+def test_alembic_migration_0005_upgrade_and_downgrade(monkeypatch):
+    engine = create_engine("sqlite://")
+    monkeypatch.setattr(database, "engine", engine)
+    backend_dir = Path(__file__).resolve().parents[1]
+    cfg = Config(str(backend_dir / "alembic.ini"))
+    cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+
+    try:
+        command.upgrade(cfg, "head")
+        tables = set(inspect(engine).get_table_names())
+        assert "azure_standard_connections" in tables
+        assert "azure_standard_imported_lines" in tables
+        conn_columns = {col["name"] for col in inspect(engine).get_columns("azure_standard_connections")}
+        assert conn_columns == set(AzureStandardConnection.__table__.columns.keys())
+        line_columns = {col["name"] for col in inspect(engine).get_columns("azure_standard_imported_lines")}
+        assert line_columns == set(AzureStandardImportedLine.__table__.columns.keys())
+
+        with engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO azure_standard_connections (user_id, session_cookies) VALUES (1, 'enc')"
+            ))
+        command.stamp(cfg, "0004")
+        command.upgrade(cfg, "head")
+        with engine.connect() as conn:
+            assert conn.scalar(text("SELECT count(*) FROM azure_standard_connections")) == 0
+            assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0005"
+
+        command.downgrade(cfg, "0004")
+        tables = set(inspect(engine).get_table_names())
+        assert "azure_standard_connections" not in tables
+        assert "azure_standard_imported_lines" not in tables
+    finally:
+        engine.dispose()

@@ -86,6 +86,33 @@ class GoogleTasksConnection(Base):
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class AzureStandardConnection(Base):
+    __tablename__ = "azure_standard_connections"
+    user_id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    session_cookies: Mapped[str] = mapped_column(Text)
+    session_expired: Mapped[bool] = mapped_column(Boolean, default=False)
+    person_id: Mapped[str | None] = mapped_column(String(64))
+    account_hint: Mapped[str | None] = mapped_column(String(64))
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class AzureStandardImportedLine(Base):
+    __tablename__ = "azure_standard_imported_lines"
+    __table_args__ = (UniqueConstraint("user_id", "dedupe_key"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(index=True)
+    dedupe_key: Mapped[str] = mapped_column(String(255))
+    order_id: Mapped[str] = mapped_column(String(120))
+    line_id: Mapped[str | None] = mapped_column(String(120))
+    provider_product_id: Mapped[str | None] = mapped_column(String(80))
+    pantry_item_id: Mapped[int | None] = mapped_column()
+    quantity: Mapped[Decimal] = mapped_column(Numeric(12, 3), default=1)
+    imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Recipe(Base):
     __tablename__ = "recipes"
     id: Mapped[int] = mapped_column(primary_key=True)
