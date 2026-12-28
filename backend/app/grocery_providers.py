@@ -21,10 +21,12 @@ _AZURE_CATEGORY_TTL = 3600
 _WHOLE_FOODS_MAX_LIMIT = 60
 _PACK_OF = re.compile(r"\bpack of (\d+)\b", re.IGNORECASE)
 _PACK = re.compile(r"\b(\d+)\s*-?\s*(?:pk|pack)\b", re.IGNORECASE)
+_COUNT = re.compile(r"\b(\d+)\s*-?\s*(?:count|ct)\b", re.IGNORECASE)
+_MULTIPLIED = re.compile(r"\d+(?:\s*[x×]|\s+/\s)")
 _DAIRY = re.compile(r"\b(?:milk|yogurt)\b", re.IGNORECASE)
 _NUTRIENT = re.compile(r"\b(?:protein|sugar|fiber|carbs?|caffeine|fat)\b", re.IGNORECASE)
 _TRAILING_SIZE = re.compile(
-    r"(?<![\w./])(?:\d+(?:\.\d+)?|\.\d+)\s*"
+    r"(?<![\w./])(?:\d+\s*[x×]\s*)?(?:\d+(?:\.\d+)?|\.\d+)\s*"
     r"(?:fl\.? ?oz|fz|oz|ounce|lbs?|kg|g|ml|lt?|gal|gl|qt|pt|pint|ct)\.?$",
     re.IGNORECASE,
 )
@@ -353,14 +355,14 @@ def _whole_foods_size(product, name):
     size = next((part for part in reversed(sizes) if _size_unit(part) != "ct"), sizes[-1])
     pack = _PACK_OF.search(head)
     if not pack and size.lower().endswith("bars"):
-        pack = re.search(r"\b(\d+) count\b", head, re.IGNORECASE)
-    # "Pack of N" lists one item's size, as do drinks sold as "Npk". Dry goods and
+        pack = _COUNT.search(head)
+    # "Pack of N" lists one item's size, as do drinks sold as "Npk" or "N Count". Dry goods and
     # dairy multipacks list the total.
     if not pack and _size_unit(size) == "fl oz" and not _DAIRY.search(head):
-        pack = _PACK.search(head)
+        pack = _PACK.search(head) or _COUNT.search(head)
         if not pack and "multipack" in head.lower():
             return None
-    if pack and int(pack[1]) > 1:
+    if pack and int(pack[1]) > 1 and not _MULTIPLIED.match(size):
         size = f"{int(pack[1])} x {size}"
     return size if len(size) <= 80 and _size_unit(size) else None
 
