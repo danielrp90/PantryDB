@@ -111,12 +111,35 @@ def test_scan_returns_parsed_candidates_without_saving(signed_in, gemini, mime, 
     assert message["role"] == "user"
     assert message["content"][0]["type"] == "text"
     assert '"items"' in message["content"][0]["text"]
+    assert "fridge or pantry photo" in message["content"][0]["text"]
     image_part = message["content"][1]
     assert image_part["type"] == "image_url"
     prefix, encoded = image_part["image_url"]["url"].split(",", 1)
     assert prefix == f"data:{mime};base64"
     assert b64decode(encoded) == image
     assert signed_in.get("/api/pantry").json() == []
+
+
+@pytest.mark.parametrize(("mode", "phrase"), [
+    ("pantry", "fridge or pantry photo"),
+    ("receipt", "itemized grocery purchase lines"),
+])
+def test_explicit_scan_mode_selects_prompt(signed_in, gemini, mode, phrase):
+    response = signed_in.post(SCAN, data={"mode": mode}, files=PHOTO)
+    assert response.status_code == 200
+    assert response.json() == {"items": [dict(CANDIDATE, quantity="2")]}
+    prompt = gemini.call_args.kwargs["json"]["messages"][0]["content"][0]["text"]
+    assert phrase in prompt
+    assert '"items"' in prompt
+    assert signed_in.get("/api/pantry").json() == []
+
+
+@pytest.mark.parametrize("mode", ["", "Receipt", "other"])
+def test_invalid_mode_is_rejected_without_calling_provider(signed_in, gemini, mode):
+    response = signed_in.post(SCAN, data={"mode": mode}, files=PHOTO)
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "invalid_mode"
+    gemini.assert_not_called()
 
 
 def test_maximum_photo_stays_in_memory(signed_in, gemini, monkeypatch):

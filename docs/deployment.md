@@ -196,8 +196,11 @@ For local Ollama, enable Ollama as above and set `OLLAMA_MODEL` to a vision
 model (for example, `gemma3:4b`); the default `llama3.2` is text-only.
 
 An authenticated `POST /api/pantry/scan-photo` accepts one JPEG, PNG, or WebP
-in the multipart `image` field (up to 10 MiB). It sends the photo to the
-configured model and returns suggested items without saving them. PantryDB
+in the multipart `image` field (up to 10 MiB). The optional `mode` field
+defaults to `pantry` for fridge and pantry photos. Use `mode=receipt` for
+paper grocery receipts to read purchased line items and skip taxes, totals,
+payment details, and discounts. Both modes send the photo to the configured
+model and return the same suggested item format without saving it. PantryDB
 does not save the photo. Use local Ollama if the photo should stay on your
 host; hosted providers receive the photo and have their own data policies.
 Review the suggestions and save only the confirmed items with
