@@ -115,6 +115,7 @@ button.keep-list-load[aria-disabled="true"] { cursor: default; filter: none; opa
 .decision-card form { margin-top: .8rem; }
 .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: .65rem; }
 .integration-results { padding-inline-start: 1.25rem; overflow-wrap: anywhere; }
+.recipe-photo-scanner { margin-bottom: .8rem; }
 .photo-scanner button[aria-pressed="true"] { background: var(--green); border-color: var(--green); color: white; }
 .photo-scanner input[type=file] { padding: .25rem; }
 .photo-scanner input[type=file]::file-selector-button {

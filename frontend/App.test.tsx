@@ -1647,6 +1647,210 @@ describe('recipes and meal planner', () => {
     expect(screen.getByRole('button', { name: 'Preview recipe' })).toBeEnabled();
   });
 
+  async function openRecipeScanner() {
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Recipes' }));
+    await screen.findByText('No recipes saved yet.');
+    const scanner = within(screen.getByRole('region', { name: 'Recipe photo scanner' }));
+    const trigger = scanner.getByRole('button', { name: 'Scan Recipe Photo' });
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    return scanner;
+  }
+
+  it('sends just the chosen photo and saves only after reviewing the editable preview', async () => {
+    const photo = new File(['photo'], 'recipe.webp', { type: 'image/webp' });
+    const preview: RecipePreview = {
+      name: 'Bean Bowl', source: 'Photo', url: null, servings: '2 bowls', instructions: ['Simmer beans.'],
+      ingredients: [{ original: '2 cups of beans', name: 'beans' }],
+    };
+    const scan = deferredReply();
+    const api = fakeApi({ routes: {
+      'GET /recipes': success([]),
+      'POST /recipes/scan-photo': scan.handler,
+      'POST /recipes': (body) => [201, { ...recipe, ...(body as object) }],
+    } });
+    const scanner = await openRecipeScanner();
+    expect(scanner.getByText(/sends the photo to your configured AI provider.*third-party service.*does not store the photo/i))
+      .toBeVisible();
+    const camera = scanner.getByLabelText('Take recipe photo');
+    const gallery = scanner.getByLabelText('Choose recipe photo from gallery');
+    for (const picker of [camera, gallery]) expect(picker).toHaveAttribute('accept', 'image/jpeg,image/png,image/webp');
+    expect(camera).toHaveAttribute('capture', 'environment');
+    expect(gallery).not.toHaveAttribute('capture');
+    fireEvent.change(camera, { target: { files: [new File(['other'], 'other.jpg', { type: 'image/jpeg' })] } });
+    fireEvent.change(gallery, { target: { files: [photo] } });
+    const button = scanner.getByRole('button', { name: 'Scan for recipe' });
+    button.focus();
+    fireEvent.click(button);
+    expect(button).toBeEnabled();
+    expect(button).toHaveFocus();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toHaveAccessibleName('Scanning recipe…');
+    fireEvent.click(button);
+    fireEvent.click(scanner.getByRole('button', { name: 'Scan Recipe Photo' }));
+    expect(button).toBeVisible();
+    expect(scan.handler).toHaveBeenCalledTimes(1);
+    const request = api.fetcher.mock.calls.find(([url]) => url === '/api/recipes/scan-photo')?.[1];
+    expect(request).toMatchObject({ method: 'POST', credentials: 'include' });
+    expect(request?.headers).toBeUndefined();
+    expect(request?.body).toBeInstanceOf(FormData);
+    expect(Array.from((request?.body as FormData).entries())).toEqual([['image', photo]]);
+    await act(async () => { scan.respond([200, preview]); });
+    const dialog = within(await screen.findByRole('dialog', { name: 'Review recipe' }));
+    expect(dialog.getByText('Photo')).toBeVisible();
+    expect(dialog.queryByText('Source URL')).not.toBeInTheDocument();
+    expect(dialog.getByLabelText('Ingredient 1')).toHaveValue('beans');
+    expect(dialog.getByLabelText('Ingredient 1')).toHaveAccessibleDescription('2 cups of beans');
+    expect(api.request('/recipes', 'POST')).toBeUndefined();
+    field('Recipe title', 'Black Bean Bowl', dialog);
+    field('Servings', '4 bowls', dialog);
+    field('Ingredient 1', 'black beans', dialog);
+    field('Step 1', 'Warm the beans.', dialog);
+    fireEvent.click(dialog.getByRole('button', { name: 'Save recipe' }));
+    expect(await screen.findByRole('article', { name: 'Black Bean Bowl' })).toBeVisible();
+    expect(api.request('/recipes', 'POST')?.body).toEqual({
+      name: 'Black Bean Bowl', source: 'Photo', url: null, servings: '4 bowls',
+      ingredients: ['black beans'], instructions: ['Warm the beans.'],
+    });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(button).toHaveFocus();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it('blocks empty, unsupported, and oversized selections before uploading', async () => {
+    const scan = vi.fn(success({}));
+    fakeApi({ routes: { 'GET /recipes': success([]), 'POST /recipes/scan-photo': scan } });
+    const scanner = await openRecipeScanner();
+    const button = scanner.getByRole('button', { name: 'Scan for recipe' });
+    const camera = scanner.getByLabelText('Take recipe photo');
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(button);
+    fireEvent.change(camera, { target: { files: [new File(['photo'], 'recipe.gif', { type: 'image/gif' })] } });
+    expect(scanner.getByRole('alert')).toHaveTextContent('Choose a JPEG, PNG, or WebP photo.');
+    fireEvent.click(button);
+    fireEvent.change(camera, {
+      target: { files: [new File([new Uint8Array(10 * 1024 * 1024 + 1)], 'recipe.png', { type: 'image/png' })] },
+    });
+    expect(scanner.getByRole('alert')).toHaveTextContent('Choose a photo that is 10 MiB or smaller.');
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(button);
+    expect(scan).not.toHaveBeenCalled();
+    fireEvent.change(camera, {
+      target: { files: [new File([new Uint8Array(10 * 1024 * 1024)], 'recipe.png', { type: 'image/png' })] },
+    });
+    expect(scanner.queryByRole('alert')).not.toBeInTheDocument();
+    expect(button).toHaveAttribute('aria-disabled', 'false');
+  });
+
+  it('clears the previous selection when a picker is opened and canceled, and lets the same file be selected after an error', async () => {
+    const photo = new File(['photo'], 'recipe.jpg', { type: 'image/jpeg' });
+    const scan = vi.fn<Handler>(() => [422, { detail: { code: 'no_recipe_found', message: 'No recipe found.' } }]);
+    fakeApi({ routes: { 'GET /recipes': success([]), 'POST /recipes/scan-photo': scan } });
+    const scanner = await openRecipeScanner();
+    const camera = scanner.getByLabelText('Take recipe photo');
+    const gallery = scanner.getByLabelText('Choose recipe photo from gallery');
+    const submit = scanner.getByRole('button', { name: 'Scan for recipe' });
+    fireEvent.change(camera, { target: { files: [photo] } });
+    expect(submit).toHaveAttribute('aria-disabled', 'false');
+    fireEvent.click(gallery);
+    fireEvent(gallery, new Event('cancel', { bubbles: true }));
+    expect(submit).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(submit);
+    expect(scan).not.toHaveBeenCalled();
+    fireEvent.change(gallery, { target: { files: [photo] } });
+    fireEvent.click(submit);
+    expect(await scanner.findByRole('alert')).toHaveTextContent('No recipe found.');
+    fireEvent.click(submit);
+    expect(scan).toHaveBeenCalledTimes(1);
+    fireEvent.click(gallery);
+    fireEvent.change(gallery, { target: { files: [photo] } });
+    expect(scanner.queryByRole('alert')).not.toBeInTheDocument();
+    expect(submit).toHaveAttribute('aria-disabled', 'false');
+    fireEvent.click(submit);
+    expect(await scanner.findByRole('alert')).toHaveTextContent('No recipe found.');
+    expect(scan).toHaveBeenCalledTimes(2);
+    expect((scan.mock.calls[1][0] as FormData).get('image')).toEqual(photo);
+  });
+
+  it.each([
+    [200, { name: 'Discarded Photo', source: 'Photo', url: null, servings: null, instructions: null, ingredients: [] }],
+    [503, { detail: { code: 'ai_not_configured', message: 'Stale scan error.' } }],
+  ])('ignores a stale scan response (%s) after leaving Recipes, without interfering with a new scan', async (status, response) => {
+    const oldScan = deferredReply();
+    const newScan = deferredReply();
+    const scan = vi.fn<Handler>().mockImplementationOnce(oldScan.handler).mockImplementationOnce(newScan.handler);
+    fakeApi({ routes: { 'GET /recipes': success([]), 'POST /recipes/scan-photo': scan } });
+    const photo = new File(['photo'], 'recipe.jpg', { type: 'image/jpeg' });
+    const initialScanner = await openRecipeScanner();
+    fireEvent.change(initialScanner.getByLabelText('Take recipe photo'), { target: { files: [photo] } });
+    fireEvent.click(initialScanner.getByRole('button', { name: 'Scan for recipe' }));
+    expect(oldScan.handler).toHaveBeenCalledTimes(1);
+    selectPage('Pantry');
+    expect(screen.queryByRole('region', { name: 'Recipe photo scanner' })).not.toBeInTheDocument();
+    selectPage('Recipes');
+    const scanner = within(screen.getByRole('region', { name: 'Recipe photo scanner' }));
+    const submit = scanner.getByRole('button', { name: 'Scan for recipe' });
+    expect(submit).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    fireEvent.change(scanner.getByLabelText('Take recipe photo'), { target: { files: [photo] } });
+    submit.focus();
+    fireEvent.click(submit);
+    expect(newScan.handler).toHaveBeenCalledTimes(1);
+    await act(async () => { oldScan.respond([status, response]); });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(scanner.queryByRole('alert')).not.toBeInTheDocument();
+    expect(submit).toHaveAccessibleName('Scanning recipe…');
+    expect(submit).toHaveFocus();
+    await act(async () => {
+      newScan.respond([200, {
+        name: 'Fresh Photo', source: 'Photo', url: null, servings: null, instructions: null, ingredients: [],
+      } satisfies RecipePreview]);
+    });
+    const dialog = within(await screen.findByRole('dialog', { name: 'Review recipe' }));
+    expect(dialog.getByLabelText('Recipe title')).toHaveValue('Fresh Photo');
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+    expect(submit).toHaveFocus();
+  });
+
+  it.each([
+    [401, null, 'Sign in to continue.'],
+    [409, 'vision_not_supported', 'This model does not support images.'],
+    [413, 'image_too_large', 'The image exceeds 10 MiB.'],
+    [415, 'invalid_media_type', 'Submit a multipart upload.'],
+    [415, 'unsupported_image', 'Choose a JPEG, PNG, or WebP image.'],
+    [422, 'invalid_upload', 'The photo could not be read.'],
+    [422, 'no_recipe_found', 'No recipe was found in this photo.'],
+    [502, 'invalid_model_output', 'The AI did not return a valid recipe.'],
+    [502, 'ai_provider_unavailable', 'The provider could not scan the image.'],
+    [503, 'ai_not_configured', 'Set up a vision provider first.'],
+  ])('shows the backend scan error for %s %s', async (status, code, message) => {
+    const api = fakeApi({ routes: {
+      'GET /recipes': success([]),
+      'POST /recipes/scan-photo': () => [status, { detail: code ? { code, message } : message }],
+      'GET /setup/status': success(setupStatus),
+      'GET /setup/credentials': success(credentialStatus),
+      'GET /settings/grocery-provider': success({ provider: 'azure_standard' }),
+      'GET /sync/keep/config': success(keepConfig),
+    } });
+    const scanner = await openRecipeScanner();
+    fireEvent.change(scanner.getByLabelText('Take recipe photo'), {
+      target: { files: [new File(['photo'], 'recipe.jpg', { type: 'image/jpeg' })] },
+    });
+    fireEvent.click(scanner.getByRole('button', { name: 'Scan for recipe' }));
+    expect(await scanner.findByRole('alert')).toHaveTextContent(message);
+    expect(scanner.getByRole('button', { name: 'Scan for recipe' })).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(api.request('/recipes', 'POST')).toBeUndefined();
+    if (code === 'ai_not_configured') {
+      fireEvent.click(scanner.getByRole('button', { name: 'Open AI Settings' }));
+      expect(await screen.findByRole('heading', { name: 'AI setup' })).toHaveFocus();
+    } else {
+      expect(scanner.queryByRole('button', { name: 'Open AI Settings' })).not.toBeInTheDocument();
+    }
+  });
+
   it('does not link to HTTP or malformed recipe URLs', async () => {
     fakeApi({ routes: { 'GET /recipes': success([
       { ...recipe, url: 'http://example.com/recipe' },

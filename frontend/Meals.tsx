@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, errorMessage, type MealPlan, type MealSuggestion, type Recipe, type RecipeInput } from './api';
 import { httpsRecipeUrl, RecipeUrlImport } from './RecipeImport';
+import { RecipePhotoScanner } from './RecipePhotoScanner';
 import { ShopMissing } from './ShopMissing';
 
 type RefreshLists = () => Promise<void>;
@@ -65,8 +66,8 @@ function RecipeDetails({ recipe }: { recipe: Recipe }) {
   </>;
 }
 
-export function Recipes({ refreshLists, onSchedule, isActive }: {
-  refreshLists: RefreshLists; onSchedule: (id: number) => void; isActive: boolean;
+export function Recipes({ refreshLists, onSchedule, isActive, onOpenAiSettings }: {
+  refreshLists: RefreshLists; onSchedule: (id: number) => void; isActive: boolean; onOpenAiSettings: () => void;
 }) {
   const [saved, setSaved] = useState<Recipe[]>();
   const [loadError, setLoadError] = useState('');
@@ -141,6 +142,13 @@ export function Recipes({ refreshLists, onSchedule, isActive }: {
     action.setNotice(`Saved ${created.name}.`);
   }
 
+  async function savePreview(recipe: RecipeInput) {
+    await save(recipe);
+    submittedSearch.current = undefined;
+    setResults(undefined);
+    setSearchWarning('');
+  }
+
   function searchRecipes(term: string) {
     setSearch(term);
     void action.run(async () => {
@@ -209,6 +217,7 @@ export function Recipes({ refreshLists, onSchedule, isActive }: {
       <p>Find a dinner idea, see what the pantry already covers, and shop only for what’s missing.</p></div>
     <Feedback error={action.error || loadError} notice={action.notice} />
     <Feedback error={searchRefreshError} notice={searchWarning} />
+    <RecipePhotoScanner isActive={isActive} onSave={savePreview} onOpenAiSettings={onOpenAiSettings} />
     <section className="panel"><h2>AI Meal Suggestions</h2>
       <label>Preferences <input value={preferences} maxLength={1000} placeholder="e.g. quick vegetarian dinners" onChange={(event) => setPreferences(event.target.value)} /></label>
       <div className="actions">
@@ -229,12 +238,7 @@ export function Recipes({ refreshLists, onSchedule, isActive }: {
       </article>)}
     </section>
     <div className="recipe-tools">
-      <RecipeUrlImport isActive={isActive} onSave={async (recipe) => {
-        await save(recipe);
-        submittedSearch.current = undefined;
-        setResults(undefined);
-        setSearchWarning('');
-      }} />
+      <RecipeUrlImport isActive={isActive} onSave={savePreview} />
       <form className="panel stack" onSubmit={(event) => { event.preventDefault(); searchRecipes(search); }}>
         <h2>Recipe search</h2>
         <label>Search recipes<input type="search" value={search} maxLength={200} onChange={(event) => setSearch(event.target.value)} /></label>
