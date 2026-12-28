@@ -321,6 +321,8 @@ def test_receipt_authentication(sender, result, accepted):
 
 @pytest.mark.parametrize(("sender", "subject", "body"), [
     (WALMART, "Order number is 12345", "Tea $2.00"),
+    (WALMART, "Your order: 2 items", "Order #12345\nTea $2.00"),
+    (PUBLIX, "Your order: 0002 item", "Receipt #12345\nTea $2.00"),
     (WALMART, "Order number is coming soon", mime("text/html", """
         <table><tr><td>Order #</td><td>12345</td></tr><tr><td>Tea</td><td>$2.00</td></tr></table>
     """)),
@@ -351,6 +353,20 @@ def test_card_payment_and_delivery_metadata_are_not_items():
         Drop off by 5
     """))
     assert receipt.items == (ReceiptItem("Tea", Decimal(1), Decimal("2.00"), None),)
+
+
+def test_payment_words_in_product_names_are_not_filtered():
+    receipt = parse_message("payment-product", message(WALMART, "Order #12345", """
+        Card Stock $2.00
+        Visa Gift Card $25.00
+        Mastercard **** 1234 $27.00
+        Payment method: Visa
+        Paid with debit card $27.00
+    """))
+    assert receipt.items == (
+        ReceiptItem("Card Stock", Decimal(1), Decimal("2.00"), None),
+        ReceiptItem("Visa Gift Card", Decimal(1), Decimal("25.00"), None),
+    )
 
 
 def test_walmart_explicit_plain_text_quantity_survives_html_link_selection():
@@ -442,6 +458,22 @@ def test_sync_advances_past_imported_messages(connected, google):
     ]
     with session() as db:
         assert db.scalar(select(PantryItem)).quantity == Decimal(6)
+
+
+@pytest.mark.parametrize("max_messages", [1, 2])
+def test_sync_older_receipts_preserve_pantry_price_and_product(connected, google, max_messages):
+    google.list_messages("new", "old")
+    google.messages = {
+        "new": message(WALMART, "Order #12345", "Tea Qty: 2 $4.50 https://walmart.com/ip/12345"),
+        "old": message(WALMART, "Order #12344", "Tea Qty: 3 $2.50 https://walmart.com/ip/67890"),
+    }
+    for count in (max_messages, 2 - max_messages):
+        summary = connected.post(f"{GMAIL}/sync", json={"max_messages": max_messages}).raise_for_status().json()
+        assert summary["imported_receipts"] == count
+    with session() as db:
+        tea = db.scalar(select(PantryItem))
+        assert (tea.quantity, tea.price) == (Decimal(5), Decimal("4.50"))
+        assert db.get(Product, tea.product_id).provider_product_id == "12345"
 
 
 def test_sync_not_configured_empty_and_exclusive(signed_in, monkeypatch):

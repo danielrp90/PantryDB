@@ -24,7 +24,7 @@ ITEM_PARAM = re.compile(r"(?<![\w?&.:/=%-])(?:usItemId|itemId)\s*=\s*(" + WALMAR
 ORDER_VALUE = (
     r"[\s|]*(?:number\b|no\b\.?|id\b|(?=[#:]))"
     r"[\s|:#]*(?:is\b[\s|:#]*)?"
-    r"(?=[A-Z0-9-]{0,119}[0-9])([A-Z0-9][A-Z0-9-]{0,119})(?![A-Z0-9-])"
+    r"(?=[A-Z0-9-]{0,119}[0-9])([A-Z0-9][A-Z0-9-]{3,119})(?![A-Z0-9-]|[\s|]+items?\b)"
 )
 ORDER = re.compile(r"\border\b" + ORDER_VALUE, re.I)
 PUBLIX_ORDER = re.compile(r"\b(?:receipt|transaction|order)\b" + ORDER_VALUE, re.I)
@@ -39,9 +39,14 @@ QUANTITY = re.compile(
 )
 PRICE = re.compile(r"\$\s*((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,10})\.[0-9]{2})(?![0-9])")
 REGISTER_PRICE = re.compile(r"(?:\s|\|)([0-9]{1,10}\.[0-9]{2})(?:\s+[A-Z])?\s*\|?\s*$")
+PAYMENT_ROW = (
+    r"payment\s+method\b|paid\s+with\b|ending\s+in\s+[0-9]|"
+    r"(?:visa|master\s*card|amex|american\s+express|discover|(?:credit|debit)(?:\s+card)?|card|payment)\b"
+    r"(?=\s*(?:ending\b|[*x×•#-]+\s*[0-9]|[0-9]{2,}\b|(?:\|\s*)*(?:\$|$)))"
+)
 NON_ITEM = re.compile(
     r"^(?:order\b|receipt\b|transaction\b|subtotal\b|sub\s+total\b|total\b|sales\s+tax\b|tax\b|"
-    r"amount\s+(?:paid|due)\b|(?:payment|visa|master\s*card|amex|american\s+express|discover|debit|card)\b|"
+    rf"amount\s+(?:paid|due)\b|{PAYMENT_ROW}|"
     r"leave\s+at\s+(?:the\s+)?door\b|delivery\s+instructions?\b|driver\s+tip\b|drop[-\s]+off\b|"
     r"savings\b|discount\b|(?:delivery|service)\s+fee\b|"
     r"tip\b|shipping\b|balance\b|price\b|view\s+(?:order|item)\b|"

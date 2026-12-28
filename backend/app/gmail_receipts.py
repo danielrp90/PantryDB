@@ -282,7 +282,7 @@ def apply_receipts(db: DB, user_id: int, receipts: list[Receipt], result: SyncOu
     ).order_by(PantryItem.id).with_for_update()):
         pantry.setdefault(item.simple_id, item)
 
-    for receipt in reversed(new_receipts):
+    for receipt in new_receipts:
         for item in receipt.items:
             simple_id = normalize(item.name)
             existing = pantry.get(simple_id)
@@ -300,9 +300,9 @@ def apply_receipts(db: DB, user_id: int, receipts: list[Receipt], result: SyncOu
                 if new_quantity > MAX_QUANTITY:
                     raise HTTPException(409, "A pantry item's quantity is too large to import these receipts.")
                 existing.quantity = new_quantity
-                if product_id is not None:
+                if existing.product_id is None and product_id is not None:
                     existing.product_id = product_id
-                if item.price is not None:
+                if existing.price is None and item.price is not None:
                     existing.price = item.price
                 result.items_updated += 1
         db.add(GmailImportedReceipt(
