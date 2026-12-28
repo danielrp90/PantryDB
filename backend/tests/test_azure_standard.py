@@ -1114,6 +1114,81 @@ def test_per_page_line_fetches_make_progress_when_pagination_hits_deadline(signe
         next(gen, None)
 
 
+def test_zero_of_n_shipped_stays_pending_and_imports_when_fulfilled(signed_in, azure):
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    azure.orders = [{"id": "ORD-ZERO", "status": "shipped"}]
+    azure.order_lines = {
+        "ORD-ZERO": [
+            {
+                "id": "L-ZERO",
+                "name": "Pending Black Beans",
+                "status": "shipped",
+                "quantity_ordered": 3,
+                "quantity_shipped": 0,
+            },
+        ],
+    }
+
+    first = signed_in.post(f"{BASE}/orders/sync")
+    assert first.status_code == 200
+    assert first.json()["items_imported"] == 0
+    assert signed_in.get("/api/pantry").json() == []
+
+    # Later fulfillment ships all 3 units; order was not marked complete so it is refetched.
+    azure.order_lines["ORD-ZERO"][0]["quantity_shipped"] = 3
+    second = signed_in.post(f"{BASE}/orders/sync")
+    assert second.status_code == 200
+    assert second.json()["items_imported"] == 1
+    pantry = {row["name"]: Decimal(str(row["quantity"])) for row in signed_in.get("/api/pantry").json()}
+    assert pantry == {"Pending Black Beans": Decimal("3")}
+
+
+def test_resume_starts_directly_at_history_offset_before_revisiting_offset_zero(signed_in, azure, monkeypatch):
+    monkeypatch.setattr(azure_standard, "PAGE_SIZE", 2)
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    azure.orders = [
+        {"id": f"ORD-{i}", "status": "delivered", "lines": [{"id": f"L-{i}", "name": f"Slow Item {i}", "quantity": 1}]}
+        for i in range(6)
+    ]
+
+    # Each /orders page exhausts the 90s budget right after returning, so only 1 page fits per sync.
+    clock = [0.0]
+    real_get = azure_standard._get_with_deadline
+
+    def slow_page_get(client, path, *, params, deadline):
+        resp = real_get(client, path, params=params, deadline=deadline)
+        clock[0] += azure_standard.SYNC_DEADLINE_SECONDS + 1.0
+        return resp
+
+    monkeypatch.setattr(azure_standard.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(azure_standard, "_get_with_deadline", slow_page_get)
+
+    first = signed_in.post(f"{BASE}/orders/sync")
+    assert first.status_code == 200
+    assert first.json()["truncated"] is True
+    assert first.json()["items_imported"] == 2
+
+    # Sync 2 must resume directly at offset=2 rather than spending its budget on offset=0 again.
+    azure.requests.clear()
+    clock[0] = 0.0
+    second = signed_in.post(f"{BASE}/orders/sync")
+    assert second.status_code == 200
+    assert second.json()["truncated"] is True
+    assert second.json()["items_imported"] == 2
+    offsets = [int(req.url.params["offset"]) for req in azure.requests if req.url.path == "/orders"]
+    assert offsets == [2]
+
+    # Sync 3 resumes at offset=4 and imports the final 2 items.
+    azure.requests.clear()
+    clock[0] = 0.0
+    third = signed_in.post(f"{BASE}/orders/sync")
+    assert third.status_code == 200
+    assert third.json()["items_imported"] == 2
+    offsets = [int(req.url.params["offset"]) for req in azure.requests if req.url.path == "/orders"]
+    assert offsets[0] == 4
+    assert len(signed_in.get("/api/pantry").json()) == 6
+
+
 def test_alembic_migration_0005_upgrade_and_downgrade(monkeypatch):
     engine = create_engine("sqlite://")
     monkeypatch.setattr(database, "engine", engine)
