@@ -481,6 +481,30 @@ def test_multi_user_isolation(client, azure, monkeypatch):
     assert client.get("/api/pantry").json() == []
 
 
+def test_different_pack_codes_with_same_name_stay_separate_pantry_rows(signed_in, azure):
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    azure.orders = [{
+        "id": "ORD-PACKS",
+        "status": "delivered",
+        "lines": [
+            {"id": "L-5LB", "code": "FG055", "name": "Organic Rolled Oats", "quantity": 1, "size": "5 lb", "price": "14.50"},
+            {"id": "L-25LB", "code": "FG056", "name": "Organic Rolled Oats", "quantity": 2, "size": "25 lb", "price": "55.00"},
+        ],
+    }]
+
+    result = signed_in.post(f"{BASE}/orders/sync")
+    assert result.status_code == 200
+    assert result.json()["pantry_items_created"] == 2
+    assert result.json()["pantry_items_updated"] == 0
+
+    rows = sorted(signed_in.get("/api/pantry").json(), key=lambda r: r["size"])
+    assert [(r["size"], Decimal(r["quantity"])) for r in rows] == [
+        ("25 lb", Decimal("2.000")),
+        ("5 lb", Decimal("1.000")),
+    ]
+    assert rows[0]["product_id"] != rows[1]["product_id"]
+
+
 def test_alembic_migration_0005_upgrade_and_downgrade(monkeypatch):
     engine = create_engine("sqlite://")
     monkeypatch.setattr(database, "engine", engine)

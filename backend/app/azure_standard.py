@@ -506,10 +506,13 @@ def ingest_order_lines(
         owned_items(PantryItem, user_id).order_by(PantryItem.id).with_for_update()
     ).all()
     by_product_id: dict[int, PantryItem] = {}
+    by_unlinked_simple_id: dict[str, PantryItem] = {}
     by_simple_id: dict[str, PantryItem] = {}
     for row in pantry_rows:
         if row.product_id is not None and row.product_id not in by_product_id:
             by_product_id[row.product_id] = row
+        if row.product_id is None and row.simple_id not in by_unlinked_simple_id:
+            by_unlinked_simple_id[row.simple_id] = row
         if row.simple_id not in by_simple_id:
             by_simple_id[row.simple_id] = row
 
@@ -543,7 +546,10 @@ def ingest_order_lines(
                 product = None
 
         simple = normalize(line.name)
-        item = (by_product_id.get(product.id) if product is not None else None) or by_simple_id.get(simple)
+        if product is not None:
+            item = by_product_id.get(product.id) or by_unlinked_simple_id.get(simple)
+        else:
+            item = by_unlinked_simple_id.get(simple) or by_simple_id.get(simple)
         if item is None:
             item = PantryItem(
                 user_id=user_id,
@@ -560,13 +566,17 @@ def ingest_order_lines(
             db.flush()
             if product is not None:
                 by_product_id[product.id] = item
-            by_simple_id[simple] = item
+            else:
+                by_unlinked_simple_id.setdefault(simple, item)
+            by_simple_id.setdefault(simple, item)
             created_ids.add(item.id)
         else:
             item.quantity = min(item.quantity + line.quantity, MAX_QUANTITY)
             if product is not None and item.product_id is None:
                 item.product_id = product.id
                 by_product_id.setdefault(product.id, item)
+                if by_unlinked_simple_id.get(simple) is item:
+                    by_unlinked_simple_id.pop(simple, None)
             if line.category != "Uncategorized":
                 item.category = line.category
             if line.price is not None:
