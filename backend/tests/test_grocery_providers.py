@@ -477,3 +477,30 @@ def test_azure_flags_non_food_departments_and_keeps_food_within_the_limit(mock_h
     [match] = provider.search("basil", limit=1)
     assert match.provider_product_id == "HS1524"
     assert "non_food" not in match.model_dump()
+
+
+@pytest.mark.parametrize(("path", "size", "non_food"), [
+    (["Rennet", "Yogurt, Kefir, & Cheese-making Supplies", "Kitchen", "Household & Family"], "1 oz", False),
+    (["Yogurt Starter", "Yogurt, Kefir, & Cheese-making Supplies", "Kitchen", "Household & Family"], "1 box", False),
+    (["Fennel Seeds, Whole", "Fennel Seeds", "Single Herbs", "Herbs", "Nutritional Supplements"], "1 lb", False),
+    (["Psyllium Seed Husks", "Single Herbs", "Herbs", "Nutritional Supplements"], "1 lb", False),
+    (["Gelatin", "Protein Powders & Bars", "Nutritional Supplements"], "1 lb", False),
+    (["Cheesecloth", "Cheese-making Supplies", "Kitchen", "Household & Family"], "1.6 oz", True),
+    (["Fenugreek Seeds, Capsules", "Fenugreek Seeds", "Single Herbs", "Herbs", "Nutritional Supplements"], "90 caps", True),
+    (["Holy Basil, Tincture, Extract", "Holy Basil", "Single Herbs", "Herbs", "Nutritional Supplements"], "1 floz", True),
+    (["Psyllium Seed Husks", "Single Herbs", "Herbs", "Nutritional Supplements"], "12 x 180 veg caps", True),
+    (["Fennel Seeds", "Herb Seeds", "Garden Seeds", "Outdoor & Garden"], "0.5 g", True),
+])
+def test_azure_keeps_culinary_categories_in_non_food_departments(mock_http, path, size, non_food):
+    def handler(request):
+        if request.url.path == "/products":
+            return httpx.Response(200, json=[{
+                "name": "Ingredient", "packaging": [{"code": "A1", "stock": 5, "size": size, "primary-category": 1}],
+            }])
+        category = int(request.url.path.removeprefix("/category/"))
+        parent = category + 1 if category < len(path) else None
+        return httpx.Response(200, json={"id": category, "name": path[category - 1], "parent": parent})
+
+    mock_http(handler)
+    [match] = providers.AzureStandardProvider().search("ingredient")
+    assert match.non_food is non_food

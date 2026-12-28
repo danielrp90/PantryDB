@@ -19,6 +19,10 @@ _AZURE_CATEGORY_WORKERS = 8
 _AZURE_CATEGORY_TTL = 3600
 _AZURE_CATEGORY_DEPTH = 8
 _AZURE_NON_FOOD_DEPARTMENTS = {"Health & Beauty", "Household & Family", "Nutritional Supplements", "Outdoor & Garden"}
+# Azure shelves cooking ingredients in these branches of otherwise non-food departments.
+_AZURE_CULINARY_CATEGORIES = {"Gelatin", "Yogurt, Kefir, & Cheese-making Supplies"}
+_AZURE_HERBS_CATEGORY = "Single Herbs"
+_AZURE_DOSE_FORM = re.compile(r"\b(?:(?:veg ?)?caps|capsules?|tablets|softgels|tincture|extract)\b", re.IGNORECASE)
 
 
 _UNITS = {
