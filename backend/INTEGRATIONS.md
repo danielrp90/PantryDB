@@ -34,7 +34,7 @@ class LLMProvider(Protocol):
 - **Catalog:** Register `azure_standard` and `kroger` independently. Return a
   product/pack ID stable within the provider and populate the stock status
   and numeric prices where available. PantryDB handles ranking and caching.
-  Set `non_food=True` for products outside the catalog's food department; recipe
+  Set `non_food=True` for products that aren't food; recipe
   handoffs skip them, along with obvious seed packets and plant starts.
 - **Keep:** A snapshot includes pantry and grocery entries, mains, the last
   sync time, and an opaque JSON cursor. Preserve a row's `ref` when editing it

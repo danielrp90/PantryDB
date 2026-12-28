@@ -127,6 +127,17 @@ def _azure_category(client: httpx.Client, category_id: int) -> tuple[str, int | 
     return name.strip(), parent if isinstance(parent, int) else None
 
 
+def _azure_non_food(path: list[str], size: str | None) -> bool:
+    """`path` runs from the product's own category up to its department."""
+    if not path or path[-1] not in _AZURE_NON_FOOD_DEPARTMENTS:
+        return False
+    if _AZURE_CULINARY_CATEGORIES.intersection(path):
+        return False
+    if _AZURE_HERBS_CATEGORY in path:
+        return bool(_AZURE_DOSE_FORM.search(f"{path[0]} {size or ''}"))
+    return True
+
+
 class AzureStandardProvider:
     name = "azure_standard"
 
@@ -155,8 +166,8 @@ class AzureStandardProvider:
                             continue
             return {category: record for category in needed if (record := self._categories.get(category)) is not None}
 
-    def _categorize(self, client: httpx.Client, needed: set[int]) -> dict[int, tuple[str, str | None]]:
-        """Map each category to its name and top-level department (None if the chain can't be resolved)."""
+    def _category_paths(self, client: httpx.Client, needed: set[int]) -> dict[int, tuple[str, list[str]]]:
+        """Map each category to its name and its names up to the department ([] if the chain can't be resolved)."""
         records = {}
         pending = needed
         for _ in range(_AZURE_CATEGORY_DEPTH):
@@ -166,17 +177,19 @@ class AzureStandardProvider:
             if not pending:
                 break
 
-        def department(category):
+        def path(category):
+            names = []
             for _ in range(_AZURE_CATEGORY_DEPTH):
                 if category not in records:
                     break
                 name, parent = records[category]
+                names.append(name)
                 if parent is None:
-                    return name
+                    return names
                 category = parent
-            return None
+            return []
 
-        return {category: (records[category][0], department(category)) for category in needed if category in records}
+        return {category: (records[category][0], path(category)) for category in needed if category in records}
 
     def search(self, term: str, *, limit: int = LIMIT) -> list[ProductMatch]:
         term = term.strip()
@@ -210,11 +223,11 @@ class AzureStandardProvider:
                     )
                     if match is not None:
                         matches.append((match, pack.get("primary-category")))
-            categories = self._categorize(client, {category for _, category in matches if isinstance(category, int)})
+            categories = self._category_paths(client, {category for _, category in matches if isinstance(category, int)})
             for match, category in matches:
                 if category in categories:
-                    match.category, department = categories[category]
-                    match.non_food = department in _AZURE_NON_FOOD_DEPARTMENTS
+                    match.category, path = categories[category]
+                    match.non_food = _azure_non_food(path, match.size)
         results = [match for match, _ in matches]
         if len(results) > limit:
             results.sort(key=lambda match: (match.non_food, _match_order(match)))
