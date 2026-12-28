@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, errorMessage, type RecipeInput, type RecipePreview } from './api';
 import { RecipePreviewSheet } from './RecipeImport';
 
@@ -11,30 +11,37 @@ export function RecipePhotoScanner({ isActive, onSave, onOpenAiSettings }: {
   const panelId = useId();
   const camera = useRef<HTMLInputElement>(null);
   const gallery = useRef<HTMLInputElement>(null);
-  const inFlight = useRef(false);
+  const inFlight = useRef<symbol | undefined>(undefined);
   const [open, setOpen] = useState(false);
   const [image, setImage] = useState<File>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<{ message: string; aiSetup?: boolean }>();
   const [preview, setPreview] = useState<RecipePreview>();
 
-  useEffect(() => {
-    if (!isActive) setImage(undefined);
+  useLayoutEffect(() => {
+    if (isActive) return () => { inFlight.current = undefined; };
+    setImage(undefined);
+    setLoading(false);
   }, [isActive]);
+
+  function resetPhoto() {
+    if (camera.current) camera.current.value = '';
+    if (gallery.current) gallery.current.value = '';
+    setImage(undefined);
+  }
 
   function choosePhoto(picker: HTMLInputElement, otherPicker: HTMLInputElement | null) {
     if (inFlight.current) return;
     const file = picker.files?.[0];
     if (!file) {
-      setImage(otherPicker?.files?.[0]);
+      resetPhoto();
       return;
     }
     if (otherPicker) otherPicker.value = '';
     const message = !photoTypes.includes(file.type) ? 'Choose a JPEG, PNG, or WebP photo.'
       : file.size > maxPhotoBytes ? 'Choose a photo that is 10 MiB or smaller.' : '';
     if (message) {
-      picker.value = '';
-      setImage(undefined);
+      resetPhoto();
       setError({ message });
       return;
     }
@@ -47,22 +54,26 @@ export function RecipePhotoScanner({ isActive, onSave, onOpenAiSettings }: {
     if (inFlight.current || !image) return;
     const data = new FormData();
     data.append('image', image);
-    inFlight.current = true;
+    const request = Symbol();
+    inFlight.current = request;
     setLoading(true);
     setError(undefined);
     try {
-      setPreview(await api<RecipePreview>('/recipes/scan-photo', 'POST', data));
-      if (camera.current) camera.current.value = '';
-      if (gallery.current) gallery.current.value = '';
-      setImage(undefined);
+      const result = await api<RecipePreview>('/recipes/scan-photo', 'POST', data);
+      if (inFlight.current === request) setPreview(result);
     } catch (failure) {
-      setError({
-        message: errorMessage(failure),
-        aiSetup: failure instanceof ApiError && failure.status === 503 && failure.code === 'ai_not_configured',
-      });
+      if (inFlight.current === request) {
+        setError({
+          message: errorMessage(failure),
+          aiSetup: failure instanceof ApiError && failure.status === 503 && failure.code === 'ai_not_configured',
+        });
+      }
     } finally {
-      inFlight.current = false;
-      setLoading(false);
+      if (inFlight.current === request) {
+        inFlight.current = undefined;
+        resetPhoto();
+        setLoading(false);
+      }
     }
   }
 
@@ -81,9 +92,9 @@ export function RecipePhotoScanner({ isActive, onSave, onOpenAiSettings }: {
             (which may be a third-party service) to read the recipe. PantryDB does not store the photo.</p>
           <form className="stack" onSubmit={scan}>
             <label>Take recipe photo<input ref={camera} type="file" accept={photoTypes.join(',')} capture="environment"
-              disabled={loading} onChange={(event) => choosePhoto(event.currentTarget, gallery.current)} /></label>
+              disabled={loading} onClick={resetPhoto} onChange={(event) => choosePhoto(event.currentTarget, gallery.current)} /></label>
             <label>Choose recipe photo from gallery<input ref={gallery} type="file" accept={photoTypes.join(',')}
-              disabled={loading} onChange={(event) => choosePhoto(event.currentTarget, camera.current)} /></label>
+              disabled={loading} onClick={resetPhoto} onChange={(event) => choosePhoto(event.currentTarget, camera.current)} /></label>
             <div className="actions"><button aria-disabled={loading || !image}>
               {loading ? 'Scanning recipe…' : 'Scan for recipe'}
             </button></div>
