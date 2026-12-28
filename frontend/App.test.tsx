@@ -2,7 +2,7 @@ import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { App } from './App';
-import type { BootstrapResponse, GoogleTasksConfig, Item, ItemInput, ListName, MealPlan, Product, ProviderCheck, Recipe, RecipeMissingToCartResult, RecipePreview, RuntimeConfig, SetupCredentials, SetupProvider, SetupStatus } from './api';
+import type { BootstrapResponse, GmailReceiptStatus, GmailReceiptSyncResult, GoogleTasksConfig, Item, ItemInput, ListName, MealPlan, Product, ProviderCheck, Recipe, RecipeMissingToCartResult, RecipePreview, RuntimeConfig, SetupCredentials, SetupProvider, SetupStatus, WalmartGroceryCartResult } from './api';
 
 const user = { id: 9, name: 'Demo User', email: 'user@example.com' };
 const item = (id: number, name: string, fields: Partial<Item> = {}): Item => ({
@@ -40,6 +40,17 @@ const tasksConfig: GoogleTasksConfig = {
   configured: false, connected: false, tasklist_id: null, tasklist_title: null, last_synced_at: null,
   redirect_uri: 'https://pantry.example.com/api/sync/tasks/oauth/callback',
 };
+const gmailBase = '/integrations/gmail';
+const gmailDisconnected: GmailReceiptStatus = {
+  configured: false, connected: false, scope_granted: false, last_synced_at: null,
+  redirect_uri: 'https://pantry.example.com/api/integrations/gmail/oauth/callback',
+};
+const gmailConnected: GmailReceiptStatus = { ...gmailDisconnected, configured: true, connected: true, scope_granted: true };
+const gmailSyncResult: GmailReceiptSyncResult = {
+  status: 'ok', scanned_messages: 7, imported_receipts: 3, skipped_receipts: 4, items_added: 5,
+  items_updated: 2, walmart_item_ids_captured: 1, last_synced_at: '2026-01-08T18:00:00Z', message: 'Pantry updated.',
+};
+const walmartCartPath = '/integrations/walmart/cart-link/from-grocery';
 const azureBase = '/sync/azure-standard';
 const azureDisconnected = {
   connected: false, session_expired: false, account_hint: null, last_synced_at: null,
@@ -94,6 +105,7 @@ function fakeApi(options: { signedIn?: boolean; grocery?: Item[]; pantry?: Item[
     if (path === '/auth/me') return signedIn ? reply(200, user) : reply(401);
     if (path === '/config') return reply(200, runtimeConfig);
     if (path === '/sync/tasks/config' && method === 'GET') return reply(200, tasksConfig);
+    if (path === gmailBase + '/status' && method === 'GET') return reply(200, gmailDisconnected);
     if (path === azureBase + '/status' && method === 'GET') return reply(200, azureDisconnected);
     if (path === '/auth/dev-login') { signedIn = true; return reply(200, user); }
     if (path === '/auth/logout') { signedIn = false; return reply(204); }
@@ -1900,6 +1912,247 @@ describe('recipes and meal planner', () => {
   });
 });
 
+describe('Gmail Receipt Sync', () => {
+  const settings = withinPanel('Gmail Receipt Sync');
+
+  async function renderGmail(routes: Record<string, Handler> = {}) {
+    const mock = fakeApi({ routes });
+    render(<App />);
+    await screen.findByRole('navigation');
+    selectPage('Settings');
+    return mock;
+  }
+
+  it('shows when credentials are missing and copies the Google Cloud redirect URI', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    await renderGmail();
+    expect(await settings().findByText(/Shared Google OAuth client credentials are not configured/)).toBeVisible();
+    expect(settings().getByText('Gmail: Not connected')).toBeVisible();
+    expect(settings().getByText('Gmail read access: Not granted')).toBeVisible();
+    expect(settings().getByText('Last receipt sync: Never')).toBeVisible();
+    expect(settings().getByRole('button', { name: 'Connect Gmail' })).toBeDisabled();
+    expect(settings().getByText(gmailDisconnected.redirect_uri)).toBeVisible();
+    click('Copy Gmail OAuth redirect URI');
+    expect(writeText).toHaveBeenCalledWith(gmailDisconnected.redirect_uri);
+    expect(await settings().findByText('Redirect URI copied.')).toBeVisible();
+  });
+
+  it('offers reconnect without enabling receipt sync when read access is missing', async () => {
+    await renderGmail({ ['GET ' + gmailBase + '/status']: success({ ...gmailConnected, scope_granted: false }) });
+    expect(await settings().findByText('Gmail: Connected')).toBeVisible();
+    expect(settings().getByText('Gmail read access: Not granted')).toBeVisible();
+    expect(settings().getByRole('button', { name: 'Reconnect Gmail' })).toBeEnabled();
+    expect(settings().queryByRole('button', { name: 'Sync Receipts' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['connected', 'status', 'Gmail connected. You can now sync receipts.'],
+    ['denied', 'alert', 'Gmail wasn’t connected. Try connecting again when you’re ready.'],
+  ])('opens Settings and clears the Gmail OAuth result %s', async (result, role, message) => {
+    window.history.replaceState({ preserved: true }, '', '/?gmail=' + result + '&source=phone#workspace');
+    fakeApi({ routes: { ['GET ' + gmailBase + '/status']: success(result === 'connected' ? gmailConnected : gmailDisconnected) } });
+    render(<App />);
+    expect(await screen.findByRole('heading', { name: 'Settings & Sync' })).toBeVisible();
+    expect(await settings().findByText(message)).toHaveAttribute('role', role);
+    expect(window.location.search + window.location.hash).toBe('?source=phone#workspace');
+    expect(window.history.state).toEqual({ preserved: true });
+    selectPage('Grocery');
+    selectPage('Settings');
+    expect(settings().queryByText(message)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    '/relative',
+    'http://accounts.google.com/o/oauth2/v2/auth',
+    'https://accounts.google.com.example.com/o/oauth2/v2/auth',
+    'https://accounts.google.com@example.com/o/oauth2/v2/auth',
+    'https://accounts.google.com:444/o/oauth2/v2/auth',
+  ])('rejects an invalid Gmail OAuth destination: %s', async (auth_url) => {
+    const oauth = deferredReply();
+    await renderGmail({
+      ['GET ' + gmailBase + '/status']: success({ ...gmailDisconnected, configured: true }),
+      ['GET ' + gmailBase + '/oauth/start']: oauth.handler,
+    });
+    const button = await settings().findByRole('button', { name: 'Connect Gmail' });
+    const initialUrl = window.location.href;
+    button.focus();
+    fireEvent.click(button);
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toHaveFocus();
+    fireEvent.click(button);
+    expect(oauth.handler).toHaveBeenCalledTimes(1);
+    oauth.respond([200, { auth_url, redirect_uri: gmailDisconnected.redirect_uri }]);
+    expect(await settings().findByRole('alert')).toHaveTextContent('Could not open Google authorization.');
+    expect(window.location.href).toBe(initialUrl);
+  });
+
+  it('explains when Google credentials disappear before starting OAuth', async () => {
+    const detail = 'Configure the Google OAuth client ID and secret to connect Gmail.';
+    await renderGmail({
+      ['GET ' + gmailBase + '/status']: success({ ...gmailDisconnected, configured: true }),
+      ['GET ' + gmailBase + '/oauth/start']: () => [503, { detail }],
+    });
+    fireEvent.click(await settings().findByRole('button', { name: 'Connect Gmail' }));
+    expect(await settings().findByRole('alert')).toHaveTextContent(detail);
+  });
+
+  it('disconnects Gmail and clears the connection status and last sync', async () => {
+    const mock = await renderGmail({
+      ['GET ' + gmailBase + '/status']: success({ ...gmailConnected, last_synced_at: gmailSyncResult.last_synced_at }),
+      ['DELETE ' + gmailBase + '/connection']: () => [204],
+    });
+    const button = await settings().findByRole('button', { name: 'Disconnect Gmail' });
+    button.focus();
+    fireEvent.click(button);
+    expect(await settings().findByText('Gmail disconnected.')).toBeVisible();
+    expect(mock.request(gmailBase + '/connection', 'DELETE')).toEqual({ body: undefined });
+    expect(settings().getByRole('heading', { name: 'Gmail Receipt Sync' })).toHaveFocus();
+    expect(settings().getByText('Gmail: Not connected')).toBeVisible();
+    expect(settings().getByText('Gmail read access: Not granted')).toBeVisible();
+    expect(settings().getByText('Last receipt sync: Never')).toBeVisible();
+    expect(settings().queryByRole('button', { name: 'Sync Receipts' })).not.toBeInTheDocument();
+  });
+
+  it('syncs receipts with the entered limits, displays totals, and refreshes the pantry', async () => {
+    let synced = false;
+    const mock = await renderGmail({
+      ['GET ' + gmailBase + '/status']: success(gmailConnected),
+      ['POST ' + gmailBase + '/sync']: () => { synced = true; return [200, gmailSyncResult]; },
+      'GET /pantry': () => [200, synced ? [item(50, 'Receipt apples')] : []],
+    });
+    const button = await settings().findByRole('button', { name: 'Sync Receipts' });
+    expect(settings().getByLabelText('Lookback days')).toHaveValue(30);
+    expect(settings().getByLabelText('Max messages')).toHaveValue(25);
+    field('Lookback days', '60', settings());
+    field('Max messages', '12', settings());
+    fireEvent.click(button);
+    const summary = (await settings().findByRole('heading', { name: 'Receipt sync complete' })).parentElement;
+    expect(summary).toHaveAttribute('role', 'status');
+    for (const line of ['Messages scanned: 7', 'Receipts imported: 3', 'Receipts skipped: 4', 'Items added: 5',
+      'Items updated: 2', 'Walmart item IDs captured: 1', 'Pantry updated.']) {
+      expect(summary).toHaveTextContent(line);
+    }
+    expect(settings().getByText('Last receipt sync: ' + new Date(gmailSyncResult.last_synced_at!).toLocaleString())).toBeVisible();
+    expect(mock.request(gmailBase + '/sync', 'POST')).toEqual({ body: { lookback_days: 60, max_messages: 12 } });
+    selectPage('Pantry');
+    expect(await screen.findByRole('article', { name: 'Receipt apples' })).toBeVisible();
+  });
+
+  it('shows a zero-result sync summary without treating it as an error', async () => {
+    await renderGmail({
+      ['GET ' + gmailBase + '/status']: success(gmailConnected),
+      ['POST ' + gmailBase + '/sync']: success({
+        ...gmailSyncResult, scanned_messages: 0, imported_receipts: 0, skipped_receipts: 0,
+        items_added: 0, items_updated: 0, walmart_item_ids_captured: 0, message: null,
+      }),
+    });
+    fireEvent.click(await settings().findByRole('button', { name: 'Sync Receipts' }));
+    expect(await settings().findByText('Receipts imported: 0')).toBeVisible();
+    expect(settings().queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('reloads connection status when a sync reports not configured', async () => {
+    let connected = true;
+    await renderGmail({
+      ['GET ' + gmailBase + '/status']: () => [200, connected ? gmailConnected : gmailDisconnected],
+      ['POST ' + gmailBase + '/sync']: () => {
+        connected = false;
+        return [200, { ...gmailSyncResult, status: 'not_configured', message: 'Connect Gmail before syncing receipts.' }];
+      },
+    });
+    fireEvent.click(await settings().findByRole('button', { name: 'Sync Receipts' }));
+    expect(await settings().findByRole('alert')).toHaveTextContent('Connect Gmail before syncing receipts.');
+    expect(await settings().findByText('Gmail: Not connected')).toBeVisible();
+    expect(settings().queryByRole('heading', { name: 'Receipt sync complete' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [409, 'Gmail connection changed during sync. Try again.', 'Gmail connection changed during sync. Try again.'],
+    [422, [{ loc: ['body', 'max_messages'], msg: 'Input should be less than or equal to 100' }], 'max_messages: Input should be less than or equal to 100'],
+    [502, 'Gmail could not be reached. Reconnect Gmail and try again.', 'Gmail could not be reached. Reconnect Gmail and try again.'],
+  ])('shows HTTP %i sync detail and allows retrying', async (status, detail, message) => {
+    await renderGmail({
+      ['GET ' + gmailBase + '/status']: success(gmailConnected),
+      ['POST ' + gmailBase + '/sync']: () => [status, { detail }],
+    });
+    const button = await settings().findByRole('button', { name: 'Sync Receipts' });
+    fireEvent.click(button);
+    expect(await settings().findByRole('alert')).toHaveTextContent(message);
+    expect(button).toHaveAttribute('aria-disabled', 'false');
+  });
+});
+
+function withinPanel(name: string) {
+  return () => within(screen.getByRole('region', { name }));
+}
+
+describe('Walmart cart from groceries', () => {
+  const panel = withinPanel('Walmart Cart');
+  const cart: WalmartGroceryCartResult = {
+    cart_url: 'https://affil.walmart.com/cart/addToCart?items=12345|2',
+    included_items: [{ grocery_item_id: 1, name: 'Apples', us_item_id: '12345', quantity: 2 }],
+    skipped_items: [
+      { grocery_item_id: 2, name: 'Carrots', reason: 'no_walmart_item_id' },
+      { grocery_item_id: 3, name: 'Spinach', reason: 'invalid_quantity' },
+      { grocery_item_id: 4, name: 'Peaches', reason: 'cart_limit' },
+    ],
+  };
+
+  async function openGrocery(handler: Handler) {
+    const mock = fakeApi({ routes: { ['POST ' + walmartCartPath]: handler } });
+    render(<App />);
+    await screen.findByRole('navigation');
+    expect(screen.queryByRole('button', { name: 'Open Walmart Cart' })).not.toBeInTheDocument();
+    selectPage('Grocery');
+    return { mock, button: await screen.findByRole('button', { name: 'Open Walmart Cart' }) };
+  }
+
+  it('previews included and skipped groceries before offering a secure Walmart link', async () => {
+    const response = deferredReply();
+    const { mock, button } = await openGrocery(response.handler);
+    button.focus();
+    fireEvent.click(button);
+    expect(button).toHaveFocus();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(button);
+    expect(response.handler).toHaveBeenCalledTimes(1);
+    expect(mock.request(walmartCartPath, 'POST')).toEqual({ body: undefined });
+    response.respond([200, cart]);
+    const link = await panel().findByRole('link', { name: 'Continue to Walmart' });
+    expect(link).toHaveAttribute('href', cart.cart_url);
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(panel().getByText('Apples · Qty 2')).toBeVisible();
+    expect(panel().getByText(/No Walmart product match/)).toHaveTextContent('Carrots');
+    expect(panel().getByText(/whole-number quantity from 1 to 99/)).toHaveTextContent('Spinach');
+    expect(panel().getByText(/exceed Walmart’s cart limits/)).toHaveTextContent('Peaches');
+  });
+
+  it('shows skipped groceries and no link if no items could be added', async () => {
+    const { button } = await openGrocery(success({ ...cart, cart_url: null, included_items: [] }));
+    fireEvent.click(button);
+    expect(await panel().findByRole('status')).toHaveTextContent('No grocery items could be added to a Walmart cart.');
+    expect(panel().getByText('Carrots:')).toBeVisible();
+    expect(panel().queryByRole('link')).not.toBeInTheDocument();
+    expect(panel().queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it.each(['http://www.walmart.com/cart', 'javascript:alert(1)', '/cart'])('does not render an unsafe cart link: %s', async (cart_url) => {
+    const { button } = await openGrocery(success({ ...cart, cart_url }));
+    fireEvent.click(button);
+    expect(await panel().findByRole('alert')).toHaveTextContent('The Walmart cart link is not a valid HTTPS URL');
+    expect(panel().queryByRole('link')).not.toBeInTheDocument();
+  });
+
+  it('shows a cart API error and allows retrying', async () => {
+    const { button } = await openGrocery(() => [502, { detail: 'Could not prepare a cart. Try again.' }]);
+    fireEvent.click(button);
+    expect(await panel().findByRole('alert')).toHaveTextContent('Could not prepare a cart. Try again.');
+    expect(button).toHaveAttribute('aria-disabled', 'false');
+  });
+});
+
 describe('settings', () => {
   const withWholeFoods = { ...runtimeConfig, features: { ...runtimeConfig.features, whole_foods: false } };
   const wholeFoodsStatus = { ...setupStatus, providers: { ...setupStatus.providers, whole_foods: integrationCheck('whole_foods', 'not_configured') } };
@@ -2305,7 +2558,7 @@ describe('settings', () => {
       .toHaveTextContent('Reconnect Google Tasks');
     const signInGuide = row('Google Sign-In').getByText('Setup guide');
     fireEvent.click(signInGuide);
-    expect(signInGuide.closest('details')).toHaveTextContent('Google Sign-In alone does not need a redirect URI or client secret. Set them up only if you also enable Google Tasks sync.');
+    expect(signInGuide.closest('details')).toHaveTextContent('Google Sign-In alone does not need a redirect URI or client secret. Set them up if you also use Google Tasks sync or Gmail Receipt Sync.');
     fireEvent.click(entry.getByRole('button', { name: 'Copy redirect URI' }));
     expect(await entry.findByText('Redirect URI copied.')).toBeInTheDocument();
     expect(writeText).toHaveBeenCalledWith(tasksConfig.redirect_uri);

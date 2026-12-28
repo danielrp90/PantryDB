@@ -129,6 +129,35 @@ export type GoogleTasksRemoteList = { id: string; title: string };
 export type GoogleTasksRemoteListsResponse = { lists: GoogleTasksRemoteList[] };
 export type GoogleTasksSyncResult = { status: 'synced' | 'not_configured'; message: string; last_synced_at: string | null };
 
+export type GmailReceiptStatus = {
+  configured: boolean;
+  connected: boolean;
+  scope_granted: boolean;
+  last_synced_at: string | null;
+  redirect_uri: string;
+};
+export type GmailOAuthStart = { auth_url: string; redirect_uri: string };
+export type GmailReceiptSyncInput = { max_messages?: number; lookback_days?: number };
+export type GmailReceiptSyncResult = {
+  status: 'ok' | 'not_configured';
+  scanned_messages: number;
+  imported_receipts: number;
+  skipped_receipts: number;
+  items_added: number;
+  items_updated: number;
+  walmart_item_ids_captured: number;
+  last_synced_at: string | null;
+  message: string | null;
+};
+
+export type WalmartCartSkipReason = 'no_walmart_item_id' | 'invalid_quantity' | 'cart_limit';
+type WalmartGroceryItem = { grocery_item_id: number; name: string };
+export type WalmartGroceryCartResult = {
+  cart_url: string | null;
+  included_items: (WalmartGroceryItem & { us_item_id: string; quantity: number })[];
+  skipped_items: (WalmartGroceryItem & { reason: WalmartCartSkipReason })[];
+};
+
 export class ApiError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) {
     super(message);

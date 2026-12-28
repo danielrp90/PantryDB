@@ -47,8 +47,10 @@ export function App() {
 }
 
 function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
-  const [destination, setDestination] = useState<{ page: Page; aiSetup?: boolean } | undefined>(() =>
-    new URLSearchParams(window.location.search).has('tasks') ? { page: 'Settings' } : undefined);
+  const [destination, setDestination] = useState<{ page: Page; aiSetup?: boolean } | undefined>(() => {
+    const query = new URLSearchParams(window.location.search);
+    return query.has('tasks') || query.has('gmail') ? { page: 'Settings' } : undefined;
+  });
   const page = destination?.page ?? 'Decisions';
   const header = useRef<HTMLElement>(null);
   const workspace = useRef<HTMLElement>(null);
