@@ -1,7 +1,12 @@
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from decimal import Decimal
+from threading import BoundedSemaphore, Lock
+from time import monotonic
 from typing import Annotated, Literal
 from urllib.parse import quote, quote_plus
+from weakref import WeakValueDictionary
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, HttpUrl, model_validator
@@ -17,11 +22,17 @@ from .integrations import (
     StubGroceryProvider, get_recipe_provider,
 )
 from .items import GroceryProviders, cache_match, rank_matches
-from .models import GoogleTasksConnection, GroceryItem, PantryItem, Recipe
+from .models import GoogleTasksConnection, GroceryItem, PantryItem, Recipe, User
 from .normalization import normalize
 
 router = APIRouter(prefix="/recipes", tags=["Recipes"], responses={401: {"description": "No valid session"}})
 RecipeSearch = Annotated[RecipeProvider, Depends(get_recipe_provider)]
+_grocery_write_locks = WeakValueDictionary()
+_grocery_write_locks_guard = Lock()
+CATALOG_LOOKUP_BUDGET_SECONDS = 25.0
+_CATALOG_LOOKUP_WORKERS = 4
+_catalog_pool = ThreadPoolExecutor(max_workers=_CATALOG_LOOKUP_WORKERS)
+_catalog_slots = BoundedSemaphore(_CATALOG_LOOKUP_WORKERS)
 StoreName = Literal["azure_standard", "kroger", "whole_foods", "walmart"]
 STORES: dict[StoreName, tuple[str, str]] = {
     "azure_standard": ("Azure Standard", "https://www.azurestandard.com/cart"),
@@ -66,7 +77,7 @@ class RecipeMissingToCartBase(BaseModel):
     selected_ingredients: list[Name] | None = Field(default=None, max_length=100)
     add_to_grocery_list: bool = True
     sync_google_tasks: bool = True
-    stores: list[StoreName] | None = None
+    stores: list[StoreName] | None = Field(default=None, max_length=10)
 
 
 class RecipeMissingToCartIn(RecipeMissingToCartBase):
@@ -128,6 +139,20 @@ def grocery_ids(db: Session, user_id: int) -> set[str]:
     return set(db.scalars(select(GroceryItem.simple_id).where(GroceryItem.user_id == user_id)))
 
 
+@contextmanager
+def lock_grocery_writes(db: Session, user_id: int) -> Iterator[None]:
+    with _grocery_write_locks_guard:
+        lock = _grocery_write_locks.setdefault(user_id, Lock())
+    with lock:
+        try:
+            db.scalar(select(User.id).where(User.id == user_id).with_for_update())
+            yield
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+
+
 def score_recipe(recipe: Recipe, pantry: set[str]) -> dict:
     found = [ingredient for ingredient in recipe.ingredients if ingredient in pantry]
     missing = [ingredient for ingredient in recipe.ingredients if ingredient not in pantry]
@@ -140,11 +165,11 @@ def score_recipe(recipe: Recipe, pantry: set[str]) -> dict:
 
 
 def add_missing(db: Session, recipe: Recipe, user_id: int) -> list[str]:
-    already_listed = pantry_ids(db, user_id) | grocery_ids(db, user_id)
-    missing = [ingredient for ingredient in recipe.ingredients if ingredient not in already_listed]
-    for ingredient in missing:
-        db.add(GroceryItem(user_id=user_id, name=ingredient, simple_id=ingredient))
-    db.commit()
+    with lock_grocery_writes(db, user_id):
+        already_listed = pantry_ids(db, user_id) | grocery_ids(db, user_id)
+        missing = [ingredient for ingredient in recipe.ingredients if ingredient not in already_listed]
+        for ingredient in missing:
+            db.add(GroceryItem(user_id=user_id, name=ingredient, simple_id=ingredient))
     return missing
 
 
@@ -237,7 +262,7 @@ def sync_recipe_groceries(db: Session, user_id: int, should_sync: bool) -> Googl
 
 def store_item_url(store: StoreName, ingredient: str, match: ProductMatch | None) -> str:
     if store == "azure_standard":
-        search = quote_plus(match.provider_product_id if match else ingredient)
+        search = quote(match.provider_product_id if match else ingredient, safe="")
         return f"https://www.azurestandard.com/shop/search/{search}"
     search = quote_plus(ingredient)
     if store == "kroger":
@@ -249,9 +274,39 @@ def store_item_url(store: StoreName, ingredient: str, match: ProductMatch | None
     return f"https://www.walmart.com/search?q={search}"
 
 
+def _catalog_match(adapter: GroceryProvider, ingredient: str, deadline: float) -> ProductMatch | None:
+    def search():
+        if monotonic() >= deadline:
+            raise TimeoutError
+        matches = rank_matches(adapter.search(ingredient))
+        return matches[0] if matches else None
+
+    remaining = deadline - monotonic()
+    if remaining <= 0 or not _catalog_slots.acquire(timeout=remaining):
+        raise TimeoutError
+    try:
+        if monotonic() >= deadline:
+            raise TimeoutError
+        lookup = _catalog_pool.submit(search)
+    except BaseException:
+        _catalog_slots.release()
+        raise
+    lookup.add_done_callback(lambda _: _catalog_slots.release())
+    try:
+        match = lookup.result(timeout=max(0, deadline - monotonic()))
+        if monotonic() >= deadline:
+            raise TimeoutError
+    except TimeoutError:
+        lookup.cancel()
+        raise
+    return match
+
+
 def store_handoffs(
     db: Session, selected: list[str], requested: list[StoreName] | None, adapters: Mapping[str, GroceryProvider],
+    budget_seconds: float = CATALOG_LOOKUP_BUDGET_SECONDS,
 ) -> list[StoreCartHandoff]:
+    deadline = monotonic() + budget_seconds
     handoffs = []
     matched_items: list[tuple[ProductMatch, StoreItemHandoff]] = []
     for store in dict.fromkeys(STORES if requested is None else requested):
@@ -266,8 +321,10 @@ def store_handoffs(
             match = None
             if adapter is not None and handoff.catalog_available:
                 try:
-                    matches = rank_matches(adapter.search(ingredient))
-                    match = matches[0] if matches else None
+                    match = _catalog_match(adapter, ingredient, deadline)
+                except TimeoutError:
+                    handoff.catalog_available = False
+                    handoff.warning = "Catalog lookup timed out. Search for remaining items using their store links."
                 except IntegrationUnavailable:
                     handoff.catalog_available = False
                     handoff.warning = "Catalog lookup is unavailable. Search for unmatched items using their store links."
@@ -311,14 +368,16 @@ def missing_to_cart(
     recipe = find_recipe(db, user_id, recipe_id) if recipe_id is not None else None
     recipe_ingredients = recipe.ingredients if recipe else normalize_ingredients(ingredients or [])
     recipe_name = recipe.name if recipe else None
-    found, missing, selected = _diff_ingredients(recipe_ingredients, pantry_ids(db, user_id), payload.selected_ingredients)
-
-    existing = grocery_ids(db, user_id) if selected else set()
-    already_in_grocery = [ingredient for ingredient in selected if ingredient in existing]
-    added = [ingredient for ingredient in selected if ingredient not in existing] if payload.add_to_grocery_list else []
-    if added:
-        db.add_all(GroceryItem(user_id=user_id, name=ingredient, simple_id=ingredient) for ingredient in added)
-        db.commit()
+    with lock_grocery_writes(db, user_id) if payload.add_to_grocery_list else nullcontext():
+        found, missing, selected = _diff_ingredients(
+            recipe_ingredients, pantry_ids(db, user_id), payload.selected_ingredients,
+        )
+        existing = grocery_ids(db, user_id) if selected else set()
+        already_in_grocery = [ingredient for ingredient in selected if ingredient in existing]
+        added = []
+        if payload.add_to_grocery_list:
+            added = [ingredient for ingredient in selected if ingredient not in existing]
+            db.add_all(GroceryItem(user_id=user_id, name=ingredient, simple_id=ingredient) for ingredient in added)
     sync = sync_recipe_groceries(db, user_id, bool(added) and payload.sync_google_tasks)
     if sync.status == "synced":
         found, missing, selected = _diff_ingredients(

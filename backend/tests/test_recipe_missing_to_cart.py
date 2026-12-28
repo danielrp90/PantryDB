@@ -1,13 +1,16 @@
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+from threading import Event
 from unittest.mock import Mock
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
 
 from app import google_tasks, recipes
 from app.integrations import IntegrationUnavailable, ProductMatch, get_grocery_providers
 from app.main import app
-from app.models import GoogleTasksConnection, Product
+from app.models import Base, GoogleTasksConnection, GroceryItem, Product, Recipe, User
 from test_google_tasks import assert_private, connected, google, session, sign_in, sync, user
 
 RECIPES = "/api/recipes"
@@ -37,6 +40,7 @@ def test_handoff_requires_authentication(client, path, body):
     {"ingredients": ["rice"] * 101},
     {"ingredients": [], "selected_ingredients": ["rice"] * 101},
     {"ingredients": [], "stores": ["unknown"]},
+    {"ingredients": [], "stores": ["kroger"] * 11},
 ])
 def test_handoff_validates_source_and_options(signed_in, body):
     assert signed_in.post(HANDOFF, json=body).status_code == 422
@@ -73,6 +77,60 @@ def test_saved_recipe_is_scoped_to_owner_and_uses_current_lists(user, use_path):
     assert again["already_in_grocery"] == ["beans", "oil"]
     assert again["google_tasks_sync"]["status"] == "skipped"
     assert grocery_names(client) == ["beans", "oil"]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_concurrent_recipe_additions_deduplicate(tmp_path, monkeypatch, legacy):
+    engine = create_engine(f"sqlite:///{tmp_path / 'grocery.db'}")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        owner = User(subject="owner", email="owner@example.test", name="Owner")
+        db.add(owner)
+        db.commit()
+        user_id = owner.id
+
+    first_read = Event()
+    release_first = Event()
+    second_started = Event()
+    second_read = Event()
+    grocery_ids = recipes.grocery_ids
+
+    def pause_first_read(db, owner_id):
+        existing = grocery_ids(db, owner_id)
+        if not first_read.is_set():
+            first_read.set()
+            assert release_first.wait(5)
+        else:
+            second_read.set()
+        return existing
+
+    monkeypatch.setattr(recipes, "grocery_ids", pause_first_read)
+    payload = recipes.RecipeMissingToCartBase(stores=[], sync_google_tasks=False)
+
+    def add(second=False):
+        with Session(engine) as db:
+            if second:
+                second_started.set()
+                if legacy:
+                    return recipes.add_missing(db, Recipe(ingredients=["oil"]), user_id)
+            return recipes.missing_to_cart(payload, None, ["oil"], db, user_id, {}).added_to_grocery
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(add)
+            try:
+                assert first_read.wait(5)
+                second = pool.submit(add, True)
+                assert second_started.wait(5)
+                assert not second_read.wait(0.2)
+            finally:
+                release_first.set()
+            assert first.result(timeout=5) == ["oil"]
+            assert second.result(timeout=5) == []
+        with Session(engine) as db:
+            assert db.scalars(select(GroceryItem.simple_id)).all() == ["oil"]
+    finally:
+        engine.dispose()
 
 
 def test_ad_hoc_selection_normalizes_and_filters_in_selection_order(signed_in):
@@ -232,9 +290,9 @@ def test_catalog_handoffs_rank_cache_and_keep_partial_results(signed_in):
         "item_url": "https://www.azurestandard.com/shop/search/BE%2F001",
     }
     assert ranked["product_id"] > 0
-    assert fallback["item_url"] == "https://www.azurestandard.com/shop/search/olive+oil"
+    assert fallback["item_url"] == "https://www.azurestandard.com/shop/search/olive%20oil"
     assert not fallback["matched"] and fallback["product_id"] is None
-    assert remaining["item_url"] == "https://www.azurestandard.com/shop/search/salt+%2B+pepper"
+    assert remaining["item_url"] == "https://www.azurestandard.com/shop/search/salt%20%2B%20pepper"
     assert [call.args for call in azure.search.call_args_list] == [("beans",), ("olive oil",)]
 
     with session() as db:
@@ -248,7 +306,8 @@ def test_catalog_handoffs_rank_cache_and_keep_partial_results(signed_in):
 def test_unconfigured_stores_offer_search_and_cart_or_storefront_links(signed_in):
     result = post_handoff(signed_in, ingredients=["Mac & Cheese"], add_to_grocery_list=False)
     expected = [
-        ("Azure Standard", "https://www.azurestandard.com/cart", "https://www.azurestandard.com/shop/search/mac+%26+cheese"),
+        ("Azure Standard", "https://www.azurestandard.com/cart",
+         "https://www.azurestandard.com/shop/search/mac%20%26%20cheese"),
         ("Kroger", "https://www.kroger.com/cart", "https://www.kroger.com/search?query=mac+%26+cheese"),
         ("Whole Foods", "https://www.amazon.com/alm/storefront?almBrandId=VUZHIFdob2xlIEZvb2Rz",
          "https://www.amazon.com/s?k=mac+%26+cheese&i=wholefoods"),
@@ -264,3 +323,64 @@ def test_unconfigured_stores_offer_search_and_cart_or_storefront_links(signed_in
             "description": None, "price": None, "size": None, "unit_price": None, "stock_status": None,
             "item_url": item_url,
         }]
+
+
+def test_catalog_budget_stops_remaining_lookups_across_stores(signed_in, monkeypatch):
+    clock = Mock(return_value=0.0)
+    monkeypatch.setattr(recipes, "monotonic", clock)
+    catalog_match = recipes._catalog_match
+
+    def match_then_advance_clock(adapter, ingredient, deadline):
+        result = catalog_match(adapter, ingredient, deadline)
+        clock.return_value = recipes.CATALOG_LOOKUP_BUDGET_SECONDS
+        return result
+
+    monkeypatch.setattr(recipes, "_catalog_match", match_then_advance_clock)
+    azure = Mock()
+    azure.search.return_value = [match("azure_standard", "BE001", 2)]
+    kroger = Mock()
+    app.dependency_overrides[get_grocery_providers] = lambda: {"azure_standard": azure, "kroger": kroger}
+    result = post_handoff(signed_in, ingredients=["Beans", "Olive Oil"], stores=["azure_standard", "kroger"])
+
+    azure.search.assert_called_once_with("beans")
+    kroger.search.assert_not_called()
+    assert result["added_to_grocery"] == ["beans", "olive oil"]
+    azure_store, kroger_store = result["stores"]
+    for store in (azure_store, kroger_store):
+        assert not store["catalog_available"]
+        assert store["warning"] == "Catalog lookup timed out. Search for remaining items using their store links."
+    first, fallback = azure_store["items"]
+    assert first["matched"] and first["product_id"] is not None
+    assert not fallback["matched"]
+    assert fallback["item_url"] == "https://www.azurestandard.com/shop/search/olive%20oil"
+    assert not any(item["matched"] for item in kroger_store["items"])
+    assert kroger_store["items"][0]["item_url"] == "https://www.kroger.com/search?query=beans"
+
+
+def test_catalog_budget_does_not_wait_for_a_slow_in_flight_lookup(signed_in):
+    started = Event()
+    release = Event()
+    finished = Event()
+
+    def slow_search(ingredient):
+        started.set()
+        try:
+            assert release.wait(5)
+            return [match("azure_standard", "BE001", 2)]
+        finally:
+            finished.set()
+
+    azure = Mock()
+    azure.search.side_effect = slow_search
+    try:
+        with session() as db:
+            store, = recipes.store_handoffs(db, ["beans", "oil"], ["azure_standard"], {"azure_standard": azure}, 0.5)
+            assert db.scalars(select(Product)).all() == []
+        assert started.is_set() and not finished.is_set()
+        azure.search.assert_called_once_with("beans")
+        assert "timed out" in store.warning
+        assert not any(item.matched for item in store.items)
+    finally:
+        release.set()
+        if started.is_set():
+            assert finished.wait(5)
