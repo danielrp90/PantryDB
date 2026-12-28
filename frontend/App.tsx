@@ -149,7 +149,7 @@ function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
       {page === 'Grocery' && inventory('grocery')}
       {lists.data && inventory('pantry')}
       {recipesVisited && <div hidden={page !== 'Recipes'}>
-        <Recipes refreshLists={lists.refresh} isActive={page === 'Recipes'} onSchedule={(id) => {
+        <Recipes refreshLists={lists.refresh} isActive={page === 'Recipes'} onOpenAiSettings={() => changePage('Settings', true)} onSchedule={(id) => {
           changePage('Meal Planner'); setScheduleRecipe(id);
         }} />
       </div>}
