@@ -1397,6 +1397,10 @@ describe('recipes and meal planner', () => {
 
     const dialog = within(await screen.findByRole('dialog', { name: 'Review recipe' }));
     expect(api.request('/recipes', 'POST')).toBeUndefined();
+    const previewSource = dialog.getByRole('link', { name: preview.url });
+    expect(previewSource).toHaveAttribute('href', preview.url);
+    expect(previewSource).toHaveAttribute('target', '_blank');
+    expect(previewSource).toHaveAttribute('rel', 'noopener noreferrer');
     expect(dialog.getByLabelText('Ingredient 1')).toHaveValue('beans');
     expect(dialog.getByLabelText('Ingredient 1')).toHaveAccessibleDescription('2 cups of cooked beans');
     field('Recipe title', 'Weeknight Bean Bowl', dialog);
@@ -1455,6 +1459,22 @@ describe('recipes and meal planner', () => {
     expect(trigger).toHaveFocus();
   });
 
+  it.each(['http://example.com/recipe', 'not a URL'])('shows the preview source %s as plain text', async (url) => {
+    fakeApi({ routes: {
+      'GET /recipes': success([]),
+      'POST /recipes/import/preview': success({
+        name: 'Bean Bowl', url, source: 'example.com', ingredients: [], servings: null, instructions: null,
+      } satisfies RecipePreview),
+    } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Recipes' }));
+    field('Recipe URL', 'https://example.com/recipe');
+    click('Preview recipe');
+    const dialog = within(await screen.findByRole('dialog', { name: 'Review recipe' }));
+    expect(dialog.getByText(url)).toBeVisible();
+    expect(dialog.queryByRole('link', { name: url })).not.toBeInTheDocument();
+  });
+
   it('moves focus after removing an ingredient or step from the preview', async () => {
     fakeApi({ routes: {
       'GET /recipes': success([]),
@@ -1474,6 +1494,8 @@ describe('recipes and meal planner', () => {
         const button = dialog.getByRole('button', { name: `Remove ${row.toLowerCase()} ${index}` });
         button.focus();
         fireEvent.click(button);
+        expect(button).not.toBeInTheDocument();
+        expect(document.body).not.toHaveFocus();
       }
       const [first, third] = [1, 3].map((index) => dialog.getByLabelText(`${row} ${index}`));
       remove(2);

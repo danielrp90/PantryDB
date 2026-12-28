@@ -179,6 +179,8 @@ button.keep-list-load[aria-disabled="true"] { cursor: default; filter: none; opa
 .recipe-preview-heading, .recipe-preview-fields, .recipe-preview-footer { padding: .85rem 1rem; }
 .recipe-preview-heading, .recipe-preview-footer { background: var(--paper); }
 .recipe-preview-fields { overflow-y: auto; overscroll-behavior: contain; border-block: 1px solid var(--line); }
+.recipe-preview-source { display: grid; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.recipe-preview-source a { min-width: 44px; min-height: 44px; padding-block: .5rem; }
 .recipe-preview-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: .3rem .5rem; }
 .recipe-preview-hint { grid-column: 1 / -1; font-size: .85rem; }
 .recipe-preview-footer { padding-bottom: max(.85rem, env(safe-area-inset-bottom)); }

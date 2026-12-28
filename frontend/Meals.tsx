@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, errorMessage, type MealPlan, type MealSuggestion, type Recipe, type RecipeInput } from './api';
-import { RecipeUrlImport } from './RecipeImport';
+import { httpsRecipeUrl, RecipeUrlImport } from './RecipeImport';
 import { ShopMissing } from './ShopMissing';
 
 type RefreshLists = () => Promise<void>;
@@ -63,16 +63,6 @@ function RecipeDetails({ recipe }: { recipe: Recipe }) {
       <ol>{recipe.instructions.map((step, index) => <li key={index}>{step}</li>)}</ol>
     </details>}
   </>;
-}
-
-function httpsRecipeUrl(url: string | null) {
-  if (!url) return null;
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === 'https:' && !parsed.username && !parsed.password ? parsed.href : null;
-  } catch {
-    return null;
-  }
 }
 
 export function Recipes({ refreshLists, onSchedule, isActive }: {

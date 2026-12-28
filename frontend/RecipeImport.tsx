@@ -3,6 +3,16 @@ import { api, errorMessage, type RecipeInput, type RecipePreview } from './api';
 
 const maxEntries = 100;
 
+export function httpsRecipeUrl(url: string | null) {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' && !parsed.username && !parsed.password ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
 type DraftRow = { id: number; value: string; original?: string };
 
 function useDraftRows(values: Omit<DraftRow, 'id'>[]) {
@@ -43,6 +53,7 @@ export function RecipePreviewSheet({ preview, onSave, onDismiss }: {
   const [error, setError] = useState('');
   const [name, setName] = useState(preview.name);
   const [servings, setServings] = useState(preview.servings ?? '');
+  const sourceUrl = httpsRecipeUrl(preview.url);
   const ingredients = useDraftRows(preview.ingredients.map(({ name, original }) => ({ value: name, original })));
   const steps = useDraftRows((preview.instructions ?? []).map((value) => ({ value })));
 
@@ -102,6 +113,10 @@ export function RecipePreviewSheet({ preview, onSave, onDismiss }: {
           onChange={(event) => setName(event.target.value)} /></label>
         <label>Servings<input value={servings} maxLength={100} readOnly={saving}
           onChange={(event) => setServings(event.target.value)} placeholder="e.g. 4 servings" /></label>
+        {preview.url && <p className="recipe-preview-source"><strong>Source URL</strong>
+          {sourceUrl ? <a href={sourceUrl} target="_blank" rel="noopener noreferrer">{preview.url}</a>
+            : <span>{preview.url}</span>}
+        </p>}
         <fieldset className="stack">
           <legend>Ingredients</legend>
           <p className="muted">Use pantry-friendly ingredient names. The original text is shown for reference.</p>
