@@ -285,7 +285,9 @@ Foods storefront. One link adds nothing to a cart. Search results carry
 `regular_price`, `sale_price` with `sale_quantity`, and `prime_price` with
 `prime_quantity` (totals for that quantity). `price` is the single-item,
 non-Prime price. Only `price`, `size`, and `unit_price` are cached. Weighed
-items are priced per unit with a size such as `1 lb`. The search reports no
+items are priced per unit with a size such as `1 lb`. `size` and `unit_price`
+are null when a title does not say whether its amount is one item or the whole
+pack, and bag or container capacity is never read as the amount sold. The search reports no
 stock, so the status is `UNKNOWN`.
 
 The runtime grocery adapters live in [`app/grocery_providers.py`](app/grocery_providers.py).

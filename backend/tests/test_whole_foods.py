@@ -85,7 +85,7 @@ def test_unusable_rows_and_fields(mock_http):
     ("Italian Soda, 11.2 Fl Oz, 4 Pack", "4 x 11.2 Fl Oz"),
     ("Sparkling Water, 12 Fl Oz (pack of 12)", "12 x 12 Fl Oz"),
     ("Protein Bars, 1.98-Ounce Bars, (Pack of 5)", "5 x 1.98 Ounce Bars"),
-    ("Vegan Protein Bars (2.3 Ounce Bars, 12 Count)", "12 x 2.3 Ounce Bars"),
+    ("Vegan Protein Bars (2.3 Ounce Bars, 12 Count)", None),
     ("Sparkling Water 8pk, 8 x 12 FZ", "8 x 12 FZ"),
     ("Sparkling Water 8pk 8 x 12 FZ", "8 x 12 FZ"),
     ("Sparkling Water 8pk, 8 X 12 FZ", "8 X 12 FZ"),
@@ -94,13 +94,27 @@ def test_unusable_rows_and_fields(mock_http):
     ("Orange Juice Multipack, 1 Count, 8 FZ, 6 Count", "6 x 8 FZ"),
     ("Sparkling Water, 12 FZ Cans, 8 Count", "8 x 12 FZ Cans"),
     ("Sparkling Water 8ct, 12 FZ", "8 x 12 FZ"),
-    ("Granola Bars 6 Count, 5.1 OZ", "5.1 OZ"),
-    ("Strawberry Yogurt 4 Pack, 21.2 OZ", "21.2 OZ"),
-    ("Drinkable Yogurt 4 Pack, 24 FZ", "24 FZ"),
-    ("Organic Whole Milk 6pk, 48 FZ", "48 FZ"),
-    ("Almond Flour Crackers 6 Pack, 4.9 OZ", "4.9 OZ"),
+    ("Granola Bars 6 Count, 5.1 OZ", None),
+    ("Strawberry Yogurt 4 Pack, 21.2 OZ", None),
+    ("Drinkable Yogurt 4 Pack, 24 FZ", None),
+    ("Organic Whole Milk 6pk, 48 FZ", None),
+    ("Almond Flour Crackers 6 Pack, 4.9 OZ", None),
     ("Orange Juice Multipack, 8 FZ", None),
     ("Cream Soda, 4-pack", None),
+    ("Protein Bars 12 Count, 1.8 OZ", None),
+    ("Greek Yogurt 4 Pack, 5.3 OZ", None),
+    ("Almond Milk 6pk, 8 FZ", None),
+    ("Petit Pot Pudding, 8 Ounce, 2 Pack", None),
+    ("Cheese Pizza Twin Pack, 25 OZ", None),
+    ("Paper Towels 6ct, 110 CT", None),
+    ("Fruit Gummies 4 Pack, 10 CT", None),
+    ("Vitamin D3 60 Count, 60 CT", "60 CT"),
+    ("Large Grade A Eggs, 12 CT", "12 CT"),
+    ("Soda, 12 FZ, 6 Cans", "6 x 12 FZ"),
+    ("Trash Bags 30GL, 35 CT", "35 CT"),
+    ("Tall Kitchen Bags, 13 Gallon, 45 CT", "45 CT"),
+    ("Freezer Bags 1 QT", None),
+    ("Compostable Cups, 16 FZ, 20 CT", "20 CT"),
 ])
 def test_multipack_sizes(mock_http, name, size):
     mock_http(results({"name": name, "slug": "item-b07d7byq61", "regularPrice": 9.6}))
@@ -130,6 +144,13 @@ def test_size_formats(mock_http, name, size, unit, unit_price):
 
     assert (match.size, match.size_unit) == (size, unit)
     assert match.unit_price == (Decimal(unit_price) if unit_price else None)
+
+
+def test_bag_capacity_is_priced_per_bag(mock_http):
+    mock_http(results({"name": "Trash Bags 30GL, 35 CT", "slug": "bags-b07d7byq61", "regularPrice": 11.29}))
+    [match] = providers.WholeFoodsProvider("10031").search("bags")
+
+    assert (match.size_unit, match.unit_price) == ("ct", Decimal("0.322571"))
 
 
 def test_multipack_unit_price_covers_every_container(mock_http):

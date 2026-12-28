@@ -20,8 +20,15 @@ _AZURE_CATEGORY_TTL = 3600
 # The search endpoint answers HTTP 500 above this.
 _WHOLE_FOODS_MAX_LIMIT = 60
 _PACK_OF = re.compile(r"\bpack of (\d+)\b", re.IGNORECASE)
-_PACK = re.compile(r"\b(\d+)\s*-?\s*(?:pk|pack)\b", re.IGNORECASE)
-_COUNT = re.compile(r"\b(\d+)\s*-?\s*(?:count|ct)\b", re.IGNORECASE)
+_PACK = re.compile(
+    r"\b(\d+)\s*-?\s*(?:pk|packs?|count|ct|cans|bottles|bars|pouches|cups)\b", re.IGNORECASE,
+)
+_UNKNOWN_PACK = re.compile(r"\b(?:multi|twin|two)[ -]?pack\b", re.IGNORECASE)
+# On these, a volume is how much the product holds, not how much is sold.
+_CAPACITY = re.compile(
+    r"\b(?:trash|garbage|bags?|liners?|containers?|(?:paper|plastic|party|compostable) cups?)\b",
+    re.IGNORECASE,
+)
 _MULTIPLIED = re.compile(r"\d+(?:\s*[x×]|\s+/\s)", re.IGNORECASE)
 _DAIRY = re.compile(r"\b(?:milk|yogurt)\b", re.IGNORECASE)
 _NUTRIENT = re.compile(r"\b(?:protein|sugar|fiber|carbs?|caffeine|fat)\b", re.IGNORECASE)
@@ -347,25 +354,35 @@ def _whole_foods_size(product, name):
         if not _size_unit(part):
             trailing = _TRAILING_SIZE.search(part)
             part = trailing[0] if trailing else ""
-        if _size_unit(part):
+        unit = _size_unit(part)
+        if unit and not (unit == "fl oz" and _CAPACITY.search(head)):
             sizes.append(part)
     if not sizes:
         return None
     # A weight or volume says more than a trailing "1 Count".
     size = next((part for part in reversed(sizes) if _size_unit(part) != "ct"), sizes[-1])
-    pack = _PACK_OF.search(head)
-    if not pack and size.lower().endswith("bars"):
-        pack = _COUNT.search(head)
-    # "Pack of N" lists one item's size, as do drinks sold as "Npk" or "N Count". Dry goods and
-    # dairy multipacks list the total.
-    if not pack and _size_unit(size) == "fl oz" and not _DAIRY.search(head):
-        counts = (match for regex in (_PACK, _COUNT) for match in regex.finditer(head))
-        pack = next((match for match in counts if int(match[1]) >= 2), None)
-        if not pack and "multipack" in head.lower() and not _MULTIPLIED.match(size):
+    if not _MULTIPLIED.match(size):
+        count = _whole_foods_pack(head, size)
+        if count is None:
             return None
-    if pack and int(pack[1]) > 1 and not _MULTIPLIED.match(size):
-        size = f"{int(pack[1])} x {size}"
+        if count > 1:
+            size = f"{count} x {size}"
     return size if len(size) <= 80 and _size_unit(size) else None
+
+
+def _whole_foods_pack(head, size):
+    """Return how many of `size` are sold, or None when the title does not say."""
+    if pack_of := _PACK_OF.search(head):
+        return int(pack_of[1])
+    amount, unit = _size_amount(size)
+    counts = {int(match[1]) for match in _PACK.finditer(head) if int(match[1]) >= 2}
+    if unit == "ct":
+        counts.discard(amount)
+    # Drinks list one container's volume. Weights, counts and dairy volumes are
+    # listed per item on some products and as the pack total on others.
+    if unit == "fl oz" and len(counts) == 1 and not _DAIRY.search(head):
+        return counts.pop()
+    return None if counts or _UNKNOWN_PACK.search(head) else 1
 
 
 def _whole_foods_match(product):
