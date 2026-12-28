@@ -2,6 +2,8 @@ export type Decimal = string | number;
 export type ListName = 'grocery' | 'pantry';
 export type Provider = 'azure_standard' | 'kroger';
 export const storeNames: Record<Provider, string> = { azure_standard: 'Azure Standard', kroger: 'Kroger' };
+export type StoreName = Provider | 'whole_foods' | 'walmart';
+export const allStoreNames: Record<StoreName, string> = { ...storeNames, whole_foods: 'Whole Foods', walmart: 'Walmart' };
 
 export type User = { id: number; name: string; email: string };
 export type SetupProvider = Provider | 'themealdb' | 'ollama' | 'keep' | 'google_tasks';
@@ -62,6 +64,10 @@ export type ItemInput = {
   size: string | null; unit_price: Decimal | null;
 };
 export type Item = ItemInput & { id: number; simple_id: string; product_id: number | null };
+export type PhotoScanMode = 'pantry' | 'receipt';
+export type ScannedItem = { name: string; quantity: Decimal; unit: string | null; category: string };
+export type PhotoScanResponse = { items: ScannedItem[] };
+export type BulkPantryItemInput = { name: string; quantity?: Decimal; unit?: string | null; category?: string };
 export type GrocerySummary = {
   estimated_total: Decimal; categories: Record<string, Decimal>; unpriced_items: number;
 };
@@ -75,6 +81,24 @@ export type MealSuggestion = { name: string; ingredients: string[]; reason: stri
 export type RecipeInput = { name: string; source?: string; url?: string | null; ingredients: string[] };
 export type Recipe = Required<RecipeInput> & {
   id: number | null; score: number; found_ingredients: string[]; missing_ingredients: string[];
+};
+export type RecipeMissingToCartRequest = {
+  selected_ingredients: string[]; add_to_grocery_list: boolean; sync_google_tasks: boolean; stores: StoreName[];
+};
+export type RecipeStoreItem = {
+  ingredient: string; matched: boolean; product_id: number | null; provider_product_id: string | null;
+  description: string | null; price: Decimal | null; size: string | null; unit_price: Decimal | null;
+  stock_status: string | null; item_url: string;
+};
+export type RecipeMissingToCartResult = {
+  recipe_id: number | null; recipe_name: string | null;
+  found_ingredients: string[]; missing_ingredients: string[]; selected_ingredients: string[];
+  added_to_grocery: string[]; already_in_grocery: string[];
+  google_tasks_sync: { status: 'synced' | 'not_configured' | 'skipped' | 'failed'; message: string | null };
+  stores: Array<{
+    store: StoreName; display_name: string; catalog_available: boolean;
+    action_type: 'cart_deep_link' | 'item_links'; cart_url: string; warning: string | null; items: RecipeStoreItem[];
+  }>;
 };
 export type MealPlan = { id: number; scheduled_date: string; recipe: Recipe };
 export type KeepLists = { pantry: string; grocery: string; mains: string };
@@ -95,7 +119,7 @@ export type GoogleTasksRemoteListsResponse = { lists: GoogleTasksRemoteList[] };
 export type GoogleTasksSyncResult = { status: 'synced' | 'not_configured'; message: string; last_synced_at: string | null };
 
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly code?: string) {
     super(message);
   }
 }
@@ -104,11 +128,16 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
   const response = await fetch('/api' + path, {
     method,
     credentials: 'include',
-    ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    ...(body instanceof FormData ? { body }
+      : body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   });
   if (!response.ok) {
     const error = await response.json().catch(() => null);
     const detail: unknown = error?.detail;
+    if (detail && typeof detail === 'object' && 'message' in detail) {
+      const code = 'code' in detail && typeof detail.code === 'string' ? detail.code : undefined;
+      throw new ApiError(response.status, String(detail.message), code);
+    }
     const message = typeof detail === 'string' ? detail
       : Array.isArray(detail) ? detail.map(({ loc, msg }) => [loc?.at(-1), msg].filter(Boolean).join(': ')).join('; ')
         : `Request failed (${response.status}).`;

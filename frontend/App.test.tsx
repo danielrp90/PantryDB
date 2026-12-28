@@ -1,8 +1,8 @@
 import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { App } from './App';
-import type { BootstrapResponse, GoogleTasksConfig, Item, ItemInput, ListName, MealPlan, Product, ProviderCheck, Recipe, RuntimeConfig, SetupCredentials, SetupProvider, SetupStatus } from './api';
+import type { BootstrapResponse, GoogleTasksConfig, Item, ItemInput, ListName, MealPlan, Product, ProviderCheck, Recipe, RecipeMissingToCartResult, RuntimeConfig, SetupCredentials, SetupProvider, SetupStatus } from './api';
 
 const user = { id: 9, name: 'Demo User', email: 'user@example.com' };
 const item = (id: number, name: string, fields: Partial<Item> = {}): Item => ({
@@ -56,6 +56,7 @@ type Reply = [status: number, data?: unknown];
 type Handler = (body: unknown) => Reply | Promise<Reply>;
 const success = (value: unknown): Handler => () => [200, value];
 const unavailable: Handler = () => [503, { detail: 'Not configured' }];
+const requestBody = ({ body }: RequestInit) => body instanceof FormData ? body : body ? JSON.parse(String(body)) : undefined;
 
 function deferredReply() {
   let respond!: (reply: Reply) => void;
@@ -71,7 +72,7 @@ function fakeApi(options: { signedIn?: boolean; grocery?: Item[]; pantry?: Item[
     expect(request.credentials).toBe('include');
     const path = url.replace(/^\/api/, '');
     const method = request.method ?? 'GET';
-    const body = request.body ? JSON.parse(String(request.body)) : undefined;
+    const body = requestBody(request);
     const reply = (status: number, data?: unknown) => new Response(data === undefined ? null : JSON.stringify(data), { status });
     const handler = options.routes?.[method + ' ' + path];
     if (handler) return reply(...await handler(body));
@@ -127,8 +128,9 @@ function fakeApi(options: { signedIn?: boolean; grocery?: Item[]; pantry?: Item[
   return {
     request(url: string, method: string) {
       const entry = fetcher.mock.calls.find(([path, request]) => path === '/api' + url && request.method === method);
-      return entry && { body: entry[1].body ? JSON.parse(String(entry[1].body)) : undefined };
+      return entry && { body: requestBody(entry[1]) };
     },
+    fetcher,
   };
 }
 
@@ -154,6 +156,207 @@ async function renameGroceryItem(from: string, to: string) {
   await screen.findByRole('article', { name: to });
   selectPage(/^Decisions/);
 }
+
+describe('pantry photo scanner', () => {
+  const photo = new File(['photo bytes'], 'pantry.jpg', { type: 'image/jpeg' });
+  const scannerRoutes = {
+    'GET /setup/status': success(setupStatus),
+    'GET /setup/credentials': success(credentialStatus),
+    'GET /settings/grocery-provider': success({ provider: 'azure_standard' }),
+    'GET /sync/keep/config': success(keepConfig),
+  };
+
+  async function openScanner() {
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Cart Decisions' });
+    selectPage('Pantry');
+    const entry = screen.getByRole('button', { name: 'Scan Photo' });
+    expect(entry).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(entry);
+    return within(screen.getByRole('region', { name: 'Pantry photo scanner' }));
+  }
+
+  it('scans a receipt, edits and selects items, then bulk saves and refreshes the pantry', async () => {
+    const scan = deferredReply();
+    const save = deferredReply();
+    const pantry = vi.fn<Handler>().mockReturnValueOnce([200, []]).mockReturnValue([200, [item(100, 'Oat milk')]]);
+    const api = fakeApi({ routes: {
+      'POST /pantry/scan-photo': scan.handler, 'POST /pantry/bulk': save.handler, 'GET /pantry': pantry,
+    } });
+    await openScanner();
+    selectPage('Grocery');
+    expect(screen.queryByRole('button', { name: 'Scan Photo' })).not.toBeInTheDocument();
+    selectPage('Pantry');
+    expect(screen.getByRole('button', { name: 'Scan Photo' })).toHaveAttribute('aria-expanded', 'true');
+    const scanner = within(screen.getByRole('region', { name: 'Pantry photo scanner' }));
+    expect(scanner.getByText(/sends the photo to your configured AI provider.*third-party service.*does not store the photo/i))
+      .toBeVisible();
+    expect(scanner.getByRole('button', { name: 'Fridge / Pantry' })).toHaveAttribute('aria-pressed', 'true');
+    const receipt = scanner.getByRole('button', { name: 'Receipt' });
+    fireEvent.click(receipt);
+    expect(receipt).toHaveAttribute('aria-pressed', 'true');
+    expect(scanner.getByRole('button', { name: 'Fridge / Pantry' })).toHaveAttribute('aria-pressed', 'false');
+    const input = scanner.getByLabelText('Take photo');
+    expect(input).toHaveAttribute('accept', 'image/jpeg,image/png,image/webp');
+    expect(input).toHaveAttribute('capture', 'environment');
+    const scanButton = scanner.getByRole('button', { name: 'Scan for items' });
+    expect(scanButton).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.change(input, { target: { files: [photo] } });
+    scanButton.focus();
+    fireEvent.click(scanButton);
+    expect(scanButton).toHaveFocus();
+    expect(scanButton).not.toBeDisabled();
+    expect(scanButton).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(scanButton);
+    expect(scan.handler).toHaveBeenCalledTimes(1);
+    const request = api.request('/pantry/scan-photo', 'POST');
+    expect(api.fetcher.mock.calls.find(([path]) => path === '/api/pantry/scan-photo')?.[1].headers).toBeUndefined();
+    expect(request?.body).toBeInstanceOf(FormData);
+    expect(request?.body.get('mode')).toBe('receipt');
+    expect(request?.body.get('image')).toBe(photo);
+    await act(async () => scan.respond([200, { items: [
+      { name: 'Milk', quantity: '1', unit: null, category: 'Dairy' },
+      { name: 'Eggs', quantity: 1, unit: 'dozen', category: 'Dairy' },
+      { name: 'Bananas', quantity: 3, unit: null, category: 'Produce' },
+    ] }]));
+
+    const first = within(scanner.getByRole('group', { name: 'Item 1' }));
+    expect(first.getByRole('checkbox', { name: 'Include item' })).toBeChecked();
+    field('Item name', ' Oat milk ', first);
+    field('Quantity', '2.5', first);
+    field('Unit', ' 1 L ', first);
+    field('Category', ' Drinks ', first);
+    fireEvent.click(within(scanner.getByRole('group', { name: 'Item 2' })).getByRole('checkbox'));
+    click('Remove item 3: Bananas');
+    expect(scanner.queryByDisplayValue('Bananas')).not.toBeInTheDocument();
+    click('Add missed item');
+    field('Item name', 'Rice', within(scanner.getByRole('group', { name: 'Item 3' })));
+    const saveButton = scanner.getByRole('button', { name: 'Add Selected to Pantry' });
+    saveButton.focus();
+    fireEvent.click(saveButton);
+    expect(saveButton).toHaveFocus();
+    expect(saveButton).not.toBeDisabled();
+    expect(saveButton).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(saveButton);
+    expect(save.handler).toHaveBeenCalledTimes(1);
+    expect(save.handler).toHaveBeenCalledWith({ items: [
+      { name: 'Oat milk', quantity: '2.5', unit: '1 L', category: 'Drinks' },
+      { name: 'Rice', quantity: '1', unit: null, category: 'Uncategorized' },
+    ] });
+    await act(async () => save.respond([201, [item(100, 'Oat milk'), item(101, 'Rice')]]));
+    expect(await screen.findByRole('article', { name: 'Oat milk' })).toBeInTheDocument();
+    expect(pantry).toHaveBeenCalledTimes(2);
+    expect(scanner.getByRole('status')).toHaveTextContent('Added 2 items to your pantry.');
+    expect(scanner.getByRole('status')).toHaveFocus();
+  });
+
+  it.each(['Take photo', 'Choose from gallery'])('clears a pending file from %s but preserves an edited review across tabs', async (picker) => {
+    const scan = vi.fn(success({ items: [
+      { name: 'Milk', quantity: '1', unit: null, category: 'Dairy' },
+      { name: 'Milk', quantity: '2', unit: null, category: 'Dairy' },
+    ] }));
+    fakeApi({ routes: { 'POST /pantry/scan-photo': scan } });
+    const scanner = await openScanner();
+    fireEvent.change(scanner.getByLabelText('Take photo'), { target: { files: [photo] } });
+    click('Scan for items');
+    const review = within(await scanner.findByRole('region', { name: 'Review scanned items' }));
+    expect(review.getByRole('button', { name: 'Remove item 1: Milk' })).toBeVisible();
+    expect(review.getByRole('button', { name: 'Remove item 2: Milk' })).toBeVisible();
+    field('Item name', 'Oat milk', within(review.getByRole('group', { name: 'Item 1' })));
+    fireEvent.change(scanner.getByLabelText(picker), { target: { files: [photo] } });
+    expect(scanner.getByRole('button', { name: 'Scan for items' })).toHaveAttribute('aria-disabled', 'false');
+    selectPage('Grocery');
+    expect(screen.queryByRole('region', { name: 'Review scanned items' })).not.toBeInTheDocument();
+    selectPage('Pantry');
+    const reopened = within(screen.getByRole('region', { name: 'Pantry photo scanner' }));
+    expect(within(reopened.getByRole('group', { name: 'Item 1' })).getByLabelText('Item name'))
+      .toHaveValue('Oat milk');
+    expect(reopened.getByLabelText('Take photo')).toHaveValue('');
+    expect(reopened.getByLabelText('Choose from gallery')).toHaveValue('');
+    expect(reopened.getByRole('button', { name: 'Scan for items' })).toHaveAttribute('aria-disabled', 'true');
+    click('Scan for items');
+    expect(scan).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['Take photo', new File(['gif'], 'photo.gif', { type: 'image/gif' }), 'Choose a JPEG, PNG, or WebP photo.'],
+    ['Choose from gallery', new File([new Uint8Array(10 * 1024 * 1024 + 1)], 'large.webp', { type: 'image/webp' }),
+      'Choose a photo that is 10 MiB or smaller.'],
+  ])('rejects an invalid file selected with %s before uploading', async (picker, file, message) => {
+    const scan = vi.fn(success({ items: [] }));
+    const api = fakeApi({ routes: { 'POST /pantry/scan-photo': scan } });
+    const scanner = await openScanner();
+    fireEvent.change(scanner.getByLabelText('Take photo'), { target: { files: [photo] } });
+    fireEvent.change(scanner.getByLabelText(picker), { target: { files: [file] } });
+    expect(scanner.getByRole('alert')).toHaveTextContent(message);
+    expect(scanner.getByRole('button', { name: 'Scan for items' })).toHaveAttribute('aria-disabled', 'true');
+    click('Scan for items');
+    expect(api.request('/pantry/scan-photo', 'POST')).toBeUndefined();
+    fireEvent.change(scanner.getByLabelText('Choose from gallery'), { target: {
+      files: [new File([new Uint8Array(10 * 1024 * 1024)], 'limit.png', { type: 'image/png' })],
+    } });
+    expect(scanner.queryByRole('alert')).not.toBeInTheDocument();
+    click('Scan for items');
+    expect(await scanner.findByRole('status')).toHaveTextContent('No items to review');
+    expect(scan).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows a missed item after an empty scan and preserves edits when bulk save fails', async () => {
+    const scan = vi.fn(success({ items: [] }));
+    const save = vi.fn<Handler>().mockReturnValue([422, { detail: [{ loc: ['body', 'quantity'], msg: 'Invalid quantity' }] }]);
+    fakeApi({ routes: { 'POST /pantry/scan-photo': scan, 'POST /pantry/bulk': save } });
+    const scanner = await openScanner();
+    const gallery = scanner.getByLabelText('Choose from gallery');
+    expect(gallery).toHaveAttribute('accept', 'image/jpeg,image/png,image/webp');
+    expect(gallery).not.toHaveAttribute('capture');
+    fireEvent.change(gallery, { target: { files: [photo] } });
+    click('Scan for items');
+    expect(await scanner.findByRole('status')).toHaveTextContent('No items to review');
+    expect(scan.mock.calls[0][0]).toBeInstanceOf(FormData);
+    expect((scan.mock.calls[0][0] as FormData).get('mode')).toBe('pantry');
+    expect((scan.mock.calls[0][0] as FormData).get('image')).toBe(photo);
+    expect(gallery).toHaveValue('');
+    expect(scanner.getByRole('button', { name: 'Scan for items' })).toHaveAttribute('aria-disabled', 'true');
+    const addSelected = scanner.getByRole('button', { name: 'Add Selected to Pantry' });
+    expect(addSelected).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(addSelected);
+    expect(save).not.toHaveBeenCalled();
+    click('Add missed item');
+    fireEvent.click(addSelected);
+    expect(scanner.getByRole('alert')).toHaveTextContent('Each selected item needs a name');
+    expect(save).not.toHaveBeenCalled();
+    const missed = within(scanner.getByRole('group', { name: 'Item 1' }));
+    field('Item name', 'Tomatoes', missed);
+    fireEvent.click(addSelected);
+    await waitFor(() => expect(scanner.getByRole('alert')).toHaveTextContent('quantity: Invalid quantity'));
+    expect(missed.getByLabelText('Item name')).toHaveValue('Tomatoes');
+  });
+
+  it.each([
+    [503, 'ai_not_configured', 'Set up a vision provider first.'],
+    [409, 'vision_not_supported', 'This model does not support images.'],
+    [413, 'image_too_large', 'The image exceeds 10 MiB.'],
+    [415, 'unsupported_image', 'Choose a JPEG, PNG, or WebP image.'],
+    [422, 'invalid_upload', 'The photo could not be read.'],
+    [502, 'ai_provider_unavailable', 'The provider could not scan the image.'],
+  ])('shows the structured %s photo scan error', async (status, code, message) => {
+    fakeApi({ routes: { ...scannerRoutes, 'POST /pantry/scan-photo': () => [status, { detail: { code, message } }] } });
+    const scanner = await openScanner();
+    fireEvent.change(scanner.getByLabelText('Take photo'), { target: { files: [photo] } });
+    click('Scan for items');
+    const alert = await scanner.findByRole('alert');
+    expect(alert).toHaveTextContent(message);
+    if (status === 503) {
+      expect(alert).toHaveTextContent(/Gemini.*Groq.*OpenRouter/);
+      click('Open AI Settings');
+      expect(await screen.findByRole('heading', { name: 'AI setup' })).toHaveFocus();
+      expect(screen.getByRole('link', { name: 'Read the photo scanning setup guide' }))
+        .toHaveAttribute('href', expect.stringContaining('#pantry-photo-scanning'));
+    } else {
+      expect(scanner.queryByRole('button', { name: 'Open AI Settings' })).not.toBeInTheDocument();
+    }
+  });
+});
 
 describe('sign-in gate', () => {
   it('requires sign-in, supports demo login and signs out', async () => {
@@ -951,6 +1154,194 @@ const recipe: Recipe = {
   id: 17, name: 'Rice Bowl', source: 'Custom', url: null, score: 0.5,
   ingredients: ['rice', 'peas'], found_ingredients: ['rice'], missing_ingredients: ['peas'],
 };
+
+describe('shopping for missing recipe ingredients', () => {
+  const allStores = ['azure_standard', 'kroger', 'whole_foods', 'walmart'];
+  const result: RecipeMissingToCartResult = {
+    recipe_id: 17, recipe_name: recipe.name, found_ingredients: ['rice'],
+    missing_ingredients: ['peas', 'carrots', 'onions'], selected_ingredients: ['peas', 'carrots'],
+    added_to_grocery: ['peas'], already_in_grocery: ['carrots'],
+    google_tasks_sync: { status: 'skipped', message: 'Sync was not requested.' },
+    stores: [
+      { store: 'azure_standard', display_name: 'Azure Standard', catalog_available: true,
+        action_type: 'cart_deep_link', cart_url: 'https://www.azurestandard.com/cart', warning: null, items: [] },
+      { store: 'kroger', display_name: 'Kroger', catalog_available: true, action_type: 'item_links',
+        cart_url: 'https://www.kroger.com/cart', warning: 'Some items require a store search.', items: [
+          { ingredient: 'peas', matched: true, product_id: 3, provider_product_id: '123',
+            description: 'Frozen peas', price: '2.49', size: '16 oz', unit_price: null,
+            stock_status: 'IN_STOCK', item_url: 'https://www.kroger.com/p/123' },
+          { ingredient: 'carrots', matched: false, product_id: null, provider_product_id: null,
+            description: null, price: null, size: null, unit_price: null, stock_status: null,
+            item_url: 'https://www.kroger.com/search?query=carrots' },
+        ] },
+    ],
+  };
+  const dialogMethods = {
+    showModal(this: HTMLDialogElement) { this.open = true; },
+    close(this: HTMLDialogElement) { this.open = false; },
+  };
+  beforeAll(() => {
+    for (const [name, method] of Object.entries(dialogMethods)) {
+      Object.defineProperty(HTMLDialogElement.prototype, name, { configurable: true, value: method });
+    }
+  });
+  afterAll(() => {
+    for (const name of Object.keys(dialogMethods)) Reflect.deleteProperty(HTMLDialogElement.prototype, name);
+  });
+
+  async function openShop(name: string) {
+    fireEvent.click(await screen.findByRole('button', { name: `Shop missing ingredients for ${name}` }));
+    return within(screen.getByRole('dialog', { name: 'Shop Missing' }));
+  }
+
+  it('shops selected missing ingredients for a saved recipe and refreshes the grocery list', async () => {
+    const pending = deferredReply();
+    let added = false;
+    const grocery = vi.fn<Handler>(() => [200, added ? [item(42, 'Peas')] : []]);
+    const saved = { ...recipe, ingredients: ['rice', 'peas', 'carrots', 'onions'], missing_ingredients: result.missing_ingredients };
+    const requests = fakeApi({ routes: {
+      'GET /recipes': success([saved]), 'GET /grocery': grocery, 'POST /recipes/17/missing-to-cart': pending.handler,
+    } });
+    render(<App />);
+    await screen.findByRole('navigation');
+    selectPage('Recipes');
+    const shop = await openShop(recipe.name);
+    expect(shop.getByText('rice')).toBeVisible();
+    for (const name of ['peas', 'carrots', 'onions', 'Add to Grocery List', 'Sync to Google Tasks']) {
+      expect(shop.getByRole('checkbox', { name })).toBeChecked();
+    }
+    fireEvent.click(shop.getByRole('checkbox', { name: 'onions' }));
+    fireEvent.click(shop.getByRole('checkbox', { name: 'Sync to Google Tasks' }));
+    for (const name of ['Azure Standard', 'Kroger', 'Whole Foods', 'Walmart']) {
+      expect(shop.getByRole('button', { name })).toHaveAttribute('aria-pressed', 'true');
+    }
+    fireEvent.click(shop.getByRole('button', { name: 'Whole Foods' }));
+    fireEvent.click(shop.getByRole('button', { name: 'Walmart' }));
+    const submit = shop.getByRole('button', { name: 'Add Missing to List & Carts' });
+    submit.focus();
+    fireEvent.click(submit);
+    expect(submit).toHaveFocus();
+    expect(submit).toBeEnabled();
+    expect(submit).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(submit);
+    expect(pending.handler).toHaveBeenCalledTimes(1);
+    expect(requests.request('/recipes/17/missing-to-cart', 'POST')?.body).toEqual({
+      selected_ingredients: ['peas', 'carrots'], add_to_grocery_list: true, sync_google_tasks: false,
+      stores: ['azure_standard', 'kroger'],
+    });
+    added = true;
+    await act(async () => pending.respond([200, result]));
+    expect(shop.getByText('Added to Grocery List: 1').parentElement).toHaveTextContent('peas');
+    expect(shop.getByText('Already in Grocery List: 1').parentElement).toHaveTextContent('carrots');
+    expect(shop.getByText('Google Tasks: Skipped').parentElement).toHaveTextContent('Sync was not requested.');
+    expect(shop.getByRole('link', { name: 'Open Cart' })).toHaveAttribute('href', result.stores[0].cart_url);
+    expect(shop.getByRole('link', { name: 'Frozen peas' })).toHaveAttribute('href', result.stores[1].items[0].item_url);
+    expect(shop.getByRole('link', { name: 'Search for carrots' })).toHaveAttribute('href', result.stores[1].items[1].item_url);
+    expect(shop.getByText('$2.49 · 16 oz')).toBeVisible();
+    expect(shop.getByText('Some items require a store search.')).toBeVisible();
+    fireEvent.click(shop.getByRole('button', { name: 'Close' }));
+    selectPage('Grocery');
+    expect(await screen.findByRole('article', { name: 'Peas' })).toBeVisible();
+  });
+
+  it.each(['http://example.com', 'javascript:void(0)', 'data:text/plain,example', 'not a URL'])(
+    'renders only HTTPS links when a cart and item use %s', async (unsafeUrl) => {
+      const [cart, items] = result.stores;
+      const [matched, unmatched] = items.items;
+      fakeApi({ routes: {
+        'GET /recipes': success([recipe]),
+        'POST /recipes/17/missing-to-cart': success({
+          ...result, added_to_grocery: [], stores: [
+            cart,
+            { ...cart, store: 'walmart', display_name: 'Walmart', cart_url: unsafeUrl },
+            { ...items, items: [matched, { ...unmatched, item_url: unsafeUrl }] },
+          ],
+        }),
+      } });
+      render(<App />);
+      await screen.findByRole('navigation');
+      selectPage('Recipes');
+      const shop = await openShop(recipe.name);
+      fireEvent.click(shop.getByRole('button', { name: 'Add Missing to List & Carts' }));
+      const cartLink = await shop.findByRole('link', { name: 'Open Cart' });
+      const itemLink = shop.getByRole('link', { name: 'Frozen peas' });
+      expect(shop.getAllByRole('link')).toEqual([cartLink, itemLink]);
+      expect(cartLink).toHaveAttribute('href', cart.cart_url);
+      expect(itemLink).toHaveAttribute('href', matched.item_url);
+      for (const link of [cartLink, itemLink]) {
+        expect(link).toHaveAttribute('target', '_blank');
+        expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+      }
+      expect(shop.getByText('Cart link unavailable.')).toBeVisible();
+      expect(shop.getByText('carrots', { selector: 'li span' })).toBeVisible();
+    },
+  );
+
+  it('shops from an unsaved recipe search and skips the refresh when nothing was added', async () => {
+    const grocery = vi.fn(success([]));
+    const external = { ...recipe, id: null, name: 'External Rice Bowl', source: 'TheMealDB' };
+    const requests = fakeApi({ routes: {
+      'GET /recipes': success([]), 'GET /grocery': grocery,
+      'GET /recipes/search?q=rice': success({ recipes: [external], warning: null }),
+      'POST /recipes/missing-to-cart': success({
+        ...result, recipe_id: null, recipe_name: null, selected_ingredients: ['peas'],
+        added_to_grocery: [], already_in_grocery: [], stores: [],
+      }),
+    } });
+    render(<App />);
+    await screen.findByRole('navigation');
+    selectPage('Recipes');
+    field('Search recipes', 'rice');
+    click('Search');
+    const shop = await openShop(external.name);
+    const loadCount = grocery.mock.calls.length;
+    fireEvent.click(shop.getByRole('checkbox', { name: 'Add to Grocery List' }));
+    fireEvent.click(shop.getByRole('button', { name: 'Add Missing to List & Carts' }));
+    expect(await shop.findByText('Added to Grocery List: 0')).toBeVisible();
+    expect(requests.request('/recipes/missing-to-cart', 'POST')?.body).toEqual({
+      ingredients: ['rice', 'peas'], selected_ingredients: ['peas'],
+      add_to_grocery_list: false, sync_google_tasks: true, stores: allStores,
+    });
+    expect(grocery).toHaveBeenCalledTimes(loadCount);
+  });
+
+  it('explains an empty ingredient selection and supports dismissal with Escape', async () => {
+    const complete = { ...recipe, id: 18, name: 'All on hand', found_ingredients: recipe.ingredients, missing_ingredients: [] };
+    const post = vi.fn(success(result));
+    fakeApi({ routes: { 'GET /recipes': success([recipe, complete]), 'POST /recipes/17/missing-to-cart': post } });
+    render(<App />);
+    await screen.findByRole('navigation');
+    selectPage('Recipes');
+    const empty = await openShop(complete.name);
+    expect(empty.getByText('No missing ingredients.')).toBeVisible();
+    expect(empty.queryByRole('button', { name: 'Add Missing to List & Carts' })).not.toBeInTheDocument();
+    fireEvent(screen.getByRole('dialog'), new Event('cancel', { cancelable: true }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    const shop = await openShop(recipe.name);
+    fireEvent.click(shop.getByRole('checkbox', { name: 'peas' }));
+    expect(shop.getByText('Select at least one missing ingredient.')).toBeVisible();
+    const submit = shop.getByRole('button', { name: 'Add Missing to List & Carts' });
+    expect(submit).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(submit);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('shows the API error detail and allows retrying', async () => {
+    fakeApi({ routes: {
+      'GET /recipes': success([recipe]),
+      'POST /recipes/17/missing-to-cart': () => [503, { detail: 'Store handoff is temporarily unavailable.' }],
+    } });
+    render(<App />);
+    await screen.findByRole('navigation');
+    selectPage('Recipes');
+    const shop = await openShop(recipe.name);
+    const submit = shop.getByRole('button', { name: 'Add Missing to List & Carts' });
+    fireEvent.click(submit);
+    expect(await shop.findByRole('alert')).toHaveTextContent('Store handoff is temporarily unavailable.');
+    expect(submit.previousElementSibling).toBe(shop.getByRole('alert'));
+    expect(submit).toHaveAttribute('aria-disabled', 'false');
+  });
+});
 
 describe('recipes and meal planner', () => {
   it('refreshes the submitted recipe search after a pantry edit without interrupting AI suggestions', async () => {

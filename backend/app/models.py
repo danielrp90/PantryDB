@@ -122,6 +122,8 @@ class Recipe(Base):
     source: Mapped[str] = mapped_column(String(120))
     url: Mapped[str | None] = mapped_column(String(2048))
     ingredients: Mapped[list[str]] = mapped_column(JSON)
+    servings: Mapped[str | None] = mapped_column(String(100))
+    instructions: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True))
 
 
 class MealPlan(Base):
