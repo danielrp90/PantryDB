@@ -2,7 +2,7 @@ import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { App } from './App';
-import type { BootstrapResponse, GoogleTasksConfig, Item, ItemInput, ListName, MealPlan, Product, ProviderCheck, Recipe, RecipeMissingToCartResult, RuntimeConfig, SetupCredentials, SetupProvider, SetupStatus } from './api';
+import type { BootstrapResponse, GoogleTasksConfig, Item, ItemInput, ListName, MealPlan, Product, ProviderCheck, Recipe, RecipeMissingToCartResult, RecipePreview, RuntimeConfig, SetupCredentials, SetupProvider, SetupStatus } from './api';
 
 const user = { id: 9, name: 'Demo User', email: 'user@example.com' };
 const item = (id: number, name: string, fields: Partial<Item> = {}): Item => ({
@@ -1153,6 +1153,7 @@ describe('cart decisions', () => {
 const recipe: Recipe = {
   id: 17, name: 'Rice Bowl', source: 'Custom', url: null, score: 0.5,
   ingredients: ['rice', 'peas'], found_ingredients: ['rice'], missing_ingredients: ['peas'],
+  servings: null, instructions: null,
 };
 
 describe('shopping for missing recipe ingredients', () => {
@@ -1344,6 +1345,201 @@ describe('shopping for missing recipe ingredients', () => {
 });
 
 describe('recipes and meal planner', () => {
+  const previouslyFocused = new WeakMap<HTMLDialogElement, Element | null>();
+  const dialogMethods = {
+    showModal(this: HTMLDialogElement) {
+      previouslyFocused.set(this, document.activeElement);
+      this.open = true;
+      this.querySelector<HTMLElement>('input')?.focus();
+    },
+    close(this: HTMLDialogElement) {
+      if (!this.open) return;
+      this.open = false;
+      const previous = previouslyFocused.get(this);
+      if (this.isConnected && previous instanceof HTMLElement) previous.focus();
+    },
+  };
+  beforeAll(() => {
+    for (const [name, method] of Object.entries(dialogMethods)) {
+      Object.defineProperty(HTMLDialogElement.prototype, name, { configurable: true, value: method });
+    }
+  });
+  afterAll(() => {
+    for (const name of Object.keys(dialogMethods)) Reflect.deleteProperty(HTMLDialogElement.prototype, name);
+  });
+
+  it('previews a recipe URL, saves edited details, and shows them on the saved card', async () => {
+    const preview: RecipePreview = {
+      name: 'Bean Bowl', url: 'https://example.com/bean-bowl', source: 'example.com',
+      ingredients: [{ original: '2 cups of cooked beans', name: 'beans' }, { original: '1 cup rice', name: 'rice' }],
+      servings: '2 bowls', instructions: ['Simmer the beans.', 'Serve over rice.'],
+    };
+    const loading = deferredReply();
+    const saving = deferredReply();
+    const api = fakeApi({ routes: {
+      'GET /recipes': success([]),
+      'POST /recipes/import/preview': loading.handler,
+      'POST /recipes': saving.handler,
+    } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Recipes' }));
+    field('Recipe URL', preview.url);
+    const trigger = screen.getByRole('button', { name: 'Preview recipe' });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const loadingButton = screen.getByRole('button', { name: 'Loading preview…' });
+    expect(loadingButton).toHaveAttribute('aria-disabled', 'true');
+    expect(loadingButton).toBeEnabled();
+    fireEvent.click(loadingButton);
+    expect(loading.handler).toHaveBeenCalledTimes(1);
+    expect(api.request('/recipes/import/preview', 'POST')?.body).toEqual({ url: preview.url });
+    await act(async () => { loading.respond([200, preview]); });
+
+    const dialog = within(await screen.findByRole('dialog', { name: 'Review recipe' }));
+    expect(api.request('/recipes', 'POST')).toBeUndefined();
+    const previewSource = dialog.getByRole('link', { name: preview.url });
+    expect(previewSource).toHaveAttribute('href', preview.url);
+    expect(previewSource).toHaveAttribute('target', '_blank');
+    expect(previewSource).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(dialog.getByLabelText('Ingredient 1')).toHaveValue('beans');
+    expect(dialog.getByLabelText('Ingredient 1')).toHaveAccessibleDescription('2 cups of cooked beans');
+    field('Recipe title', 'Weeknight Bean Bowl', dialog);
+    field('Servings', '4 bowls', dialog);
+    field('Ingredient 1', 'black beans', dialog);
+    fireEvent.click(dialog.getByRole('button', { name: 'Remove ingredient 2' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Add ingredient' }));
+    field('Ingredient 2', '  cilantro  ', dialog);
+    field('Step 1', 'Warm the beans.', dialog);
+    fireEvent.click(dialog.getByRole('button', { name: 'Remove step 2' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Add step' }));
+    field('Step 2', 'Top with cilantro.', dialog);
+    fireEvent.click(dialog.getByRole('button', { name: 'Save recipe' }));
+    const savingButton = dialog.getByRole('button', { name: 'Saving…' });
+    expect(savingButton).toHaveAttribute('aria-disabled', 'true');
+    expect(savingButton).toBeEnabled();
+    fireEvent.click(savingButton);
+    expect(saving.handler).toHaveBeenCalledTimes(1);
+    const edited = {
+      name: 'Weeknight Bean Bowl', url: preview.url, source: preview.source,
+      ingredients: ['black beans', 'cilantro'], servings: '4 bowls', instructions: ['Warm the beans.', 'Top with cilantro.'],
+    };
+    expect(api.request('/recipes', 'POST')?.body).toEqual(edited);
+    await act(async () => { saving.respond([201, { ...recipe, ...edited }]); });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+    const card = within(await screen.findByRole('article', { name: edited.name }));
+    expect(card.getByText('4 bowls')).toBeVisible();
+    const instructions = card.getByText('Instructions');
+    fireEvent.click(instructions);
+    expect(card.getByText('Warm the beans.')).toBeVisible();
+    expect(card.getByText('Top with cilantro.')).toBeVisible();
+    const source = card.getByRole('link', { name: 'View recipe' });
+    expect(source).toHaveAttribute('href', preview.url);
+    expect(source).toHaveAttribute('rel', 'noopener noreferrer');
+  });
+
+  it('restores focus to the URL import form when canceling the preview', async () => {
+    fakeApi({ routes: {
+      'GET /recipes': success([]),
+      'POST /recipes/import/preview': success({
+        name: 'Bean Bowl', url: 'https://example.com/recipe', source: 'example.com',
+        ingredients: [], servings: null, instructions: null,
+      } satisfies RecipePreview),
+    } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Recipes' }));
+    field('Recipe URL', 'https://example.com/recipe');
+    const trigger = screen.getByRole('button', { name: 'Preview recipe' });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const dialog = await screen.findByRole('dialog', { name: 'Review recipe' });
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(dialog).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
+  it.each(['http://example.com/recipe', 'not a URL'])('shows the preview source %s as plain text', async (url) => {
+    fakeApi({ routes: {
+      'GET /recipes': success([]),
+      'POST /recipes/import/preview': success({
+        name: 'Bean Bowl', url, source: 'example.com', ingredients: [], servings: null, instructions: null,
+      } satisfies RecipePreview),
+    } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Recipes' }));
+    field('Recipe URL', 'https://example.com/recipe');
+    click('Preview recipe');
+    const dialog = within(await screen.findByRole('dialog', { name: 'Review recipe' }));
+    expect(dialog.getByText(url)).toBeVisible();
+    expect(dialog.queryByRole('link', { name: url })).not.toBeInTheDocument();
+  });
+
+  it('moves focus after removing an ingredient or step from the preview', async () => {
+    fakeApi({ routes: {
+      'GET /recipes': success([]),
+      'POST /recipes/import/preview': success({
+        name: 'Bean Bowl', url: 'https://example.com/recipe', source: 'example.com',
+        ingredients: ['beans', 'rice', 'parsley'].map((name) => ({ name, original: name })),
+        servings: null, instructions: ['Warm the beans.', 'Cook the rice.', 'Top with parsley.'],
+      } satisfies RecipePreview),
+    } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Recipes' }));
+    field('Recipe URL', 'https://example.com/recipe');
+    click('Preview recipe');
+    const dialog = within(await screen.findByRole('dialog', { name: 'Review recipe' }));
+    for (const row of ['Ingredient', 'Step']) {
+      function remove(index: number) {
+        const button = dialog.getByRole('button', { name: `Remove ${row.toLowerCase()} ${index}` });
+        button.focus();
+        fireEvent.click(button);
+        expect(button).not.toBeInTheDocument();
+        expect(document.body).not.toHaveFocus();
+      }
+      const [first, third] = [1, 3].map((index) => dialog.getByLabelText(`${row} ${index}`));
+      remove(2);
+      expect(third).toHaveFocus();
+      remove(2);
+      expect(first).toHaveFocus();
+      remove(1);
+      expect(dialog.getByRole('button', { name: `Add ${row.toLowerCase()}` })).toHaveFocus();
+    }
+  });
+
+  it.each([
+    [401, 'Sign-in required.'],
+    [403, 'Cross-origin request rejected.'],
+    [422, 'No recipe was found on that page.'],
+    [502, 'The recipe page could not be downloaded.'],
+  ])('shows the backend preview error inline for %s', async (status, detail) => {
+    fakeApi({ routes: {
+      'GET /recipes': success([]),
+      'POST /recipes/import/preview': () => [status, { detail }],
+    } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Recipes' }));
+    field('Recipe URL', 'https://example.com/recipe');
+    click('Preview recipe');
+    expect(await screen.findByRole('alert')).toHaveTextContent(detail);
+    expect(screen.getByLabelText('Recipe URL')).toHaveAccessibleDescription(detail);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Preview recipe' })).toBeEnabled();
+  });
+
+  it('does not link to HTTP or malformed recipe URLs', async () => {
+    fakeApi({ routes: { 'GET /recipes': success([
+      { ...recipe, url: 'http://example.com/recipe' },
+      { ...recipe, id: 18, name: 'Other Recipe', url: 'not a URL' },
+    ]) } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Recipes' }));
+    for (const name of [recipe.name, 'Other Recipe']) {
+      const card = within(await screen.findByRole('article', { name }));
+      expect(card.queryByRole('link', { name: 'View recipe' })).not.toBeInTheDocument();
+    }
+  });
+
   it('refreshes the submitted recipe search after a pantry edit without interrupting AI suggestions', async () => {
     const pending = deferredReply();
     const updated = { ...recipe, score: 1, found_ingredients: ['rice', 'peas'], missing_ingredients: [] };

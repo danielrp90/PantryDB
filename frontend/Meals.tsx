@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, errorMessage, type MealPlan, type MealSuggestion, type Recipe, type RecipeInput } from './api';
+import { httpsRecipeUrl, RecipeUrlImport } from './RecipeImport';
 import { ShopMissing } from './ShopMissing';
 
 type RefreshLists = () => Promise<void>;
@@ -51,6 +52,16 @@ function Ingredients({ recipe }: { recipe: Recipe }) {
       <ul className="pills missing">{recipe.missing_ingredients.map((ingredient) => <li key={ingredient}>{ingredient}</li>)}</ul>
     </div>}
     {!recipe.ingredients.length && <p className="muted">No ingredients listed.</p>}
+  </>;
+}
+
+function RecipeDetails({ recipe }: { recipe: Recipe }) {
+  return <>
+    {recipe.servings && <p className="recipe-servings"><strong>Servings:</strong> {recipe.servings}</p>}
+    {!!recipe.instructions?.length && <details className="recipe-instructions">
+      <summary>Instructions</summary>
+      <ol>{recipe.instructions.map((step, index) => <li key={index}>{step}</li>)}</ol>
+    </details>}
   </>;
 }
 
@@ -160,14 +171,17 @@ export function Recipes({ refreshLists, onSchedule, isActive }: {
 
   function recipeCard(recipe: Recipe, index: number) {
     const id = recipe.id;
+    const url = httpsRecipeUrl(recipe.url);
     return <article className="panel recipe-card" key={id ?? `external-${index}`} aria-label={recipe.name}>
       <p className="eyebrow">{recipe.source}</p><h3>{recipe.name}</h3>
       <Ingredients recipe={recipe} />
+      <RecipeDetails recipe={recipe} />
       <div className="actions">
-        {recipe.url && <a href={recipe.url} target="_blank" rel="noreferrer">View recipe</a>}
+        {url && <a href={url} target="_blank" rel="noopener noreferrer">View recipe</a>}
         <button aria-label={`Shop missing ingredients for ${recipe.name}`} onClick={() => setShoppingRecipe(recipe)}>Shop Missing</button>
         {id == null ? <button disabled={action.busy} onClick={() => void action.run(() => save({
           name: recipe.name, source: recipe.source, url: recipe.url, ingredients: recipe.ingredients,
+          servings: recipe.servings, instructions: recipe.instructions,
         }, recipe))}>Save recipe</button> : <>
           <button className="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
             action.setNotice(showAdded(await api<Added>(`/recipes/${id}/add-missing-to-grocery`, 'POST')));
@@ -215,6 +229,12 @@ export function Recipes({ refreshLists, onSchedule, isActive }: {
       </article>)}
     </section>
     <div className="recipe-tools">
+      <RecipeUrlImport isActive={isActive} onSave={async (recipe) => {
+        await save(recipe);
+        submittedSearch.current = undefined;
+        setResults(undefined);
+        setSearchWarning('');
+      }} />
       <form className="panel stack" onSubmit={(event) => { event.preventDefault(); searchRecipes(search); }}>
         <h2>Recipe search</h2>
         <label>Search recipes<input type="search" value={search} maxLength={200} onChange={(event) => setSearch(event.target.value)} /></label>
@@ -292,7 +312,7 @@ export function Meals({ refreshLists, recipeId }: { refreshLists: RefreshLists; 
     {[...days].sort(([a], [b]) => a.localeCompare(b)).map(([date, meals]) => <section className="panel" key={date}>
       <h2><time dateTime={date}>{dateFormat.format(new Date(date))}</time></h2>
       {meals.map((meal) => <article className="list-row" key={meal.id} aria-label={meal.recipe.name}>
-        <div><h3>{meal.recipe.name}</h3><Ingredients recipe={meal.recipe} /></div>
+        <div><h3>{meal.recipe.name}</h3><Ingredients recipe={meal.recipe} /><RecipeDetails recipe={meal.recipe} /></div>
         <div className="actions">
           <button className="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
             action.setNotice(showAdded(await api<Added>(`/meal-plans/${meal.id}/add-missing-to-grocery`, 'POST')));

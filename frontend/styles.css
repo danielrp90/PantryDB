@@ -164,6 +164,30 @@ button.keep-list-load[aria-disabled="true"] { cursor: default; filter: none; opa
 .score { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; margin: .5rem 0; font-size: .9rem; color: var(--muted); }
 .score progress { width: 8rem; }
 .ingredients { margin: .4rem 0; font-size: .85rem; }
+.recipe-servings { margin-top: .65rem; }
+.recipe-instructions { margin-top: .4rem; }
+.recipe-instructions summary { min-height: 44px; padding: .65rem 0; cursor: pointer; font-weight: 650; color: var(--green); }
+.recipe-instructions ol { margin: .25rem 0 .75rem; padding-inline-start: 1.5rem; }
+.recipe-instructions li { margin-bottom: .4rem; white-space: pre-line; }
+.recipe-preview {
+  inset: auto 0 0; margin: 0 auto; width: min(100%, 38rem); max-width: 100%; max-height: 92dvh;
+  padding: 0; border: 1px solid var(--line); border-radius: 1rem 1rem 0 0;
+  color: var(--ink); background: var(--paper); box-shadow: 0 .5rem 2rem #282b2533;
+}
+.recipe-preview::backdrop { background: #20291cb3; }
+.recipe-preview form { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-height: calc(92dvh - 2px); }
+.recipe-preview-heading, .recipe-preview-fields, .recipe-preview-footer { padding: .85rem 1rem; }
+.recipe-preview-heading, .recipe-preview-footer { background: var(--paper); }
+.recipe-preview-fields { overflow-y: auto; overscroll-behavior: contain; border-block: 1px solid var(--line); }
+.recipe-preview-source { display: grid; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.recipe-preview-source a { min-width: 44px; min-height: 44px; padding-block: .5rem; }
+.recipe-preview-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: .3rem .5rem; }
+.recipe-preview-hint { grid-column: 1 / -1; font-size: .85rem; }
+.recipe-preview-footer { padding-bottom: max(.85rem, env(safe-area-inset-bottom)); }
+.recipe-preview-footer .actions { margin: 0; justify-content: end; }
+@media (min-width: 721px) {
+  .recipe-preview { inset: 0; margin: auto; max-width: calc(100% - 2rem); border-radius: 1rem; }
+}
 .shop-sheet {
   inset: auto 0 0; width: min(100%, 36rem); max-width: 100%; max-height: min(92dvh, 48rem);
   padding: 0; border: 1px solid var(--line); border-radius: 1rem 1rem 0 0;
