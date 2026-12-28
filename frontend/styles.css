@@ -94,10 +94,13 @@ legend { margin-bottom: .55rem; font-weight: 650; }
 .cart-row, .list-row { border-top: 1px solid var(--line); padding-top: .8rem; margin-top: .8rem; }
 .cart-row p { margin: .25rem 0 .55rem; }
 .products { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: .6rem; }
-.product { display: flex; align-items: flex-start; gap: .45rem; min-width: 0; min-height: 44px; border: 1px solid var(--line); background: #fff; border-radius: .55rem; padding: .7rem; cursor: pointer; }
-.product:has(input:checked) { border-color: var(--green); box-shadow: inset 0 0 0 1px var(--green); background: var(--soft); }
+.product-card { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--line); background: #fff; border-radius: .55rem; }
+.product-card:has(input:checked) { border-color: var(--green); box-shadow: inset 0 0 0 1px var(--green); background: var(--soft); }
+.product { display: flex; align-items: flex-start; flex: 1; gap: .45rem; min-width: 0; min-height: 44px; padding: .7rem; cursor: pointer; }
 .product > span { display: grid; gap: .4rem; min-width: 0; overflow-wrap: anywhere; }
 .product-price { font-size: .92rem; }
+.catalog-link { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; max-width: 100%; font-size: .9rem; }
+.product-link { align-self: flex-start; margin-inline: .7rem; max-width: calc(100% - 1.4rem); }
 .pills { display: flex; flex-wrap: wrap; gap: .35rem; list-style: none; padding: 0; margin: .2rem 0; }
 .pills > * { display: inline-block; max-width: 100%; overflow-wrap: anywhere; border-radius: .55rem; padding: .2rem .5rem; background: #f2ede1; color: #504634; font-size: .78rem; }
 .pills .recommended, .pills.found > * { background: #dceace; color: #2b4e28; }
@@ -129,7 +132,7 @@ button.keep-list-load[aria-disabled="true"] { cursor: default; filter: none; opa
 .notice { margin: .65rem 0; padding: .65rem .8rem; border-radius: .45rem; background: #f2ead3; color: #514015; }
 .notice.error { background: #f4e5db; color: #753522; }
 .setup-row, .setup-reconnect { display: flex; align-items: center; justify-content: space-between; gap: .8rem 1.2rem; flex-wrap: wrap; }
-.setup-row { border-top: 1px solid var(--line); padding-top: .85rem; }
+.setup-row, .whole-foods-settings { border-top: 1px solid var(--line); padding-top: .85rem; }
 .setup-row > .stack, .setup-reconnect > div:first-child { flex: 1 1 min(100%, 25rem); }
 .setup-row-heading { display: flex; align-items: center; gap: .4rem .65rem; flex-wrap: wrap; }
 .setup-badge { display: inline-flex; align-items: center; gap: .35rem; padding: .2rem .55rem; border-radius: 1rem; background: #f2ead3; color: #514015; font-size: .8rem; font-weight: 650; }

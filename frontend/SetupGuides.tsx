@@ -64,7 +64,9 @@ export function GoogleSetupSteps({ liveSetup }: { liveSetup?: ReactNode }) {
   </ol>;
 }
 
-const providerSteps: Record<Exclude<SetupProvider, 'google_tasks'>, ReactNode> = {
+type GuidedProvider = Exclude<SetupProvider, 'whole_foods'> | 'google';
+
+const providerSteps: Record<Exclude<GuidedProvider, 'google_tasks' | 'google'>, ReactNode> = {
   keep: <>
     <li>Open a terminal in the PantryDB repository. Install <code>gpsoauth</code>, then run the token helper:
       <CopySnippet value="python -m pip install gpsoauth" label="install command" />
@@ -122,7 +124,7 @@ function ApplyProviderSettings() {
     Skip the wizard’s Compose launch on the VM. <ApplyVmSettings /></>;
 }
 
-export function SetupGuide({ provider, redirectUri }: { provider: SetupProvider | 'google'; redirectUri?: string }) {
+export function SetupGuide({ provider, redirectUri }: { provider: GuidedProvider; redirectUri?: string }) {
   return <details className="setup-guide">
     <summary>Setup guide</summary>
     {provider === 'keep' && <p className="setup-guide-intro">Google Keep is optional; Google Tasks is recommended for list sync.

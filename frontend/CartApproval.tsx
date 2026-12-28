@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
-  api, ApiError, errorMessage, money, storeNames, unitMoney,
+  api, ApiError, errorMessage, money, safeHttpsUrl, storeNames, unitMoney,
   type Item, type Product, type Recommendation,
 } from './api';
 
@@ -57,6 +57,8 @@ type MatchState = {
 };
 const emptyMatch: MatchState = { products: [], recommendations: [], phase: 'idle', notice: '' };
 const candidateName = (product: Product) => product.description.trim().slice(0, 200);
+const offer = (price: NonNullable<Product['sale_price']>, quantity?: number | null) =>
+  quantity != null && quantity > 1 ? `${quantity} for ${money(price)}` : money(price);
 const itemKey = (item: Item) => `${item.id}:${item.simple_id}`;
 type Write = (suffix: string, method: string, body?: unknown, afterSave?: () => void) => Promise<boolean>;
 
@@ -68,6 +70,7 @@ export function CartApproval({ items, decisions, setDecision, busy, reviewItem, 
   const inFlight = useRef(new Set<string>());
   const queue = items.filter((item) => needsDecision(item, decisions));
   const approved = items.filter((item) => decisionFor(item, decisions)?.status === 'approved');
+  const finding = busy || queue.some((item) => (matches[itemKey(item)] ?? emptyMatch).phase !== 'idle');
   const subtotal = approved.reduce((sum, item) => sum + Number(item.price ?? 0) * Number(item.quantity), 0);
   useEffect(() => {
     if (reviewItem !== undefined) document.getElementById(`review-item-${reviewItem}`)?.focus();
@@ -88,7 +91,7 @@ export function CartApproval({ items, decisions, setDecision, busy, reviewItem, 
     try { products = await api<Product[]>('/products/search', 'POST', { term: item.name }); }
     catch (failure) {
       update({ ...emptyMatch, notice: failure instanceof ApiError && failure.status === 503
-        ? 'The store catalog is unavailable. You can enter a price and size manually.'
+        ? `The store catalog is unavailable. ${failure.message}`
         : errorMessage(failure) });
       return;
     }
@@ -132,8 +135,8 @@ export function CartApproval({ items, decisions, setDecision, busy, reviewItem, 
     <div className="decision-grid">
       <section aria-labelledby="pending-title">
         <div className="section-heading"><div><p className="eyebrow">YOUR CALL</p><h2 id="pending-title">Needs review</h2></div>
-          <button className="secondary" disabled={busy || !queue.length || queue.some((item) => (matches[itemKey(item)] ?? emptyMatch).phase !== 'idle')}
-            onClick={() => { void Promise.all(queue.map(findMatches)); }}>Review All</button>
+          <button className="secondary" disabled={!queue.length} aria-disabled={finding}
+            onClick={() => { if (!finding) void Promise.all(queue.map(findMatches)); }}>Review All</button>
         </div>
         {!queue.length && <p className="empty">You’re all caught up. Send an item here from the Grocery List whenever you’d like to review it.</p>}
         {queue.map((item) => <DecisionCard key={itemKey(item)} item={item} result={matches[itemKey(item)] ?? emptyMatch}
@@ -177,6 +180,7 @@ function DecisionCard({ item, result, busy, onFind, onApprove, onSkip, onRemove 
   const [selection, setSelection] = useState('');
   const [manual, setManual] = useState(false);
   const actionsDisabled = busy || result.phase === 'searching';
+  const finding = busy || result.phase !== 'idle';
   const keyFor = (product: Product) => product.provider + ':' + product.provider_product_id;
   const rank = (product: Product) => result.recommendations.findIndex(({ item: name }) => name === candidateName(product));
   const products = [...result.products].sort((a, b) => (rank(a) === -1 ? Infinity : rank(a)) - (rank(b) === -1 ? Infinity : rank(b)));
@@ -192,7 +196,8 @@ function DecisionCard({ item, result, busy, onFind, onApprove, onSkip, onRemove 
   return <article id={`review-item-${item.id}`} tabIndex={-1} className="panel decision-card" aria-label={item.name}>
     <div className="section-heading">
       <div><p className="eyebrow">{item.category} · QTY {item.quantity}</p><h3>{item.name}</h3></div>
-      <button className="secondary" disabled={busy || result.phase !== 'idle'} onClick={onFind}>Find Store Matches</button>
+      <button className="secondary" aria-label={`Find Store Matches for ${item.name}`} aria-disabled={finding}
+        onClick={() => { if (!finding) onFind(); }}>Find Store Matches</button>
     </div>
     {result.phase !== 'idle' && <p className="notice" role="status">{result.phase !== 'searching'
       ? 'Ranking store matches… The local model can take a minute or two.'
@@ -202,19 +207,33 @@ function DecisionCard({ item, result, busy, onFind, onApprove, onSkip, onRemove 
       <legend>Choose a store product</legend>
       <div className="products">{products.map((product) => {
         const recommendation = result.recommendations[rank(product)];
-        return <label className="product" key={keyFor(product)}>
-          <input type="radio" name={`product-${item.id}`} checked={selection === keyFor(product)}
-            onChange={() => { setSelection(keyFor(product)); setManual(false); }} />
-          <span>
-            <span className="product-title">{product.description}</span>
-            <span className="pills"><span>{storeNames[product.provider]}</span><span>{product.stock_status.replaceAll('_', ' ')}</span>
-              {recommendation && <span className="recommended">AI Recommended</span>}</span>
-            <span className="product-price">{product.price == null ? 'No price' : money(product.price)}
-              {product.size && ` · ${product.size}`}{product.unit_price != null && ` · ${unitMoney(product.unit_price)}${product.size_unit ? '/' + product.size_unit : ' unit price'}`}
+        const wholeFoods = product.provider === 'whole_foods';
+        const productUrl = wholeFoods ? safeHttpsUrl(product.product_url) : null;
+        return <div className="product-card" key={keyFor(product)}>
+          <label className="product">
+            <input type="radio" name={`product-${item.id}`} checked={selection === keyFor(product)}
+              onChange={() => { setSelection(keyFor(product)); setManual(false); }} />
+            <span>
+              <span className="product-title">{product.description}</span>
+              {wholeFoods && product.brand && <span className="muted">{product.brand}</span>}
+              <span className="pills"><span>{storeNames[product.provider]}</span><span>{product.stock_status.replaceAll('_', ' ')}</span>
+                {recommendation && <span className="recommended">AI Recommended</span>}</span>
+              {wholeFoods && <>
+                {product.regular_price != null && <span className="product-price">Regular: {money(product.regular_price)}</span>}
+                {product.sale_price != null && <span className="product-price">Sale: {offer(product.sale_price, product.sale_quantity)}</span>}
+                {product.prime_price != null && <span className="product-price">Prime: {offer(product.prime_price, product.prime_quantity)}</span>}
+              </>}
+              <span className="product-price">{product.price == null ? 'No price' : `${wholeFoods ? 'Single-item: ' : ''}${money(product.price)}`}
+                {product.size && ` · ${product.size}`}{product.unit_price != null && ` · ${unitMoney(product.unit_price)}${product.size_unit ? '/' + product.size_unit : ' unit price'}`}
+              </span>
+              {recommendation?.reason && <span className="muted">{recommendation.reason}</span>}
             </span>
-            {recommendation?.reason && <span className="muted">{recommendation.reason}</span>}
-          </span>
-        </label>;
+          </label>
+          {productUrl && <a className="catalog-link product-link" href={productUrl}
+            target="_blank" rel="noopener noreferrer" aria-label={`Open at Whole Foods: ${product.description} (match for ${item.name})`}>
+            Open at Whole Foods
+          </a>}
+        </div>;
       })}</div>
     </fieldset>}
     {manual && <form className="form-grid" onSubmit={approveManual}>
