@@ -5,11 +5,12 @@ from decimal import Decimal
 from threading import BoundedSemaphore, Lock
 from time import monotonic
 from typing import Annotated, Literal
-from urllib.parse import quote, quote_plus
+from urllib.parse import quote, quote_plus, urlsplit
 from weakref import WeakValueDictionary
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, Field, HttpUrl, model_validator
+from pydantic import BaseModel, Field, HttpUrl, StringConstraints, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -17,6 +18,7 @@ from .app_settings import get_merged_config
 from .auth import CurrentUser
 from .db import DB
 from .google_tasks import exclusive_sync, stored_token, sync_tasks
+from .ingredients import ingredient_name
 from .integrations import (
     GroceryProvider, IntegrationUnavailable, Name, ProductMatch, RecipeProvider,
     StubGroceryProvider, get_recipe_provider,
@@ -24,9 +26,14 @@ from .integrations import (
 from .items import GroceryProviders, cache_match, rank_matches
 from .models import GoogleTasksConnection, GroceryItem, PantryItem, Recipe, User
 from .normalization import normalize
+from .recipe_import import (
+    MAX_URL_LENGTH, FetchFailed, NoRecipe, ParserBusy, ParseTimeout, UnsafeURL, fetch_page, get_import_transport,
+    parse_in_pool, parse_recipe,
+)
 
 router = APIRouter(prefix="/recipes", tags=["Recipes"], responses={401: {"description": "No valid session"}})
 RecipeSearch = Annotated[RecipeProvider, Depends(get_recipe_provider)]
+ImportTransport = Annotated[httpx.AsyncBaseTransport | None, Depends(get_import_transport)]
 _grocery_write_locks = WeakValueDictionary()
 _grocery_write_locks_guard = Lock()
 CATALOG_LOOKUP_BUDGET_SECONDS = 25.0
@@ -46,11 +53,17 @@ def normalize_ingredients(ingredients: list[str]) -> list[str]:
     return list(dict.fromkeys(normalize(ingredient) for ingredient in ingredients if ingredient.strip()))
 
 
+Servings = Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)]
+Step = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+
+
 class RecipeIn(BaseModel):
     name: Name
     source: str = Field(default="Custom", max_length=120)
     url: Annotated[HttpUrl, Field(max_length=2048)] | None = None
     ingredients: list[Name] = Field(default_factory=list, max_length=100)
+    servings: Servings | None = None
+    instructions: list[Step] | None = Field(default=None, max_length=100)
 
 
 class RecipeOut(BaseModel):
@@ -62,6 +75,8 @@ class RecipeOut(BaseModel):
     score: float = Field(ge=0, le=1, description="Fraction of distinct ingredients already in the pantry.")
     found_ingredients: list[str]
     missing_ingredients: list[str]
+    servings: str | None
+    instructions: list[str] | None
 
 
 class RecipeSearchOut(BaseModel):
@@ -71,6 +86,24 @@ class RecipeSearchOut(BaseModel):
 
 class AddedIngredients(BaseModel):
     added: list[str]
+
+
+class ImportIn(BaseModel):
+    url: str = Field(min_length=1, max_length=MAX_URL_LENGTH)
+
+
+class PreviewIngredient(BaseModel):
+    original: str = Field(description="The ingredient line as published.")
+    name: str = Field(description="Normalized name used for pantry matching.")
+
+
+class RecipePreview(BaseModel):
+    name: str
+    source: str
+    url: str
+    ingredients: list[PreviewIngredient]
+    servings: str | None
+    instructions: list[str] | None
 
 
 class RecipeMissingToCartBase(BaseModel):
@@ -161,6 +194,7 @@ def score_recipe(recipe: Recipe, pantry: set[str]) -> dict:
         "url": recipe.url, "ingredients": recipe.ingredients,
         "score": len(found) / len(recipe.ingredients) if recipe.ingredients else 0,
         "found_ingredients": found, "missing_ingredients": missing,
+        "servings": recipe.servings, "instructions": recipe.instructions,
     }
 
 
@@ -215,12 +249,51 @@ def search_recipes(db: DB, user: CurrentUser, provider: RecipeSearch, q: Annotat
     return {"recipes": results, "warning": warning}
 
 
+def _parse_preview(html: str, url: str) -> tuple[str, list[dict], str | None, list[str] | None]:
+    title, lines, servings, steps = parse_recipe(html, url)
+    lines = [line for line in lines if not line.endswith(":")][:100]
+    ingredients = [{"original": line, "name": ingredient_name(line)[:200].strip()} for line in lines]
+    return title, ingredients, servings, steps
+
+
+@router.post("/import/preview", response_model=RecipePreview, summary="Preview a recipe from a web page",
+             description="Nothing is saved. Edit the preview, then save it with `POST /recipes`.",
+             responses={422: {"description": "URL not allowed, no recipe found, or the page took too long to read"},
+                        502: {"description": "The page could not be downloaded"},
+                        503: {"description": "Too many pages are being read"}})
+async def preview_import(payload: ImportIn, db: DB, user: CurrentUser, transport: ImportTransport):
+    db.close()  # Do not hold a database connection while waiting on the remote site.
+    try:
+        url, html = await fetch_page(payload.url.strip(), transport)
+        if len(url) > MAX_URL_LENGTH:
+            raise FetchFailed
+        title, ingredients, servings, steps = await parse_in_pool(_parse_preview, html, url)
+    except UnsafeURL:
+        raise HTTPException(422, "Enter the address of a public http or https web page.") from None
+    except FetchFailed:
+        raise HTTPException(502, "The recipe page could not be downloaded.") from None
+    except NoRecipe:
+        raise HTTPException(422, "No recipe was found on that page.") from None
+    except ParseTimeout:
+        raise HTTPException(422, "That page took too long to read.") from None
+    except ParserBusy:
+        raise HTTPException(503, "Recipe import is busy. Try again in a moment.") from None
+    source = urlsplit(url).hostname.removeprefix("www.")[:120]
+    return {
+        "name": title[:200].strip() or source, "source": source, "url": url,
+        "ingredients": ingredients,
+        "servings": (servings or "")[:100].strip() or None,
+        "instructions": [step[:2000].strip() for step in steps[:100]] if steps else None,
+    }
+
+
 @router.post("", status_code=201, response_model=RecipeOut, summary="Save a custom or imported recipe")
 def create_recipe(payload: RecipeIn, db: DB, user: CurrentUser):
     recipe = Recipe(
         user_id=user.id, name=payload.name, source=payload.source,
         url=str(payload.url) if payload.url else None,
         ingredients=normalize_ingredients(payload.ingredients),
+        servings=payload.servings or None, instructions=payload.instructions or None,
     )
     db.add(recipe)
     db.commit()

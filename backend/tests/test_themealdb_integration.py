@@ -159,6 +159,7 @@ def test_recipe_search_scores_themealdb_results_and_preserves_saved_recipes(sign
             "id": None, "name": "Chicken Handi", "source": "TheMealDB", "url": MEAL_URL,
             "ingredients": ["chicken breast", "garlic"], "score": 0.5,
             "found_ingredients": ["chicken breast"], "missing_ingredients": ["garlic"],
+            "servings": None, "instructions": None,
         }]}
 
         offline = signed_in.get("/api/recipes/search", params={"q": "offline"}).raise_for_status().json()
