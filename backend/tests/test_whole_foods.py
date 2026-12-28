@@ -79,6 +79,34 @@ def test_unusable_rows_and_fields(mock_http):
     assert (water.size, water.size_unit, water.unit_price) == ("1 GL", "fl oz", Decimal("0.010000"))
 
 
+@pytest.mark.parametrize(("name", "size"), [
+    ("Sparkling Water 8pk, 12 FZ", "8 x 12 FZ"),
+    ("Tonic Water 4 Pack, 6.8 FZ | Crisp", "4 x 6.8 FZ"),
+    ("Italian Soda, 11.2 Fl Oz, 4 Pack", "4 x 11.2 Fl Oz"),
+    ("Sparkling Water, 12 Fl Oz (pack of 12)", "12 x 12 Fl Oz"),
+    ("Protein Bars, 1.98-Ounce Bars, (Pack of 5)", "5 x 1.98 Ounce Bars"),
+    ("Strawberry Yogurt 4 Pack, 21.2 OZ", "21.2 OZ"),
+    ("Drinkable Yogurt 4 Pack, 24 FZ", "24 FZ"),
+    ("Organic Whole Milk 6pk, 48 FZ", "48 FZ"),
+    ("Almond Flour Crackers 6 Pack, 4.9 OZ", "4.9 OZ"),
+    ("Orange Juice Multipack, 8 FZ", None),
+    ("Cream Soda, 4-pack", None),
+])
+def test_multipack_sizes(mock_http, name, size):
+    mock_http(results({"name": name, "slug": "item-b07d7byq61", "regularPrice": 9.6}))
+    [match] = providers.WholeFoodsProvider("10031").search("x")
+
+    assert match.size == size
+    assert match.unit_price == providers.price_per_size(Decimal("9.60"), size)
+
+
+def test_multipack_unit_price_covers_every_container(mock_http):
+    mock_http(results({"name": "Water 8pk, 12 FZ", "slug": "water-b07d7byq61", "regularPrice": 9.6}))
+    [match] = providers.WholeFoodsProvider("10031").search("water")
+
+    assert match.unit_price == Decimal("0.100000")
+
+
 def test_blank_term_and_limit(mock_http):
     mock_http(results(MILK, CHICKEN))
     provider = providers.WholeFoodsProvider("10031")

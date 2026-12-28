@@ -19,6 +19,9 @@ _AZURE_CATEGORY_WORKERS = 8
 _AZURE_CATEGORY_TTL = 3600
 # The search endpoint answers HTTP 500 above this.
 _WHOLE_FOODS_MAX_LIMIT = 60
+_PACK_OF = re.compile(r"\bpack of (\d+)\b", re.IGNORECASE)
+_PACK = re.compile(r"\b(\d+)\s*-?\s*(?:pk|pack)\b", re.IGNORECASE)
+_DAIRY = re.compile(r"\b(?:milk|yogurt)\b", re.IGNORECASE)
 
 
 _UNITS = {
@@ -327,7 +330,20 @@ def _whole_foods_size(product, name):
     uom = product.get("uom")
     if isinstance(uom, str) and uom.strip():
         return f"1 {uom.strip()}"[:80]
-    size = name.split("|")[0].split(",")[-1].strip()
+    head = re.sub(r"(?i)(\d)-(?=(?:ounce|oz)\b)", r"\1 ", name.split("|")[0])
+    sizes = [part for part in map(str.strip, re.split(r"[,()]", head)) if _size_unit(part)]
+    if not sizes:
+        return None
+    size = sizes[-1]
+    pack = _PACK_OF.search(head)
+    # "Pack of N" lists one item's size, as do drinks sold as "Npk". Dry goods and
+    # dairy multipacks list the total.
+    if not pack and _size_unit(size) == "fl oz" and not _DAIRY.search(head):
+        pack = _PACK.search(head)
+        if not pack and "multipack" in head.lower():
+            return None
+    if pack and int(pack[1]) > 1:
+        size = f"{int(pack[1])} x {size}"
     return size if len(size) <= 80 and _size_unit(size) else None
 
 
