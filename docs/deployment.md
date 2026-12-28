@@ -183,6 +183,26 @@ toggle off and apply with `docker compose up -d` locally or
 providers receive the data included in suggestion requests; use local
 Ollama if you want to keep that data on your host.
 
+### Pantry photo scanning
+
+Photo scanning uses the same settings and requires a vision-capable model.
+For Gemini's free tier, use `LLM_PROVIDER=openai_compatible`,
+`LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/`,
+an eligible vision model in `LLM_MODEL`, and your Gemini key in
+`LLM_API_KEY`. For Groq or OpenRouter, set their OpenAI-compatible base
+URL and select a vision model currently eligible for free requests. Verify
+the model's availability, quota, and billing settings with the provider.
+For local Ollama, enable Ollama as above and set `OLLAMA_MODEL` to a vision
+model (for example, `gemma3:4b`); the default `llama3.2` is text-only.
+
+An authenticated `POST /api/pantry/scan-photo` accepts one JPEG, PNG, or WebP
+in the multipart `image` field (up to 10 MiB). It sends the photo to the
+configured model and returns suggested items without saving them. PantryDB
+does not save the photo. Use local Ollama if the photo should stay on your
+host; hosted providers receive the photo and have their own data policies.
+Review the suggestions and save only the confirmed items with
+`POST /api/pantry/bulk`.
+
 ### Grocery catalogs
 
 `DEFAULT_GROCERY_PROVIDER=azure_standard` selects the default provider; it
