@@ -31,7 +31,8 @@ MAX_ORDER_LINE_FETCHES = 200
 MAX_QUANTITY = Decimal("999999999.999")
 MAX_PRICE = Decimal("9999999999.99")
 SKIPPED_ORDER_STATUSES = frozenset({
-    "open", "cart", "draft", "cancelled", "canceled", "void", "deleted",
+    "open", "cart", "draft", "placed", "pending", "processing", "submitted",
+    "cancelled", "canceled", "void", "deleted",
 })
 
 router = APIRouter(

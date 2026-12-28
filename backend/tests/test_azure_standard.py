@@ -263,7 +263,7 @@ def test_order_sync_ingests_items_preserves_pack_codes_and_deduplicates(signed_i
         },
         {
             "id": "ORD-101",
-            "status": "placed",
+            "status": "shipped",
         },
     ]
     azure.order_lines["ORD-101"] = [
@@ -503,6 +503,30 @@ def test_different_pack_codes_with_same_name_stay_separate_pantry_rows(signed_in
         ("5 lb", Decimal("1.000")),
     ]
     assert rows[0]["product_id"] != rows[1]["product_id"]
+
+
+def test_placed_order_skipped_until_shipped_with_actual_quantity(signed_in, azure):
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    azure.orders = [{
+        "id": "ORD-PLACED",
+        "status": "placed",
+        "lines": [{"id": "L-P1", "code": "FG700", "name": "Organic Millet", "quantity": 3}],
+    }]
+    first = signed_in.post(f"{BASE}/orders/sync")
+    assert first.status_code == 200
+    assert first.json()["orders_fetched"] == 0
+    assert first.json()["items_imported"] == 0
+    assert signed_in.get("/api/pantry").json() == []
+
+    # Once the order ships with only 1 unit fulfilled, sync imports the actual shipped quantity
+    azure.orders[0]["status"] = "shipped"
+    azure.orders[0]["lines"][0]["quantity-shipped"] = 1
+    second = signed_in.post(f"{BASE}/orders/sync")
+    assert second.status_code == 200
+    assert second.json()["items_imported"] == 1
+    pantry = signed_in.get("/api/pantry").json()
+    assert len(pantry) == 1
+    assert Decimal(pantry[0]["quantity"]) == Decimal("1.000")
 
 
 def test_alembic_migration_0005_upgrade_and_downgrade(monkeypatch):
