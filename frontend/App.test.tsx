@@ -194,7 +194,7 @@ describe('pantry photo scanner', () => {
     fireEvent.click(receipt);
     expect(receipt).toHaveAttribute('aria-pressed', 'true');
     expect(scanner.getByRole('button', { name: 'Fridge / Pantry' })).toHaveAttribute('aria-pressed', 'false');
-    const input = scanner.getByLabelText('Photo');
+    const input = scanner.getByLabelText('Take photo');
     expect(input).toHaveAttribute('accept', 'image/jpeg,image/png,image/webp');
     expect(input).toHaveAttribute('capture', 'environment');
     const scanButton = scanner.getByRole('button', { name: 'Scan for items' });
@@ -252,11 +252,17 @@ describe('pantry photo scanner', () => {
     const save = vi.fn<Handler>().mockReturnValue([422, { detail: [{ loc: ['body', 'quantity'], msg: 'Invalid quantity' }] }]);
     fakeApi({ routes: { 'POST /pantry/scan-photo': scan, 'POST /pantry/bulk': save } });
     const scanner = await openScanner();
-    fireEvent.change(scanner.getByLabelText('Photo'), { target: { files: [photo] } });
+    const gallery = scanner.getByLabelText('Choose from gallery');
+    expect(gallery).toHaveAttribute('accept', 'image/jpeg,image/png,image/webp');
+    expect(gallery).not.toHaveAttribute('capture');
+    fireEvent.change(gallery, { target: { files: [photo] } });
     click('Scan for items');
     expect(await scanner.findByRole('status')).toHaveTextContent('No items to review');
     expect(scan.mock.calls[0][0]).toBeInstanceOf(FormData);
     expect((scan.mock.calls[0][0] as FormData).get('mode')).toBe('pantry');
+    expect((scan.mock.calls[0][0] as FormData).get('image')).toBe(photo);
+    expect(gallery).toHaveValue('');
+    expect(scanner.getByRole('button', { name: 'Scan for items' })).toHaveAttribute('aria-disabled', 'true');
     const addSelected = scanner.getByRole('button', { name: 'Add Selected to Pantry' });
     expect(addSelected).toHaveAttribute('aria-disabled', 'true');
     fireEvent.click(addSelected);
@@ -282,7 +288,7 @@ describe('pantry photo scanner', () => {
   ])('shows the structured %s photo scan error', async (status, code, message) => {
     fakeApi({ routes: { ...scannerRoutes, 'POST /pantry/scan-photo': () => [status, { detail: { code, message } }] } });
     const scanner = await openScanner();
-    fireEvent.change(scanner.getByLabelText('Photo'), { target: { files: [photo] } });
+    fireEvent.change(scanner.getByLabelText('Take photo'), { target: { files: [photo] } });
     click('Scan for items');
     const alert = await scanner.findByRole('alert');
     expect(alert).toHaveTextContent(message);

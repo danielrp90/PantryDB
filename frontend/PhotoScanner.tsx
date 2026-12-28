@@ -2,6 +2,7 @@ import { useId, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, errorMessage, type BulkPantryItemInput, type Item, type PhotoScanMode, type PhotoScanResponse, type ScannedItem } from './api';
 
 type ReviewItem = ScannedItem & { id: number; selected: boolean };
+const photoTypes = 'image/jpeg,image/png,image/webp';
 
 export function PhotoScanner({ onSaved, onOpenSettings }: {
   onSaved: () => Promise<void>; onOpenSettings: () => void;
@@ -9,7 +10,8 @@ export function PhotoScanner({ onSaved, onOpenSettings }: {
   const panelId = useId();
   const nextId = useRef(0);
   const pending = useRef(false);
-  const picker = useRef<HTMLInputElement>(null);
+  const camera = useRef<HTMLInputElement>(null);
+  const gallery = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<PhotoScanMode>('pantry');
   const [image, setImage] = useState<File>();
@@ -19,6 +21,13 @@ export function PhotoScanner({ onSaved, onOpenSettings }: {
   const [notice, setNotice] = useState('');
   const busy = action !== undefined;
   const selectedCount = rows?.filter((row) => row.selected).length ?? 0;
+
+  function choosePhoto(picker: HTMLInputElement, otherPicker: HTMLInputElement | null) {
+    if (pending.current) return;
+    const file = picker.files?.[0];
+    if (file && otherPicker) otherPicker.value = '';
+    setImage(file ?? otherPicker?.files?.[0]);
+  }
 
   function updateRow(id: number, change: Partial<ReviewItem>) {
     if (pending.current) return;
@@ -38,7 +47,8 @@ export function PhotoScanner({ onSaved, onOpenSettings }: {
     try {
       const result = await api<PhotoScanResponse>('/pantry/scan-photo', 'POST', data);
       setRows(result.items.map((item) => ({ ...item, id: ++nextId.current, selected: true })));
-      if (picker.current) picker.current.value = '';
+      if (camera.current) camera.current.value = '';
+      if (gallery.current) gallery.current.value = '';
       setImage(undefined);
       if (result.items.length) setNotice('Review the suggested items before adding them to your pantry.');
     } catch (failure) {
@@ -100,8 +110,10 @@ export function PhotoScanner({ onSaved, onOpenSettings }: {
             <button type="button" className="secondary" aria-pressed={mode === 'receipt'} aria-disabled={busy}
               onClick={() => { if (!pending.current) setMode('receipt'); }}>Receipt</button>
           </div>
-          <label>Photo<input ref={picker} type="file" accept="image/jpeg,image/png,image/webp" capture="environment"
-            disabled={busy} onChange={(event) => setImage(event.target.files?.[0])} /></label>
+          <label>Take photo<input ref={camera} type="file" accept={photoTypes} capture="environment"
+            disabled={busy} onChange={(event) => choosePhoto(event.currentTarget, gallery.current)} /></label>
+          <label>Choose from gallery<input ref={gallery} type="file" accept={photoTypes}
+            disabled={busy} onChange={(event) => choosePhoto(event.currentTarget, camera.current)} /></label>
           <div className="actions"><button aria-disabled={busy || !image}>
             {action === 'scan' ? 'Scanning…' : 'Scan for items'}
           </button></div>
