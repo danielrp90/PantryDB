@@ -173,3 +173,7 @@ python -m pip install -r backend/requirements.txt -r backend/requirements-dev.tx
 docker compose --env-file .env.example config --quiet
 python -m unittest tests.test_LlmApi
 ```
+
+## License
+
+PantryDB is licensed under the MIT License. See [LICENSE](LICENSE).
