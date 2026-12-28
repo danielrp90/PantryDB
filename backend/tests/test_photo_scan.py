@@ -83,13 +83,31 @@ def test_photo_and_stream_size_caps(signed_in, gemini, size):
     gemini.assert_not_called()
 
 
-@pytest.mark.parametrize("provider", ["", "openai_compatible", "invalid"])
-def test_unconfigured_provider_or_key(signed_in, upstream, monkeypatch, provider):
+@pytest.mark.parametrize(("provider", "base_url"), [
+    ("", ""),
+    ("invalid", ""),
+    ("openai_compatible", ""),
+    ("openai_compatible", GEMINI),
+    ("openai_compatible", "https://openrouter.ai/api/v1"),
+    ("openai_compatible", "https://api.openai.com/v1"),
+])
+def test_unconfigured_provider_or_key(signed_in, upstream, monkeypatch, provider, base_url):
     monkeypatch.setenv("LLM_PROVIDER", provider)
+    monkeypatch.setenv("LLM_BASE_URL", base_url)
     response = signed_in.post(SCAN, files=PHOTO)
     assert response.status_code == 503
     assert response.json()["detail"]["code"] == "ai_not_configured"
     upstream.assert_not_called()
+
+
+def test_keyless_openai_compatible_server(signed_in, upstream, monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "openai_compatible")
+    monkeypatch.setenv("LLM_BASE_URL", "http://vision.local:8080/v1")
+    response = signed_in.post(SCAN, files=PHOTO)
+    assert response.status_code == 200
+    assert response.json() == {"items": [dict(CANDIDATE, quantity="2")]}
+    assert upstream.call_args.args == ("http://vision.local:8080/v1/chat/completions",)
+    assert upstream.call_args.kwargs["headers"] == {}
 
 
 @pytest.mark.parametrize(("mime", "image"), [

@@ -1,4 +1,5 @@
 from typing import Literal
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -18,6 +19,7 @@ from .llm_provider import LlmClient, LlmConfig, LlmProviderError, LlmResponseErr
 router = APIRouter(prefix="/pantry", tags=["Pantry"])
 MAX_IMAGE_SIZE = 10 * 1024 * 1024
 MAX_BODY_SIZE = MAX_IMAGE_SIZE + 64 * 1024
+KEY_REQUIRED_HOSTS = {"api.groq.com", "api.openai.com", "generativelanguage.googleapis.com", "openrouter.ai"}
 ScanMode = Literal["pantry", "receipt"]
 PANTRY_PROMPT = (
     'Identify only recognizable groceries visible in this fridge or pantry photo. '
@@ -174,5 +176,10 @@ async def scan_photo(request: Request, user: CurrentUser, db: DB):
     except ValueError:
         raise unavailable from None
     if config.provider == "openai_compatible" and not (config.api_key or "").strip():
-        raise unavailable
+        try:
+            host = urlsplit(config.base_url).hostname
+        except ValueError:
+            raise unavailable from None
+        if host in KEY_REQUIRED_HOSTS:
+            raise unavailable
     return await run_in_threadpool(scan_candidates, config, image, mime, mode)
