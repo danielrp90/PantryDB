@@ -150,7 +150,7 @@ class CredentialsIn(BaseModel):
     @classmethod
     def validate_whole_foods_store_id(cls, value: str | None) -> str | None:
         if value and not is_store_id(value):
-            raise ValueError("Use the numeric Whole Foods store ID.")
+            raise ValueError("Use the numeric, nonzero Whole Foods store ID.")
         return value
 
     @field_validator("google_client_id")

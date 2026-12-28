@@ -26,7 +26,8 @@ BOOTSTRAP_LOCK = "bootstrap_completed"
 
 
 def is_store_id(value: str) -> bool:
-    return value.isascii() and value.isdigit() and len(value) <= 10
+    # Whole Foods answers store 0 with its fallback store's results.
+    return value.isascii() and value.isdigit() and len(value) <= 10 and int(value) > 0
 
 
 def _fernet() -> Fernet:

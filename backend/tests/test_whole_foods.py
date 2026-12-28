@@ -137,7 +137,7 @@ def test_blank_term_and_limit(mock_http):
     assert [match.provider_product_id for match in provider.search("milk", limit=1)] == ["B07D7BYQ61"]
 
 
-@pytest.mark.parametrize("store_id", ["", "abc", "１２３", "12345678901"])
+@pytest.mark.parametrize("store_id", ["", "0", "0000000000", "abc", "１２３", "12345678901"])
 def test_invalid_store_id_never_searches(mock_http, store_id):
     mock_http(lambda _: pytest.fail("Unexpected request"))
     with pytest.raises(IntegrationUnavailable):
@@ -172,6 +172,7 @@ def test_probe_rejects_unknown_store(monkeypatch):
 def test_search_enrich_and_item_links(signed_in, mock_http):
     mock_http(results(MILK))
     assert signed_in.put("/api/setup/credentials", json={"whole_foods_store_id": "abc"}).status_code == 422
+    assert signed_in.put("/api/setup/credentials", json={"whole_foods_store_id": "0"}).status_code == 422
     saved = signed_in.put("/api/setup/credentials", json={"whole_foods_store_id": " 10031 "})
     assert saved.json()["whole_foods_store_id"] == "10031"
     assert saved.json()["toggles"]["whole_foods"] is True
