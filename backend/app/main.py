@@ -6,7 +6,10 @@ from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from . import auth, azure_standard, google_tasks, items, keep, photo_scan, planner, recipes, setup, suggestions
+from . import (
+    auth, azure_standard, gmail_receipts, google_tasks, items, keep, photo_scan, planner, recipes, setup, suggestions,
+    walmart_cart,
+)
 from .db import DB, database_available, settings
 from .grocery_providers import configured_grocery_providers
 from .integrations import get_grocery_providers, get_keep_client, get_llm_provider, get_recipe_provider
@@ -28,7 +31,7 @@ app.dependency_overrides[get_recipe_provider] = configured_recipe_provider
 app.dependency_overrides[setup.get_provider_health_checker] = configured_provider_health_checker
 for router in (
     auth.router, items.router, photo_scan.router, keep.router, recipes.router, planner.router, setup.router,
-    suggestions.router, google_tasks.router, azure_standard.router,
+    suggestions.router, google_tasks.router, azure_standard.router, gmail_receipts.router, walmart_cart.router,
 ):
     app.include_router(router, prefix="/api")
 

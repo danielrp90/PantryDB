@@ -143,6 +143,64 @@ Sync matches names without regard to case or spacing:
 - Deleting an open task removes its grocery item unless that was renamed.
 - Tasks with blank titles or titles over 200 characters are ignored.
 
+### Gmail grocery receipts and Walmart cart links
+
+Enable the Gmail API in the Google Cloud project that owns PantryDB's OAuth
+client ID. Add the `https://www.googleapis.com/auth/gmail.readonly` scope to
+the consent screen and register the exact callback URL returned by
+`GET /api/integrations/gmail/status` (normally
+`<origin>/api/integrations/gmail/oauth/callback`). Gmail uses the same
+client ID and secret as Google Tasks, but has separate per-account consent
+and does not require Google Tasks to be enabled. Start OAuth while signed in
+and navigate to the returned `auth_url` in the same browser.
+
+```text
+Gmail endpoints require a PantryDB session.
+
+GET /api/integrations/gmail/status
+  -> {configured: bool, connected: bool, scope_granted: bool,
+      last_synced_at: datetime | null, redirect_uri: string}
+GET /api/integrations/gmail/oauth/start -> {auth_url: string, redirect_uri: string}
+  503 if the shared Google OAuth client credentials are missing.
+GET /api/integrations/gmail/oauth/callback?state=&code=&error=
+  303 to /?gmail=connected or /?gmail=denied; 400 invalid or expired state.
+DELETE /api/integrations/gmail/connection -> 204
+  Forgets the Gmail token but leaves imported inventory and deduplication records.
+POST /api/integrations/gmail/sync
+  Optional body: {max_messages?: integer (1–100, default 25),
+                  lookback_days?: integer (1–365, default 30)}
+  -> {status: "ok" | "not_configured", scanned_messages: integer,
+      imported_receipts: integer, skipped_receipts: integer,
+      items_added: integer, items_updated: integer, walmart_item_ids_captured: integer,
+      last_synced_at: datetime | null, message: string | null}
+  409 if a sync is already running, the connection changed, or inventory would overflow;
+  422 invalid body; 502 Gmail authorization or request failed.
+
+POST /api/integrations/walmart/cart-link (no session required)
+  Body: {items: [{us_item_id: string, quantity?: integer}]}
+  -> {cart_url: string, item_count: integer, items: [{us_item_id: string, quantity: integer}]}
+  IDs are 1–20 ASCII digits. Provide 1–100 entries with integer quantities of
+  1–99 (default 1). Duplicate IDs are combined in first-seen order; invalid
+  input or a combined quantity over 99 returns 422. item_count counts distinct IDs.
+
+POST /api/integrations/walmart/cart-link/from-grocery (session required; no body)
+  -> {cart_url: string | null,
+      included_items: [{grocery_item_id: integer, name: string, us_item_id: string, quantity: integer}],
+      skipped_items: [{grocery_item_id: integer, name: string,
+                       reason: "no_walmart_item_id" | "invalid_quantity" | "cart_limit"}]}
+```
+
+Sync imports supported Walmart, Whole Foods Market, and Club Publix emails'
+inline receipt items into the signed-in account's pantry. Gmail message IDs
+and retailer order IDs prevent repeated imports. Unrecognized messages and
+duplicates are counted as skipped. Gmail attachments are not downloaded.
+Walmart items with recognized `usItemId`s are linked in the product cache.
+The grocery cart uses a grocery item's Walmart link when present, or an
+unambiguous match in the same account's pantry. It skips quantities that are
+not whole numbers from 1 through 99. Both cart endpoints only generate a
+`https://affil.walmart.com/cart/addToCart?items=ITEMID|QTY,...` URL; they do
+not contact Walmart or place orders.
+
 ### Google Keep token exchange
 
 Google Keep is an optional integration that uses an unofficial adapter.
