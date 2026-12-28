@@ -37,6 +37,7 @@ class FakeAzure:
         self.fail_on = lambda request: False
         self.during_orders = lambda: None
         self.rotated_cookie: str | None = None
+        self.extra_set_cookies: list[str] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -64,6 +65,8 @@ class FakeAzure:
             return httpx.Response(self.lines_status, json={"code": self.lines_status, "message": "unauthorized"})
         assert f"as_session={COOKIE_VALUE}" in cookie_header or (
             self.rotated_cookie and f"as_session={self.rotated_cookie}" in cookie_header
+        ) or any(
+            cookie_str.split(";", 1)[0] in cookie_header for cookie_str in self.extra_set_cookies
         )
 
         if path == "/orders":
@@ -75,6 +78,8 @@ class FakeAzure:
             headers = []
             if self.rotated_cookie:
                 headers.append(("set-cookie", f"as_session={self.rotated_cookie}; Path=/; HttpOnly"))
+            for cookie_str in self.extra_set_cookies:
+                headers.append(("set-cookie", cookie_str))
             return httpx.Response(200, json=self.orders[offset:offset + limit], headers=headers)
 
         if path == "/order-lines":
@@ -157,7 +162,12 @@ def test_login_stores_only_encrypted_cookies_never_password(signed_in, azure, ca
         assert PASSWORD not in conn.session_cookies
         assert COOKIE_VALUE not in conn.session_cookies
         decrypted = json.loads(decrypt_value(conn.session_cookies))
-        assert decrypted == {"as_session": COOKIE_VALUE}
+        assert decrypted == [{
+            "name": "as_session",
+            "value": COOKIE_VALUE,
+            "domain": "api.azurestandard.com",
+            "path": "/",
+        }]
     finally:
         gen.close()
 
@@ -432,7 +442,8 @@ def test_order_sync_pagination_and_cookie_rotation(signed_in, azure, monkeypatch
     db, gen = db_session()
     try:
         conn = db.scalar(select(AzureStandardConnection))
-        assert json.loads(decrypt_value(conn.session_cookies))["as_session"] == "rotated-session-cookie-999"
+        decrypted = {c["name"]: c for c in json.loads(decrypt_value(conn.session_cookies))}
+        assert decrypted["as_session"]["value"] == "rotated-session-cookie-999"
     finally:
         gen.close()
 
@@ -613,6 +624,205 @@ def test_code_free_purchase_matches_same_size_pack_without_overwriting_other_pac
     assert by_size["5 lb"]["product_id"] is None
     assert Decimal(by_size["25 lb"]["quantity"]) == Decimal("3")
     assert by_size["25 lb"]["product_id"] is not None
+
+
+def test_pagination_cursor_resumes_truncated_history_across_syncs(signed_in, azure, monkeypatch):
+    monkeypatch.setattr(azure_standard, "PAGE_SIZE", 2)
+    monkeypatch.setattr(azure_standard, "MAX_PAGES", 2)
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    azure.orders = [
+        {"id": f"ORD-{i}", "status": "delivered", "lines": [{"id": f"L-{i}", "name": f"Grain {i}", "quantity": 1}]}
+        for i in range(5)
+    ]
+
+    first = signed_in.post(f"{BASE}/orders/sync")
+    assert first.status_code == 200
+    assert first.json()["truncated"] is True
+    assert first.json()["items_imported"] == 4
+
+    second = signed_in.post(f"{BASE}/orders/sync")
+    assert second.status_code == 200
+    assert second.json()["truncated"] is False
+    assert second.json()["items_imported"] == 1
+    assert {row["name"] for row in signed_in.get("/api/pantry").json()} == {f"Grain {i}" for i in range(5)}
+
+
+def test_empty_fallback_order_completed_and_inline_orders_processed_after_budget(
+    signed_in, azure, monkeypatch
+):
+    monkeypatch.setattr(azure_standard, "MAX_ORDER_LINE_FETCHES", 1)
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    azure.orders = [
+        {"id": "ORD-EMPTY", "status": "delivered"},
+        {"id": "ORD-PARTIAL", "status": "delivered"},
+        {
+            "id": "ORD-INLINE",
+            "status": "delivered",
+            "lines": [{"id": "L-IN", "name": "Inline Salt", "quantity": 1}],
+        },
+    ]
+    azure.order_lines = {
+        "ORD-EMPTY": [],
+        "ORD-PARTIAL": [
+            {"id": "L-SHIP", "name": "Shipped Flour", "quantity_shipped": 1},
+            {"id": "L-BACK", "name": "Backordered Honey", "status": "backordered", "quantity": 2},
+        ],
+    }
+
+    first = signed_in.post(f"{BASE}/orders/sync")
+    assert first.status_code == 200
+    assert first.json()["truncated"] is True
+    assert first.json()["items_imported"] == 1
+    assert {row["name"] for row in signed_in.get("/api/pantry").json()} == {"Inline Salt"}
+
+    # Second sync skips already-completed ORD-EMPTY and fetches ORD-PARTIAL.
+    azure.requests.clear()
+    second = signed_in.post(f"{BASE}/orders/sync")
+    assert second.status_code == 200
+    assert second.json()["truncated"] is False
+    assert second.json()["items_imported"] == 1
+    fetched_oids = [req.url.params.get("filter-order") for req in azure.requests if req.url.path == "/order-lines"]
+    assert fetched_oids == ["ORD-PARTIAL"]
+
+    # ORD-PARTIAL had a backordered line so it is NOT marked complete; when it ships, sync 3 imports it.
+    azure.order_lines["ORD-PARTIAL"][1] = {
+        "id": "L-BACK", "name": "Backordered Honey", "status": "shipped", "quantity_shipped": 2,
+    }
+    third = signed_in.post(f"{BASE}/orders/sync")
+    assert third.status_code == 200
+    assert third.json()["items_imported"] == 1
+    assert {row["name"] for row in signed_in.get("/api/pantry").json()} == {
+        "Inline Salt", "Shipped Flour", "Backordered Honey",
+    }
+    status = signed_in.get(f"{BASE}/status").json()
+    assert status["imported_orders_count"] == 2
+    assert status["imported_lines_count"] == 3
+
+
+def test_unfulfilled_and_unknown_statuses_and_missing_quantity_skipped(signed_in, azure):
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    azure.orders = [
+        {"id": "ORD-UNSHIP", "status": "unshipped", "lines": [{"id": "U1", "name": "Unshipped Oats", "quantity": 1}]},
+        {"id": "ORD-UNKNOWN", "status": "awaiting_drop", "lines": [{"id": "U2", "name": "Drop Beans", "quantity": 1}]},
+        {
+            "id": "ORD-DELIVERED",
+            "status": "delivered",
+            "lines": [
+                {"id": "L-OOS", "name": "OOS Butter", "status": "out_of_stock", "quantity": 2},
+                {"id": "L-FLAG", "name": "Flagged Milk", "out_of_stock": True, "quantity": 2},
+                {"id": "L-NULL-SHIP", "name": "Null Ship Cheese", "quantity_shipped": None, "quantity": 3},
+                {"id": "L-NO-QTY", "name": "No Quantity Bread"},
+                {"id": "L-GOOD", "name": "Shipped Honey", "quantity_shipped": 2},
+            ],
+        },
+    ]
+    response = signed_in.post(f"{BASE}/orders/sync")
+    assert response.status_code == 200
+    assert response.json()["orders_fetched"] == 1
+    assert response.json()["items_imported"] == 1
+    pantry = signed_in.get("/api/pantry").json()
+    assert [row["name"] for row in pantry] == ["Shipped Honey"]
+
+
+def test_idless_lines_reordered_do_not_double_count(signed_in, azure):
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    line_a = {"product_code": "GP001", "name": "Spelt Berries", "quantity": 1, "size": "5 lb", "price": "12.00"}
+    line_b = {"product_code": "GP002", "name": "Kamut Berries", "quantity": 2, "size": "5 lb", "price": "14.00"}
+    azure.orders = [{"id": "ORD-IDLESS", "status": "delivered", "lines": [line_a, line_b]}]
+
+    first = signed_in.post(f"{BASE}/orders/sync")
+    assert first.status_code == 200
+    assert first.json()["items_imported"] == 2
+
+    azure.orders = [{"id": "ORD-IDLESS", "status": "delivered", "lines": [line_b, line_a]}]
+    second = signed_in.post(f"{BASE}/orders/sync")
+    assert second.status_code == 200
+    assert second.json()["items_imported"] == 0
+    assert second.json()["items_skipped"] == 2
+
+
+def test_cookie_deletion_and_parent_domain_rotation(signed_in, azure, monkeypatch):
+    monkeypatch.setattr(azure_standard, "PAGE_SIZE", 2)
+    azure.login_cookies = {"as_session": COOKIE_VALUE, "as_temp": "temp-token-123"}
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+
+    azure.extra_set_cookies = [
+        "as_session=parent-rotated-777; Domain=.azurestandard.com; Path=/; HttpOnly",
+        "as_temp=; Max-Age=0; Path=/",
+    ]
+    azure.orders = [
+        {"id": f"ORD-{i}", "status": "delivered", "lines": [{"id": f"L-{i}", "name": f"Item {i}", "quantity": 1}]}
+        for i in range(3)
+    ]
+
+    response = signed_in.post(f"{BASE}/orders/sync")
+    assert response.status_code == 200
+
+    order_requests = [req for req in azure.requests if req.url.path == "/orders"]
+    assert len(order_requests) == 2
+    assert "as_temp=temp-token-123" in order_requests[0].headers["cookie"]
+    assert "as_session=parent-rotated-777" in order_requests[1].headers["cookie"]
+    assert COOKIE_VALUE not in order_requests[1].headers["cookie"]
+    assert "as_temp=" not in order_requests[1].headers["cookie"]
+
+    db, gen = db_session()
+    try:
+        conn = db.scalar(select(AzureStandardConnection))
+        saved = json.loads(decrypt_value(conn.session_cookies))
+        assert [c["name"] for c in saved] == ["as_session"]
+        assert saved[0]["value"] == "parent-rotated-777"
+        assert saved[0]["domain"] == ".azurestandard.com"
+    finally:
+        next(gen, None)
+
+
+def test_product_upserts_are_sorted_by_provider_product_id(signed_in, azure, monkeypatch):
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    seen_codes: list[str] = []
+    real_cache_match = azure_standard.cache_match
+
+    def recording_cache_match(db, match):
+        seen_codes.append(match.provider_product_id)
+        return real_cache_match(db, match)
+
+    monkeypatch.setattr(azure_standard, "cache_match", recording_cache_match)
+    azure.orders = [{
+        "id": "ORD-SORT",
+        "status": "delivered",
+        "lines": [
+            {"id": "1", "product_code": "ZZ999", "name": "Z Item", "quantity": 1, "price": "5.00"},
+            {"id": "2", "product_code": "AA001", "name": "A Item", "quantity": 1, "price": "5.00"},
+            {"id": "3", "product_code": "MM500", "name": "M Item", "quantity": 1, "price": "5.00"},
+        ],
+    }]
+    assert signed_in.post(f"{BASE}/orders/sync").status_code == 200
+    assert seen_codes == ["AA001", "MM500", "ZZ999"]
+
+
+def test_sync_deadline_truncates_cleanly_before_proxy_timeout(signed_in, azure, monkeypatch):
+    monkeypatch.setattr(azure_standard, "PAGE_SIZE", 2)
+    assert signed_in.post(f"{BASE}/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
+    azure.orders = [
+        {"id": f"ORD-{i}", "status": "delivered", "lines": [{"id": f"L-{i}", "name": f"Item {i}", "quantity": 1}]}
+        for i in range(4)
+    ]
+    # Advance monotonic clock past the deadline after the first /orders page.
+    clock = [0.0]
+
+    def fake_monotonic():
+        return clock[0]
+
+    def advance_after_page():
+        clock[0] += azure_standard.SYNC_DEADLINE_SECONDS + 1.0
+
+    monkeypatch.setattr(azure_standard.time, "monotonic", fake_monotonic)
+    azure.during_orders = advance_after_page
+
+    response = signed_in.post(f"{BASE}/orders/sync")
+    assert response.status_code == 200
+    assert response.json()["truncated"] is True
+    assert response.json()["items_imported"] == 2
+    assert len([req for req in azure.requests if req.url.path == "/orders"]) == 1
 
 
 def test_alembic_migration_0005_upgrade_and_downgrade(monkeypatch):

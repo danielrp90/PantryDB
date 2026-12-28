@@ -24,6 +24,7 @@ def upgrade() -> None:
             sa.Column("session_expired", sa.Boolean(), nullable=False, server_default=sa.false()),
             sa.Column("person_id", sa.String(64)),
             sa.Column("account_hint", sa.String(64)),
+            sa.Column("history_offset", sa.Integer(), nullable=False, server_default="0"),
             sa.Column("last_synced_at", sa.DateTime(timezone=True)),
             sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
             if_not_exists=True,

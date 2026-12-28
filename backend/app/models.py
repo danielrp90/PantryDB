@@ -93,6 +93,7 @@ class AzureStandardConnection(Base):
     session_expired: Mapped[bool] = mapped_column(Boolean, default=False)
     person_id: Mapped[str | None] = mapped_column(String(64))
     account_hint: Mapped[str | None] = mapped_column(String(64))
+    history_offset: Mapped[int] = mapped_column(default=0, server_default="0")
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
