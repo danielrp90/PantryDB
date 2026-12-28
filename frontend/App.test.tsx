@@ -189,6 +189,8 @@ describe('pantry photo scanner', () => {
     selectPage('Pantry');
     expect(screen.getByRole('button', { name: 'Scan Photo' })).toHaveAttribute('aria-expanded', 'true');
     const scanner = within(screen.getByRole('region', { name: 'Pantry photo scanner' }));
+    expect(scanner.getByText(/sends the photo to your configured AI provider.*third-party service.*does not store the photo/i))
+      .toBeVisible();
     expect(scanner.getByRole('button', { name: 'Fridge / Pantry' })).toHaveAttribute('aria-pressed', 'true');
     const receipt = scanner.getByRole('button', { name: 'Receipt' });
     fireEvent.click(receipt);
@@ -225,7 +227,7 @@ describe('pantry photo scanner', () => {
     field('Unit', ' 1 L ', first);
     field('Category', ' Drinks ', first);
     fireEvent.click(within(scanner.getByRole('group', { name: 'Item 2' })).getByRole('checkbox'));
-    click('Remove Bananas');
+    click('Remove item 3: Bananas');
     expect(scanner.queryByDisplayValue('Bananas')).not.toBeInTheDocument();
     click('Add missed item');
     field('Item name', 'Rice', within(scanner.getByRole('group', { name: 'Item 3' })));
@@ -245,22 +247,58 @@ describe('pantry photo scanner', () => {
     expect(await screen.findByRole('article', { name: 'Oat milk' })).toBeInTheDocument();
     expect(pantry).toHaveBeenCalledTimes(2);
     expect(scanner.getByRole('status')).toHaveTextContent('Added 2 items to your pantry.');
+    expect(scanner.getByRole('status')).toHaveFocus();
   });
 
-  it('preserves an edited scan review when navigating away from Pantry', async () => {
-    fakeApi({ routes: {
-      'POST /pantry/scan-photo': success({ items: [{ name: 'Milk', quantity: '1', unit: null, category: 'Dairy' }] }),
-    } });
+  it.each(['Take photo', 'Choose from gallery'])('clears a pending file from %s but preserves an edited review across tabs', async (picker) => {
+    const scan = vi.fn(success({ items: [
+      { name: 'Milk', quantity: '1', unit: null, category: 'Dairy' },
+      { name: 'Milk', quantity: '2', unit: null, category: 'Dairy' },
+    ] }));
+    fakeApi({ routes: { 'POST /pantry/scan-photo': scan } });
     const scanner = await openScanner();
     fireEvent.change(scanner.getByLabelText('Take photo'), { target: { files: [photo] } });
     click('Scan for items');
     const review = within(await scanner.findByRole('region', { name: 'Review scanned items' }));
-    field('Item name', 'Oat milk', review);
+    expect(review.getByRole('button', { name: 'Remove item 1: Milk' })).toBeVisible();
+    expect(review.getByRole('button', { name: 'Remove item 2: Milk' })).toBeVisible();
+    field('Item name', 'Oat milk', within(review.getByRole('group', { name: 'Item 1' })));
+    fireEvent.change(scanner.getByLabelText(picker), { target: { files: [photo] } });
+    expect(scanner.getByRole('button', { name: 'Scan for items' })).toHaveAttribute('aria-disabled', 'false');
     selectPage('Grocery');
     expect(screen.queryByRole('region', { name: 'Review scanned items' })).not.toBeInTheDocument();
     selectPage('Pantry');
-    expect(within(screen.getByRole('region', { name: 'Review scanned items' })).getByLabelText('Item name'))
+    const reopened = within(screen.getByRole('region', { name: 'Pantry photo scanner' }));
+    expect(within(reopened.getByRole('group', { name: 'Item 1' })).getByLabelText('Item name'))
       .toHaveValue('Oat milk');
+    expect(reopened.getByLabelText('Take photo')).toHaveValue('');
+    expect(reopened.getByLabelText('Choose from gallery')).toHaveValue('');
+    expect(reopened.getByRole('button', { name: 'Scan for items' })).toHaveAttribute('aria-disabled', 'true');
+    click('Scan for items');
+    expect(scan).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['Take photo', new File(['gif'], 'photo.gif', { type: 'image/gif' }), 'Choose a JPEG, PNG, or WebP photo.'],
+    ['Choose from gallery', new File([new Uint8Array(10 * 1024 * 1024 + 1)], 'large.webp', { type: 'image/webp' }),
+      'Choose a photo that is 10 MiB or smaller.'],
+  ])('rejects an invalid file selected with %s before uploading', async (picker, file, message) => {
+    const scan = vi.fn(success({ items: [] }));
+    const api = fakeApi({ routes: { 'POST /pantry/scan-photo': scan } });
+    const scanner = await openScanner();
+    fireEvent.change(scanner.getByLabelText('Take photo'), { target: { files: [photo] } });
+    fireEvent.change(scanner.getByLabelText(picker), { target: { files: [file] } });
+    expect(scanner.getByRole('alert')).toHaveTextContent(message);
+    expect(scanner.getByRole('button', { name: 'Scan for items' })).toHaveAttribute('aria-disabled', 'true');
+    click('Scan for items');
+    expect(api.request('/pantry/scan-photo', 'POST')).toBeUndefined();
+    fireEvent.change(scanner.getByLabelText('Choose from gallery'), { target: {
+      files: [new File([new Uint8Array(10 * 1024 * 1024)], 'limit.png', { type: 'image/png' })],
+    } });
+    expect(scanner.queryByRole('alert')).not.toBeInTheDocument();
+    click('Scan for items');
+    expect(await scanner.findByRole('status')).toHaveTextContent('No items to review');
+    expect(scan).toHaveBeenCalledTimes(1);
   });
 
   it('allows a missed item after an empty scan and preserves edits when bulk save fails', async () => {

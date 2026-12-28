@@ -1,17 +1,21 @@
-import { useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, errorMessage, type BulkPantryItemInput, type Item, type PhotoScanMode, type PhotoScanResponse, type ScannedItem } from './api';
 
 type ReviewItem = ScannedItem & { id: number; selected: boolean };
-const photoTypes = 'image/jpeg,image/png,image/webp';
+const photoTypes = ['image/jpeg', 'image/png', 'image/webp'];
+const maxPhotoBytes = 10 * 1024 * 1024;
 
-export function PhotoScanner({ active, onSaved, onOpenSettings }: {
-  active: boolean; onSaved: () => Promise<void>; onOpenSettings: () => void;
+export function PhotoScanner({ isActive, onSaved, onOpenSettings }: {
+  isActive: boolean; onSaved: () => Promise<void>; onOpenSettings: () => void;
 }) {
   const panelId = useId();
   const nextId = useRef(0);
   const pending = useRef(false);
   const camera = useRef<HTMLInputElement>(null);
   const gallery = useRef<HTMLInputElement>(null);
+  const saveButton = useRef<HTMLButtonElement>(null);
+  const noticeRef = useRef<HTMLParagraphElement>(null);
+  const focusNotice = useRef(false);
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<PhotoScanMode>('pantry');
   const [image, setImage] = useState<File>();
@@ -22,10 +26,32 @@ export function PhotoScanner({ active, onSaved, onOpenSettings }: {
   const busy = action !== undefined;
   const selectedCount = rows?.filter((row) => row.selected).length ?? 0;
 
+  useEffect(() => {
+    if (!isActive) setImage(undefined);
+  }, [isActive]);
+
+  useLayoutEffect(() => {
+    if (focusNotice.current) {
+      focusNotice.current = false;
+      noticeRef.current?.focus();
+    }
+  }, [notice]);
+
   function choosePhoto(picker: HTMLInputElement, otherPicker: HTMLInputElement | null) {
     if (pending.current) return;
     const file = picker.files?.[0];
     if (file && otherPicker) otherPicker.value = '';
+    if (file) {
+      const message = !photoTypes.includes(file.type) ? 'Choose a JPEG, PNG, or WebP photo.'
+        : file.size > maxPhotoBytes ? 'Choose a photo that is 10 MiB or smaller.' : '';
+      if (message) {
+        picker.value = '';
+        setImage(undefined);
+        setError({ message });
+        return;
+      }
+      setError(undefined);
+    }
     setImage(file ?? otherPicker?.files?.[0]);
   }
 
@@ -84,6 +110,7 @@ export function PhotoScanner({ active, onSaved, onOpenSettings }: {
     setNotice('');
     try {
       const created = await api<Item[]>('/pantry/bulk', 'POST', { items });
+      focusNotice.current = saveButton.current !== null && document.activeElement === saveButton.current;
       setRows(undefined);
       setNotice(`Added ${created.length} ${created.length === 1 ? 'item' : 'items'} to your pantry.`);
       await onSaved();
@@ -95,7 +122,7 @@ export function PhotoScanner({ active, onSaved, onOpenSettings }: {
     }
   }
 
-  if (!active) return null;
+  if (!isActive) return null;
 
   return <section className="panel stack photo-scanner" aria-label="Pantry photo scanner">
     <div className="actions">
@@ -105,6 +132,8 @@ export function PhotoScanner({ active, onSaved, onOpenSettings }: {
     <div id={panelId} hidden={!open}>
       <div className="stack">
         <p className="muted">Take or choose a photo of your groceries or receipt, then review the suggested items before saving.</p>
+        <p className="muted">When you scan, PantryDB sends the photo to your configured AI provider
+          (which may be a third-party service) to identify items. PantryDB does not store the photo.</p>
         <form className="stack" onSubmit={scan}>
           <div className="actions" role="group" aria-label="Photo type">
             <button type="button" className="secondary" aria-pressed={mode === 'pantry'} aria-disabled={busy}
@@ -112,15 +141,15 @@ export function PhotoScanner({ active, onSaved, onOpenSettings }: {
             <button type="button" className="secondary" aria-pressed={mode === 'receipt'} aria-disabled={busy}
               onClick={() => { if (!pending.current) setMode('receipt'); }}>Receipt</button>
           </div>
-          <label>Take photo<input ref={camera} type="file" accept={photoTypes} capture="environment"
+          <label>Take photo<input ref={camera} type="file" accept={photoTypes.join(',')} capture="environment"
             disabled={busy} onChange={(event) => choosePhoto(event.currentTarget, gallery.current)} /></label>
-          <label>Choose from gallery<input ref={gallery} type="file" accept={photoTypes}
+          <label>Choose from gallery<input ref={gallery} type="file" accept={photoTypes.join(',')}
             disabled={busy} onChange={(event) => choosePhoto(event.currentTarget, camera.current)} /></label>
           <div className="actions"><button aria-disabled={busy || !image}>
             {action === 'scan' ? 'Scanning…' : 'Scan for items'}
           </button></div>
         </form>
-        {notice && <p className="notice" role="status">{notice}</p>}
+        {notice && <p className="notice" role="status" ref={noticeRef} tabIndex={-1}>{notice}</p>}
         {error && <div className="notice error">
           <div role="alert"><p>{error.message}</p>
             {error.aiSetup && <p>In Settings, learn how to configure a vision model. Gemini, Groq, and OpenRouter offer free tiers.</p>}
@@ -137,7 +166,7 @@ export function PhotoScanner({ active, onSaved, onOpenSettings }: {
             <div className="actions photo-review-actions">
               <label><input type="checkbox" checked={row.selected} disabled={busy}
                 onChange={(event) => updateRow(row.id, { selected: event.target.checked })} />Include item</label>
-              <button className="quiet danger" aria-label={`Remove ${row.name || `item ${index + 1}`}`}
+              <button className="quiet danger" aria-label={`Remove item ${index + 1}${row.name.trim() ? `: ${row.name.trim()}` : ''}`}
                 aria-disabled={busy} onClick={() => {
                   if (!pending.current) setRows(rows.filter(({ id }) => id !== row.id));
                 }}>Remove</button>
@@ -157,7 +186,7 @@ export function PhotoScanner({ active, onSaved, onOpenSettings }: {
             <button className="secondary" aria-disabled={busy} onClick={() => {
               if (!pending.current) setRows([...rows, { id: ++nextId.current, selected: true, name: '', quantity: '1', unit: null, category: '' }]);
             }}>Add missed item</button>
-            <button aria-disabled={busy || !selectedCount} onClick={save}>
+            <button ref={saveButton} aria-disabled={busy || !selectedCount} onClick={save}>
               {action === 'save' ? 'Adding to pantry…' : 'Add Selected to Pantry'}
             </button>
           </div>

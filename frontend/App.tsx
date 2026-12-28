@@ -100,7 +100,7 @@ function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
 
   function inventory(name: ListName) {
     if (!lists.data) return null;
-    return <Inventory key={name} name={name} items={lists.data[name]} busy={busy} active={page === (name === 'pantry' ? 'Pantry' : 'Grocery')}
+    return <Inventory key={name} name={name} items={lists.data[name]} busy={busy} isActive={page === (name === 'pantry' ? 'Pantry' : 'Grocery')}
       refreshLists={lists.refresh} onOpenAiSettings={() => changePage('Settings', true)}
       summary={name === 'grocery' ? lists.data.summary : undefined}
       write={(suffix, method, body) => write('/' + name + suffix, method, body)}

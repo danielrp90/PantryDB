@@ -52,8 +52,8 @@ export function ItemForm({ item, busy, onSave, onCancel }: {
   </form>;
 }
 
-export function Inventory({ name, items, summary, busy, active, write, review, refreshLists, onOpenAiSettings }: {
-  name: ListName; items: Item[]; summary?: GrocerySummary; busy: boolean; active: boolean;
+export function Inventory({ name, items, summary, busy, isActive, write, review, refreshLists, onOpenAiSettings }: {
+  name: ListName; items: Item[]; summary?: GrocerySummary; busy: boolean; isActive: boolean;
   write: (suffix: string, method: string, body?: unknown) => Promise<boolean>;
   review?: (item: Item) => void;
   refreshLists: () => Promise<void>; onOpenAiSettings: () => void;
@@ -66,7 +66,7 @@ export function Inventory({ name, items, summary, busy, active, write, review, r
   for (const item of filtered) categories.set(item.category, [...(categories.get(item.category) ?? []), item]);
 
   return <>
-    {active && <div className="page-heading">
+    {isActive && <div className="page-heading">
       <p className="eyebrow">{grocery ? 'THE SHOPPING LIST' : 'THE CUPBOARD'}</p>
       <h1>{grocery ? 'Grocery List' : 'Pantry Inventory'}</h1>
       <p>{grocery ? 'Keep track of what you need and what it might cost.' : 'See what’s on hand and send running-low items to the grocery list.'}</p>
@@ -77,8 +77,8 @@ export function Inventory({ name, items, summary, busy, active, write, review, r
         <ul className="pills">{Object.entries(summary.categories).map(([category, cost]) => <li key={category}>{category} · {money(cost)}</li>)}</ul>
       </div>
     </section>}
-    {!grocery && <PhotoScanner active={active} onSaved={refreshLists} onOpenSettings={onOpenAiSettings} />}
-    {active && <>
+    {!grocery && <PhotoScanner isActive={isActive} onSaved={refreshLists} onOpenSettings={onOpenAiSettings} />}
+    {isActive && <>
     <section className="panel"><h2>Add to {grocery ? 'grocery' : 'pantry'}</h2>
       <ItemForm busy={busy} onSave={(item) => write('', 'POST', item)} />
     </section>
