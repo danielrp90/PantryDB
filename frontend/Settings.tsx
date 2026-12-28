@@ -5,6 +5,7 @@ import {
   type KeepRemoteList, type KeepRemoteListsResponse, type Provider,
   type ProviderCheck, type SecretFieldState, type SetupCredentials, type SetupCredentialsUpdate, type SetupProvider, type SetupStatus,
 } from './api';
+import { AzureStandardSync } from './AzureStandardSync';
 import { SetupGuide } from './SetupGuides';
 
 const setupProviders: SetupProvider[] = ['google_tasks', 'keep', 'azure_standard', 'kroger', 'themealdb', 'ollama'];
@@ -559,6 +560,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
         </> : <div className="actions"><button disabled={!tasks.configured} aria-disabled={busy} onClick={connectTasks}>Connect Google Tasks</button></div>}
       </>}
     </section>
+    <AzureStandardSync refreshLists={refreshLists} />
     <section className="panel stack" aria-labelledby="setup-heading">
       <h2 id="setup-heading">Setup Checklist</h2>
       {credentialsUnavailable && <p className="muted" role="status">Live credential editing is unavailable. You can still use the setup guides and test connections.</p>}
