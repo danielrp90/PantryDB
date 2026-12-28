@@ -474,7 +474,7 @@ def test_azure_flags_non_food_departments_and_keeps_food_within_the_limit(mock_h
     assert [(match.category, match.non_food) for match in provider.search("basil")] == [
         ("Basil Seeds", True), ("Dried Basil", False),
     ]
-    [match] = provider.search("basil", limit=1)
+    [match] = provider.search("basil", limit=1, food_first=True)
     assert match.provider_product_id == "HS1524"
     assert "non_food" not in match.model_dump()
 
@@ -507,6 +507,35 @@ def test_azure_keeps_culinary_categories_in_non_food_departments(mock_http, path
     assert match.non_food is non_food
 
 
+@pytest.mark.parametrize(("food_first", "expected"), [
+    (False, ["SEED1", "SEED2"]),
+    (True, ["FOOD", "SEED1"]),
+])
+def test_azure_prefers_food_when_trimming_only_on_request(mock_http, food_first, expected):
+    def handler(request):
+        if request.url.path == "/products":
+            return httpx.Response(200, json=[
+                {"name": "Basil", "packaging": [{"code": code, "stock": 5, "price": price, "primary-category": category}]}
+                for code, price, category in [("SEED1", 1, 2), ("SEED2", 2, 2), ("FOOD", 9, 1)]
+            ])
+        category = int(request.url.path.removeprefix("/category/"))
+        name = {1: "Food", 2: "Outdoor & Garden"}[category]
+        return httpx.Response(200, json={"id": category, "name": name, "parent": None})
+
+    mock_http(handler)
+    results = providers.AzureStandardProvider().search("basil", limit=2, food_first=food_first)
+    assert [match.provider_product_id for match in results] == expected
+
+
+@pytest.mark.parametrize("category", [{"id": 1}, [1], "1", None])
+def test_azure_ignores_malformed_primary_category(mock_http, category):
+    mock_http(lambda request: httpx.Response(200, json=[{
+        "name": "Basil", "packaging": [{"code": "A1", "stock": 5, "primary-category": category}],
+    }]))
+    [match] = providers.AzureStandardProvider().search("basil")
+    assert (match.provider_product_id, match.non_food) == ("A1", False)
+
+
 def test_azure_trim_keeps_in_stock_non_food_over_unavailable_food(mock_http):
     def handler(request):
         if request.url.path == "/products":
@@ -521,5 +550,5 @@ def test_azure_trim_keeps_in_stock_non_food_over_unavailable_food(mock_http):
         return httpx.Response(200, json={"id": category, "name": name, "parent": None})
 
     mock_http(handler)
-    results = providers.AzureStandardProvider().search("cucumber", limit=3)
+    results = providers.AzureStandardProvider().search("cucumber", limit=3, food_first=True)
     assert [match.provider_product_id for match in results] == ["FOOD", "SEED1", "SEED2"]

@@ -8,6 +8,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from app import google_tasks, recipes
+from app.grocery_providers import AzureStandardProvider
 from app.integrations import IntegrationUnavailable, ProductMatch, get_grocery_providers
 from app.main import app
 from app.models import Base, GoogleTasksConnection, GroceryItem, Product, Recipe, User
@@ -423,3 +424,50 @@ def test_culinary_seeds_still_match(signed_in, description, size):
     app.dependency_overrides[get_grocery_providers] = lambda: {"kroger": kroger}
     [store] = post_handoff(signed_in, ingredients=["seeds"], stores=["kroger"], add_to_grocery_list=False)["stores"]
     assert store["items"][0]["matched"]
+
+
+@pytest.mark.parametrize(("description", "size", "category"), [
+    ("Salmon Recipe Cat Food", "3 oz", "Uncategorized"),
+    ("Basil Chicken Bites", "3 oz", "Pet Care"),
+    ("Sweet Basil Essential Oil", "1 floz", "Uncategorized"),
+    ("Herb Potting Soil for Basil", "8 qt", "Uncategorized"),
+    ("Lemon Basil All-Purpose Cleaner", "28 floz", "Uncategorized"),
+    ("Basil Scented Refill", "28 floz", "Cleaning Products"),
+    ("Zinnia Flower Seeds", "1 g", "Uncategorized"),
+    ("Basil, Genovese Seed", "1 packet", "Uncategorized"),
+    ("Basil, Genovese", "1 g", "Garden & Patio"),
+])
+def test_catalog_handoffs_skip_non_food_from_other_providers(signed_in, description, size, category):
+    kroger = Mock()
+    kroger.search.return_value = [
+        match("kroger", "1", 1).model_copy(update={"description": description, "size": size, "category": category}),
+    ]
+    app.dependency_overrides[get_grocery_providers] = lambda: {"kroger": kroger}
+    [store] = post_handoff(signed_in, ingredients=["basil"], stores=["kroger"], add_to_grocery_list=False)["stores"]
+    assert not store["items"][0]["matched"]
+
+
+@pytest.mark.parametrize(("description", "size", "category"), [
+    ("Active Dry Yeast", "1 packet", "Baking Goods"),
+    ("Chia Seeds, Black", "12 oz", "Natural & Organic"),
+    ("Hibiscus Flower, Cut & Sifted", "1 lb", "Hibiscus Flowers, Cut & Sifted"),
+    ("Bleached All-Purpose Flour", "5 lb", "Baking Goods"),
+    ("Real Yogurt, Starter Culture", "1 packet", "Yogurt Starter"),
+])
+def test_culinary_items_from_other_providers_still_match(signed_in, description, size, category):
+    kroger = Mock()
+    kroger.search.return_value = [
+        match("kroger", "1", 1).model_copy(update={"description": description, "size": size, "category": category}),
+    ]
+    app.dependency_overrides[get_grocery_providers] = lambda: {"kroger": kroger}
+    [store] = post_handoff(signed_in, ingredients=["basil"], stores=["kroger"], add_to_grocery_list=False)["stores"]
+    assert store["items"][0]["matched"]
+
+
+def test_azure_handoffs_search_food_first(signed_in):
+    azure = Mock(spec=AzureStandardProvider)
+    azure.name = "azure_standard"
+    azure.search.return_value = []
+    app.dependency_overrides[get_grocery_providers] = lambda: {"azure_standard": azure}
+    post_handoff(signed_in, ingredients=["basil"], stores=["azure_standard"], add_to_grocery_list=False)
+    azure.search.assert_called_once_with("basil", food_first=True)

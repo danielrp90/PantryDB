@@ -221,7 +221,7 @@ class AzureStandardProvider:
 
         return {category: (records[category][0], path(category)) for category in needed if category in records}
 
-    def search(self, term: str, *, limit: int = LIMIT) -> list[ProductMatch]:
+    def search(self, term: str, *, limit: int = LIMIT, food_first: bool = False) -> list[ProductMatch]:
         term = term.strip()
         if not term or limit <= 0:
             return []
@@ -255,12 +255,12 @@ class AzureStandardProvider:
                         matches.append((match, pack.get("primary-category")))
             categories = self._category_paths(client, {category for _, category in matches if isinstance(category, int)})
             for match, category in matches:
-                if category in categories:
+                if isinstance(category, int) and category in categories:
                     match.category, path = categories[category]
                     match.non_food = _azure_non_food(path, match.size)
         results = [match for match, _ in matches]
         if len(results) > limit:
-            results.sort(key=_trim_order)
+            results.sort(key=_trim_order if food_first else _match_order)
         return results[:limit]
 
 
