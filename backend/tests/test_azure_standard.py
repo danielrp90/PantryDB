@@ -423,6 +423,12 @@ def test_order_sync_pagination_and_cookie_rotation(signed_in, azure, monkeypatch
     assert response.json()["orders_fetched"] == 3
     assert response.json()["items_imported"] == 3
 
+    order_requests = [req for req in azure.requests if req.url.path == "/orders"]
+    assert len(order_requests) == 2
+    assert f"as_session={COOKIE_VALUE}" in order_requests[0].headers["cookie"]
+    assert "as_session=rotated-session-cookie-999" in order_requests[1].headers["cookie"]
+    assert COOKIE_VALUE not in order_requests[1].headers["cookie"]
+
     db, gen = db_session()
     try:
         conn = db.scalar(select(AzureStandardConnection))

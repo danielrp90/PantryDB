@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, HTTPException, Response
-from httpx import Client, HTTPError, InvalidURL
+from httpx import Client, Cookies, HTTPError, InvalidURL, URL
 from pydantic import BaseModel, Field, SecretStr, StringConstraints, ValidationError
 from sqlalchemy import func, select
 
@@ -165,6 +165,14 @@ def _extract_person_id(payload) -> str | None:
         if value:
             return value
     return None
+
+
+def _cookie_jar(cookies: dict[str, str]) -> Cookies:
+    jar = Cookies()
+    domain = URL(API_URL).host or ""
+    for name, value in cookies.items():
+        jar.set(name, value, domain=domain, path="/")
+    return jar
 
 
 def _extract_cookies(client: Client) -> dict[str, str]:
@@ -437,7 +445,9 @@ def fetch_order_history(
     """Fetch purchased Azure Standard orders and line items using stored session cookies."""
     known = known_order_ids or set()
     try:
-        with Client(base_url=API_URL, timeout=TIMEOUT, cookies=cookies, follow_redirects=False) as client:
+        with Client(
+            base_url=API_URL, timeout=TIMEOUT, cookies=_cookie_jar(cookies), follow_redirects=False,
+        ) as client:
             orders: list[dict] = []
             seen_order_ids: set[str] = set()
             for page in range(MAX_PAGES):
