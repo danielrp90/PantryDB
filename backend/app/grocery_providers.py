@@ -21,12 +21,15 @@ _AZURE_CATEGORY_TTL = 3600
 _WHOLE_FOODS_MAX_LIMIT = 60
 _PACK_OF = re.compile(r"\bpack of (\d+)\b", re.IGNORECASE)
 _PACK = re.compile(
-    r"\b(\d+)\s*-?\s*(?:pk|packs?|count|ct|cans|bottles|bars|pouches|cups)\b", re.IGNORECASE,
+    r"(?<![\d.])\b(\d+)\s*-?\s*(?:pk|packs?|count|ct|cans|bottles|bars|pouches|cups)\b", re.IGNORECASE,
 )
-_UNKNOWN_PACK = re.compile(r"\b(?:multi|twin|two)[ -]?pack\b", re.IGNORECASE)
+_UNKNOWN_PACK = re.compile(r"\b(?:multi|twin|two)[ -]?packs?\b", re.IGNORECASE)
+_CUPS = re.compile(r"(?<![\d.])\b(\d+(?:\.\d+)?)\s*-?\s*cups?\b", re.IGNORECASE)
 # On these, a volume is how much the product holds, not how much is sold.
 _CAPACITY = re.compile(
-    r"\b(?:trash|garbage|bags?|liners?|containers?|(?:paper|plastic|party|compostable) cups?)\b",
+    r"\b(?:trash|garbage|liners?|containers?|(?:paper|plastic|party|compostable) cups?|"
+    r"(?:kitchen|storage|freezer|sandwich|snack|gallon|quart|zipper|zip|slider|drawstring|"
+    r"compost|compostable|lawn|leaf|wastebasket) bags?)\b",
     re.IGNORECASE,
 )
 _MULTIPLIED = re.compile(r"\d+(?:\s*[x×]|\s+/\s)", re.IGNORECASE)
@@ -348,7 +351,7 @@ def _whole_foods_size(product, name):
         return f"1 {uom.strip()}"[:80]
     head = re.sub(r"(?i)(\d)-(?=(?:ounce|oz)\b)", r"\1 ", name.split("|")[0])
     sizes = []
-    for part in map(str.strip, re.split(r"[,()]| - ", head)):
+    for part in map(str.strip, re.split(r"(?i)[,()]| - |/(?=\s*[\d.]+\s*cups?\b)", head)):
         if _NUTRIENT.search(part):
             continue
         if not _size_unit(part):
@@ -372,9 +375,16 @@ def _whole_foods_size(product, name):
 
 def _whole_foods_pack(head, size):
     """Return how many of `size` are sold, or None when the title does not say."""
+    quoted = re.escape(size)
+    total = rf"\btotal(?: of| volume)?:?\s*{quoted}|(?<![\d.]){quoted}\s*\(?(?:in )?total\b"
+    if re.search(total, head, re.IGNORECASE) or re.search(r"\btotal\b", size, re.IGNORECASE):
+        return 1
     if pack_of := _PACK_OF.search(head):
         return int(pack_of[1])
     amount, unit = _size_amount(size)
+    if unit == "fl oz":
+        # "16 FZ, 2 Cups" measures the volume in 8 fl oz cups.
+        head = _CUPS.sub(lambda cups: "" if Decimal(cups[1]) * 8 == amount else cups[0], head)
     counts = {int(match[1]) for match in _PACK.finditer(head) if int(match[1]) >= 2}
     if unit == "ct":
         counts.discard(amount)
