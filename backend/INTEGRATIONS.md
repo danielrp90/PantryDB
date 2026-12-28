@@ -62,6 +62,30 @@ class LLMProvider(Protocol):
   with a reason for each pick. `POST /items` takes candidate names and returns
   recommendations only; it never adds items to a list or cart.
 
+### Recipe URL import
+
+Both calls require a session. Preview fetches and parses the page but saves
+nothing; save the edited result with `POST /api/recipes`, sending each
+ingredient's `name` as a string.
+
+```text
+POST /api/recipes/import/preview {url: string}
+  -> {name: string, source: string, url: string,
+      ingredients: [{original: string, name: string}]}
+  422 {detail: string}: URL not allowed, or no recipe found
+  502 {detail: string}: the page could not be downloaded
+```
+
+Pages are read from `schema.org/Recipe` data or a
+[`recipe-scrapers`](https://github.com/hhursev/recipe-scrapers) site scraper.
+`name` is the lowercase ingredient with quantities, units and preparation notes
+removed; it is a heuristic, so let users correct it before saving.
+
+Only `http` and `https` URLs on their default ports are fetched. Every address
+the host resolves to must be public, the connection uses a checked address,
+and each redirect is checked again. Downloads are limited to 5 redirects,
+5 MiB and 15 seconds. `HTTP_PROXY`/`HTTPS_PROXY` are ignored.
+
 ### Google Tasks sync
 
 Google Tasks is the recommended list-sync integration. It uses the official

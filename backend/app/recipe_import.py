@@ -1,0 +1,152 @@
+"""Fetch a user-supplied recipe page without reaching private networks, then parse it."""
+
+import asyncio
+import codecs
+import ipaddress
+import socket
+import zlib
+
+import httpx
+from recipe_scrapers import scrape_html
+
+MAX_URL_LENGTH = 2048
+MAX_PAGE_BYTES = 5 * 1024 * 1024
+MAX_REDIRECTS = 5
+TOTAL_TIMEOUT = 15.0
+_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
+_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (compatible; PantryDB/1.0; recipe import)",
+    "Accept": "text/html,application/xhtml+xml",
+    "Accept-Encoding": "gzip",
+}
+_NAT64 = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
+
+
+class UnsafeURL(Exception):
+    """The URL is malformed or does not point at a public web server."""
+
+
+class FetchFailed(Exception):
+    """The page could not be downloaded."""
+
+
+class NoRecipe(Exception):
+    """The page has no readable recipe."""
+
+
+def get_import_transport() -> httpx.AsyncBaseTransport | None:
+    return None
+
+
+def _is_public(address: str) -> bool:
+    ip = ipaddress.ip_address(address)
+    if ip.version == 6:
+        if ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        elif ip.sixtofour or ip.teredo or any(ip in network for network in _NAT64):
+            return False
+    return ip.is_global and not (ip.is_multicast or ip.is_reserved)
+
+
+def _parse_url(url: str) -> httpx.URL:
+    if len(url) > MAX_URL_LENGTH:
+        raise UnsafeURL
+    try:
+        parsed = httpx.URL(url).copy_with(fragment=None)
+        # httpx drops default ports, so any remaining port is a non-web one.
+        web = parsed.scheme in {"http", "https"} and parsed.host and "%" not in parsed.host
+        if not web or parsed.userinfo or parsed.port is not None:
+            raise UnsafeURL
+    except (httpx.InvalidURL, ValueError):
+        raise UnsafeURL from None
+    return parsed
+
+
+async def _resolve(url: httpx.URL) -> list[str]:
+    try:
+        records = await asyncio.get_running_loop().getaddrinfo(
+            url.raw_host.decode("ascii"), 443 if url.scheme == "https" else 80, type=socket.SOCK_STREAM,
+        )
+    except (OSError, UnicodeError):
+        raise FetchFailed from None
+    addresses = list(dict.fromkeys(record[4][0] for record in records))
+    if not addresses or not all(_is_public(address) for address in addresses):
+        raise UnsafeURL
+    return addresses
+
+
+async def _read_page(response: httpx.Response) -> str:
+    content_type = response.headers.get("content-type", "text/html").split(";")[0].strip().lower()
+    encoding = response.headers.get("content-encoding", "identity").strip().lower()
+    if content_type not in {"text/html", "application/xhtml+xml"} or encoding not in {"identity", "gzip", "x-gzip"}:
+        raise FetchFailed
+    decompressor = None if encoding == "identity" else zlib.decompressobj(16 + zlib.MAX_WBITS)
+    body = bytearray()
+    async for chunk in response.aiter_raw(65536):
+        if decompressor:
+            chunk = decompressor.decompress(chunk, MAX_PAGE_BYTES + 1 - len(body))
+        body += chunk
+        if len(body) > MAX_PAGE_BYTES:
+            raise FetchFailed
+    charset = response.charset_encoding or "utf-8"
+    try:
+        codecs.lookup(charset)
+        return body.decode(charset, errors="replace")
+    except (LookupError, ValueError):
+        return body.decode("utf-8", errors="replace")
+
+
+async def _fetch(url: httpx.URL, transport: httpx.AsyncBaseTransport | None) -> tuple[str, str]:
+    for _ in range(MAX_REDIRECTS + 1):
+        addresses = await _resolve(url)
+        for index, address in enumerate(addresses):
+            # Connect to the address that was just checked, so DNS cannot change it underneath us.
+            # A client per attempt keeps TLS connections and cookies from being shared between hosts.
+            try:
+                async with httpx.AsyncClient(transport=transport, trust_env=False, timeout=_TIMEOUT) as client:
+                    request = client.build_request(
+                        "GET", url.copy_with(host=address),
+                        headers={**_HEADERS, "Host": url.netloc.decode("ascii")},
+                        extensions={"sni_hostname": url.raw_host.decode("ascii")},
+                    )
+                    response = await client.send(request, stream=True, follow_redirects=False)
+                    try:
+                        if response.status_code in {301, 302, 303, 307, 308}:
+                            location = response.headers.get("location")
+                            if not location:
+                                raise FetchFailed
+                            url = _parse_url(str(url.join(location)))
+                            break
+                        if response.status_code != 200:
+                            raise FetchFailed
+                        return str(url), await _read_page(response)
+                    finally:
+                        await response.aclose()
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                if index == len(addresses) - 1:
+                    raise
+    raise FetchFailed
+
+
+async def fetch_page(url: str, transport: httpx.AsyncBaseTransport | None = None) -> tuple[str, str]:
+    """Return the final URL and HTML, validating the address of every redirect hop."""
+    try:
+        return await asyncio.wait_for(_fetch(_parse_url(url), transport), TOTAL_TIMEOUT)
+    except (TimeoutError, asyncio.TimeoutError, httpx.HTTPError, httpx.InvalidURL, zlib.error):
+        raise FetchFailed from None
+
+
+def parse_recipe(html: str, url: str) -> tuple[str, list[str]]:
+    """Return the title and raw ingredient lines from schema.org data or a site-specific scraper."""
+    try:
+        scraper = scrape_html(html, url, supported_only=False)
+        ingredients = [line.strip() for line in scraper.ingredients() if line.strip()]
+    except Exception:  # recipe-scrapers raises many unrelated types on unexpected markup.
+        raise NoRecipe from None
+    if not ingredients:
+        raise NoRecipe
+    try:
+        title = " ".join(scraper.title().split())
+    except Exception:
+        title = ""
+    return title, ingredients

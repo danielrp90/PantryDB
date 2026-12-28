@@ -1,18 +1,26 @@
 from typing import Annotated
+from urllib.parse import urlsplit
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, HttpUrl
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .auth import CurrentUser
 from .db import DB
+from .ingredients import ingredient_name
 from .integrations import IntegrationUnavailable, Name, RecipeProvider, get_recipe_provider
 from .items import normalize
 from .models import GroceryItem, PantryItem, Recipe
+from .recipe_import import (
+    MAX_URL_LENGTH, FetchFailed, NoRecipe, UnsafeURL, fetch_page, get_import_transport, parse_recipe,
+)
 
 router = APIRouter(prefix="/recipes", tags=["Recipes"], responses={401: {"description": "No valid session"}})
 RecipeSearch = Annotated[RecipeProvider, Depends(get_recipe_provider)]
+ImportTransport = Annotated[httpx.AsyncBaseTransport | None, Depends(get_import_transport)]
 
 
 def normalize_ingredients(ingredients: list[str]) -> list[str]:
@@ -44,6 +52,22 @@ class RecipeSearchOut(BaseModel):
 
 class AddedIngredients(BaseModel):
     added: list[str]
+
+
+class ImportIn(BaseModel):
+    url: str = Field(min_length=1, max_length=MAX_URL_LENGTH)
+
+
+class PreviewIngredient(BaseModel):
+    original: str = Field(description="The ingredient line as published.")
+    name: str = Field(description="Normalized name used for pantry matching.")
+
+
+class RecipePreview(BaseModel):
+    name: str
+    source: str
+    url: str
+    ingredients: list[PreviewIngredient]
 
 
 def pantry_ids(db: Session, user_id: int) -> set[str]:
@@ -112,6 +136,33 @@ def search_recipes(db: DB, user: CurrentUser, provider: RecipeSearch, q: Annotat
     pantry = pantry_ids(db, user.id)
     results = sorted((score_recipe(recipe, pantry) for recipe in candidates), key=lambda recipe: -recipe["score"])
     return {"recipes": results, "warning": warning}
+
+
+@router.post("/import/preview", response_model=RecipePreview, summary="Preview a recipe from a web page",
+             description="Nothing is saved. Edit the preview, then save it with `POST /recipes`.",
+             responses={422: {"description": "URL not allowed, or no recipe found on the page"},
+                        502: {"description": "The page could not be downloaded"}})
+async def preview_import(payload: ImportIn, db: DB, user: CurrentUser, transport: ImportTransport):
+    db.close()  # Do not hold a database connection while waiting on the remote site.
+    try:
+        url, html = await fetch_page(payload.url.strip(), transport)
+        if len(url) > MAX_URL_LENGTH:
+            raise FetchFailed
+        title, lines = await run_in_threadpool(parse_recipe, html, url)
+    except UnsafeURL:
+        raise HTTPException(422, "Enter the address of a public http or https web page.") from None
+    except FetchFailed:
+        raise HTTPException(502, "The recipe page could not be downloaded.") from None
+    except NoRecipe:
+        raise HTTPException(422, "No recipe was found on that page.") from None
+    source = urlsplit(url).hostname.removeprefix("www.")[:120]
+    return {
+        "name": title[:200].strip() or source, "source": source, "url": url,
+        "ingredients": [
+            {"original": line, "name": ingredient_name(line)[:200].strip()}
+            for line in lines if not line.endswith(":")
+        ][:100],
+    }
 
 
 @router.post("", status_code=201, response_model=RecipeOut, summary="Save a custom or imported recipe")

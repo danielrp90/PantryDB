@@ -97,6 +97,9 @@ Calendar. Configure and authorize list sync separately.
   Normalize ingredient names to a canonical lowercase `simple_id`, and score against current pantry
   inventory as `found / total` (zero for recipes with no ingredients).
   Show found and missing ingredients alongside the score.
+- **Recipe URL import:** `POST /api/recipes/import/preview` returns an editable
+  preview of a public recipe page, saved with `POST /api/recipes`. See the
+  [contract and URL restrictions](backend/INTEGRATIONS.md#recipe-url-import).
 - **Meal Picker & Planner:** Suggest meals from current pantry inventory,
   pick from scored recipe options, schedule meals for the week, and add
   missing ingredients to the grocery list.

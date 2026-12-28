@@ -1,0 +1,265 @@
+import asyncio
+import gzip
+import json
+import socket
+
+import httpx
+import pytest
+
+from app import recipe_import
+from app.ingredients import ingredient_name
+from app.main import app
+from app.recipe_import import get_import_transport
+
+PUBLIC = "93.184.216.34"
+PREVIEW = "/api/recipes/import/preview"
+UNSAFE = "Enter the address of a public http or https web page."
+DOWNLOAD = "The recipe page could not be downloaded."
+NO_RECIPE = "No recipe was found on that page."
+
+
+@pytest.fixture
+def dns(monkeypatch):
+    hosts = {"recipes.example": [PUBLIC], "www.other.example": ["2606:4700::1111"]}
+
+    real = socket.getaddrinfo
+
+    def getaddrinfo(host, port, *args, **kwargs):
+        if isinstance(host, bytes):
+            host = host.decode()
+        if host in hosts:
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port)) for address in hosts[host]]
+        # IP literals (including forms like 127.1) resolve offline; any other name is unknown.
+        return real(host, port, type=socket.SOCK_STREAM, flags=socket.AI_NUMERICHOST)
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    return hosts
+
+
+@pytest.fixture
+def web(dns, monkeypatch):
+    """Serve every outbound import request from `web.handler`; no test touches the network."""
+    class Web:
+        requests = []
+        handler = staticmethod(lambda request: page(recipe_html()))
+
+    def handle(request):
+        Web.requests.append(request)
+        return Web.handler(request)
+
+    monkeypatch.setitem(app.dependency_overrides, get_import_transport, lambda: httpx.MockTransport(handle))
+    return Web
+
+
+def recipe_html(**overrides):
+    recipe = {
+        "@context": "https://schema.org", "@type": "Recipe", "name": "Garlic &amp; Chicken",
+        "recipeIngredient": [
+            "1 lb boneless, skinless Chicken   Breast", "3 cloves garlic, minced",
+            "2 tbsp olive oil", "Salt, to taste",
+        ],
+        **overrides,
+    }
+    return f'<html><head><script type="application/ld+json">{json.dumps(recipe)}</script></head></html>'
+
+
+def page(body, status=200, headers=None):
+    async def stream():
+        yield body.encode() if isinstance(body, str) else body
+
+    return httpx.Response(status, headers={"content-type": "text/html; charset=utf-8", **(headers or {})},
+                          content=stream())
+
+
+def preview(client, url="https://recipes.example/dinner"):
+    return client.post(PREVIEW, json={"url": url})
+
+
+def test_preview_then_save_matches_the_pantry(signed_in, web):
+    signed_in.post("/api/pantry", json={"name": "Chicken Breast"}).raise_for_status()
+    signed_in.post("/api/pantry", json={"name": "Garlic"}).raise_for_status()
+
+    result = preview(signed_in, " https://recipes.example/dinner?id=1#comments ").raise_for_status().json()
+    assert result == {
+        "name": "Garlic & Chicken", "source": "recipes.example", "url": "https://recipes.example/dinner?id=1",
+        "ingredients": [
+            {"original": "1 lb boneless, skinless Chicken Breast", "name": "chicken breast"},
+            {"original": "3 cloves garlic, minced", "name": "garlic"},
+            {"original": "2 tbsp olive oil", "name": "olive oil"},
+            {"original": "Salt, to taste", "name": "salt"},
+        ],
+    }
+    assert signed_in.get("/api/recipes").json() == []
+
+    saved = signed_in.post("/api/recipes", json={
+        **result, "ingredients": [item["name"] for item in result["ingredients"][:3]],
+    }).raise_for_status().json()
+    assert saved["url"] == result["url"]
+    assert saved["found_ingredients"] == ["chicken breast", "garlic"]
+    assert saved["missing_ingredients"] == ["olive oil"]
+
+
+def test_connects_to_the_validated_address_with_the_original_host(signed_in, web):
+    preview(signed_in).raise_for_status()
+    request = web.requests[0]
+    assert request.url.host == PUBLIC
+    assert request.headers["host"] == "recipes.example"
+    assert request.extensions["sni_hostname"] == "recipes.example"
+
+
+@pytest.mark.parametrize("url", [
+    "file:///etc/passwd", "ftp://recipes.example/x", "recipes.example/x", "https://", "http://[bad",
+    "https://user:password@recipes.example/", "http://recipes.example:8000/", "https://recipes.example:22/",
+    "http://127.0.0.1/", "http://127.1/", "http://2130706433/", "http://0.0.0.0/", "http://10.0.0.5/",
+    "http://172.16.0.1/", "http://192.168.1.1/", "http://169.254.169.254/latest/meta-data/",
+    "http://100.100.100.100/", "http://224.0.0.1/", "http://[::1]/", "http://[::]/", "http://[fe80::1]/",
+    "http://[fd00::1]/", "http://[::ffff:127.0.0.1]/", "http://[64:ff9b::a9fe:a9fe]/", "http://[2002:7f00:1::]/",
+])
+def test_rejects_unsafe_urls_without_connecting(signed_in, web, url):
+    response = preview(signed_in, url)
+    assert (response.status_code, response.json()) == (422, {"detail": UNSAFE})
+    assert web.requests == []
+
+
+@pytest.mark.parametrize("addresses", [["10.1.2.3"], [PUBLIC, "127.0.0.1"]])
+def test_rejects_names_resolving_to_any_private_address(signed_in, web, dns, addresses):
+    dns["internal.example"] = addresses
+    assert preview(signed_in, "http://internal.example/").status_code == 422
+    assert web.requests == []
+
+
+def test_follows_redirects_and_revalidates_each_hop(signed_in, web):
+    web.handler = lambda request: (
+        page("", 302, {"location": "https://www.other.example/final"}) if request.url.path == "/dinner"
+        else page(recipe_html())
+    )
+    result = preview(signed_in).raise_for_status().json()
+    assert (result["url"], result["source"]) == ("https://www.other.example/final", "other.example")
+    assert web.requests[1].headers["host"] == "www.other.example"
+
+
+@pytest.mark.parametrize("location", ["http://127.0.0.1/admin", "//169.254.169.254/", "file:///etc/passwd"])
+def test_rejects_redirects_to_unsafe_targets(signed_in, web, location):
+    web.handler = lambda request: page("", 301, {"location": location})
+    assert preview(signed_in).status_code == 422
+    assert len(web.requests) == 1
+
+
+def test_redirect_loops_are_bounded(signed_in, web):
+    web.handler = lambda request: page("", 302, {"location": "/again"})
+    assert preview(signed_in).status_code == 502
+    assert len(web.requests) == recipe_import.MAX_REDIRECTS + 1
+
+
+def test_tries_the_next_address_when_one_cannot_connect(signed_in, web, dns):
+    dns["recipes.example"] = ["2606:4700::1111", PUBLIC]
+
+    def handler(request):
+        if request.url.host != PUBLIC:
+            raise httpx.ConnectError("unreachable", request=request)
+        return page(recipe_html())
+
+    web.handler = handler
+    assert preview(signed_in).status_code == 200
+
+
+def raise_timeout(request):
+    raise httpx.ReadTimeout("slow", request=request)
+
+
+@pytest.mark.parametrize("handler", [
+    raise_timeout,
+    lambda _: page("", 404),
+    lambda _: page("", 302),
+    lambda _: page("%PDF", headers={"content-type": "application/pdf"}),
+    lambda _: page("x", headers={"content-encoding": "br"}),
+    lambda _: page("not gzip", headers={"content-encoding": "gzip"}),
+])
+def test_download_failures(signed_in, web, handler):
+    web.handler = handler
+    response = preview(signed_in)
+    assert (response.status_code, response.json()) == (502, {"detail": DOWNLOAD})
+
+
+def test_unknown_host_is_a_download_failure(signed_in, web):
+    assert preview(signed_in, "https://missing.example/").status_code == 502
+
+
+def test_whole_request_has_a_deadline(signed_in, web, monkeypatch):
+    async def stall(url):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(recipe_import, "_resolve", stall)
+    monkeypatch.setattr(recipe_import, "TOTAL_TIMEOUT", 0.05)
+    assert preview(signed_in).status_code == 502
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_page_size_is_limited(signed_in, web, monkeypatch, compressed):
+    monkeypatch.setattr(recipe_import, "MAX_PAGE_BYTES", 1000)
+    body = recipe_html() + " " * 100_000
+    headers = {"content-encoding": "gzip"} if compressed else {}
+    web.handler = lambda _: page(gzip.compress(body.encode()) if compressed else body, headers=headers)
+    assert preview(signed_in).status_code == 502
+
+
+def test_reads_gzip_pages(signed_in, web):
+    web.handler = lambda _: page(gzip.compress(recipe_html().encode()), headers={"content-encoding": "gzip"})
+    assert preview(signed_in).raise_for_status().json()["name"] == "Garlic & Chicken"
+
+
+@pytest.mark.parametrize("html", [
+    "", "<html><title>Hello</title></html>", '<script type="application/ld+json">{broken</script>',
+    recipe_html(recipeIngredient=[]), recipe_html(**{"@type": "Article"}),
+])
+def test_pages_without_a_recipe(signed_in, web, html):
+    web.handler = lambda _: page(html)
+    response = preview(signed_in)
+    assert (response.status_code, response.json()) == (422, {"detail": NO_RECIPE})
+
+
+def test_graph_data_and_preview_limits_are_saveable(signed_in, web):
+    recipe = {"@type": "Recipe", "recipeIngredient": ["For the sauce:", "x" * 300, *[f"item {n}" for n in range(120)]]}
+    html = json.dumps({"@context": "https://schema.org", "@graph": [recipe]})
+    web.handler = lambda _: page(f'<script type="application/ld+json">{html}</script>')
+    result = preview(signed_in).raise_for_status().json()
+    assert result["name"] == "recipes.example"
+    names = [item["name"] for item in result["ingredients"]]
+    assert len(names) == 100 and names[0] == "x" * 200
+    signed_in.post("/api/recipes", json={**result, "ingredients": names}).raise_for_status()
+
+
+def test_preview_requires_a_session_and_a_url(client, web):
+    assert preview(client).status_code == 401
+    client.post("/api/auth/dev-login").raise_for_status()
+    assert client.post(PREVIEW, json={}).status_code == 422
+    assert preview(client, "https://recipes.example/" + "a" * 2048).status_code == 422
+    assert client.post(PREVIEW, json={"url": "https://recipes.example/"},
+                       headers={"origin": "https://evil.example"}).status_code == 403
+    assert web.requests == []
+
+
+@pytest.mark.parametrize(("line", "name"), [
+    ("2 cups all-purpose flour, sifted", "all-purpose flour"),
+    ("1 (15 ounce) can black beans, rinsed and drained", "black beans"),
+    ("1/2 cup (1 stick) unsalted butter, softened", "unsalted butter"),
+    ("1 14-ounce can coconut milk", "coconut milk"),
+    ("1½ lbs. ground beef", "ground beef"),
+    ("200g/7oz plain flour", "plain flour"),
+    ("2 x 400g tins chopped tomatoes", "tomatoes"),
+    ("1 cup plus 2 tbsp sugar", "sugar"),
+    ("1 cup 2% milk", "2% milk"),
+    ("a pinch of salt", "salt"),
+    ("3-4 ripe bananas, mashed", "bananas"),
+    ("freshly ground black pepper", "black pepper"),
+    ("2 garlic cloves", "garlic"),
+    ("1 cup half-and-half", "half-and-half"),
+    ("7up", "7up"),
+    ("Cloves", "cloves"),
+    ("  Olive   Oil ", "olive oil"),
+    ("2 cups", "2 cups"),
+    ("caster sugar to serve (optional)", "caster sugar"),
+    ("1 tbsp oil plus a little extra for frying", "oil"),
+])
+def test_ingredient_names(line, name):
+    assert ingredient_name(line) == name
