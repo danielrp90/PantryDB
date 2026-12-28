@@ -90,6 +90,7 @@ def test_unusable_rows_and_fields(mock_http):
     ("Sparkling Water 8pk 8 x 12 FZ", "8 x 12 FZ"),
     ("Sparkling Water 8pk, 8 X 12 FZ", "8 X 12 FZ"),
     ("Orange Juice Multipack, 8 FZ, 1 Count", None),
+    ("Orange Juice Multipack, 8 x 12 FZ, 1 Count", "8 x 12 FZ"),
     ("Orange Juice Multipack, 1 Count, 8 FZ, 6 Count", "6 x 8 FZ"),
     ("Sparkling Water, 12 FZ Cans, 8 Count", "8 x 12 FZ Cans"),
     ("Sparkling Water 8ct, 12 FZ", "8 x 12 FZ"),

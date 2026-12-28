@@ -242,6 +242,7 @@ def test_bulk_creates_normalized_account_owned_items_in_request_order(signed_in)
     assert milk == {
         "id": milk["id"], "name": "Milk", "simple_id": "milk", "quantity": "2.000", "size": "1 gallon",
         "category": "Dairy", "price": None, "unit_price": None, "product_id": None,
+            "product_url": None,
     }
     assert apples["name"] == "Apples"
     assert apples["category"] == "Uncategorized"

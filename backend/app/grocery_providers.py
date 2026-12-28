@@ -361,7 +361,7 @@ def _whole_foods_size(product, name):
     if not pack and _size_unit(size) == "fl oz" and not _DAIRY.search(head):
         counts = (match for regex in (_PACK, _COUNT) for match in regex.finditer(head))
         pack = next((match for match in counts if int(match[1]) >= 2), None)
-        if not pack and "multipack" in head.lower():
+        if not pack and "multipack" in head.lower() and not _MULTIPLIED.match(size):
             return None
     if pack and int(pack[1]) > 1 and not _MULTIPLIED.match(size):
         size = f"{int(pack[1])} x {size}"
