@@ -382,8 +382,10 @@ describe('pantry photo scanner', () => {
       expect(alert).toHaveTextContent('Settings → AI / Vision Provider');
       click('Open AI Settings');
       expect(await screen.findByRole('heading', { name: 'AI / Vision Provider' })).toHaveFocus();
-      expect(screen.getByRole('link', { name: 'Read the photo scanning setup guide' }))
-        .toHaveAttribute('href', expect.stringContaining('#pantry-photo-scanning'));
+      const guide = screen.getByRole('link', { name: 'Read the photo scanning setup guide' });
+      expect(guide).toHaveAttribute('href', expect.stringContaining('#pantry-photo-scanning'));
+      expect(guide).toHaveAttribute('target', '_blank');
+      expect(guide).toHaveAttribute('rel', 'noopener noreferrer');
     } else {
       expect(scanner.queryByRole('button', { name: 'Open AI Settings' })).not.toBeInTheDocument();
     }
@@ -2565,7 +2567,7 @@ describe('AI / Vision Provider settings', () => {
     expect(docs).toHaveAttribute('target', '_blank');
     expect(docs).toHaveAttribute('rel', 'noopener noreferrer');
     expect(panel.getByLabelText('Model (optional)')).toHaveAttribute('placeholder', 'gemini-3.5-flash-lite');
-    expect(panel.getByLabelText('Base URL (optional)')).toHaveAttribute('placeholder', 'https://generativelanguage.googleapis.com/v1beta/openai');
+    expect(panel.queryByLabelText(/Base URL/)).not.toBeInTheDocument();
   });
 
   it('uses backend-provided presets without linking to an unsafe docs URL', async () => {
@@ -2600,7 +2602,7 @@ describe('AI / Vision Provider settings', () => {
   });
 
   it('omits unchanged overrides and the saved key, and clears the key only on explicit request', async () => {
-    const saved = { ...savedGemini, llm_base_url: 'https://vision.example.com/v1' };
+    const saved = { ...savedGemini, llm_base_url: 'https://generativelanguage.googleapis.com/v1beta/openai' };
     const update = vi.fn<Handler>()
       .mockImplementationOnce(success({ ...saved, llm_model: 'custom-model' }))
       .mockImplementationOnce(success({ ...saved, llm_model: 'custom-model', llm_api_key: notSaved }));
@@ -2619,20 +2621,27 @@ describe('AI / Vision Provider settings', () => {
 
   it.each([
     ['groq', { llm_provider: 'groq' }],
+    ['openrouter', { llm_provider: 'openrouter' }],
     ['ollama', { llm_provider: 'ollama', ollama_enabled: true }],
     ['', { llm_provider: '' }],
   ])('switches to provider %j without carrying old credentials forward', async (provider, expected) => {
-    const saved: SetupCredentials = { ...savedGemini, llm_model: 'old-model', llm_base_url: 'https://old.example.com/v1' };
+    const saved: SetupCredentials = {
+      ...savedGemini, llm_provider: 'openai_compatible', llm_model: 'old-model', llm_base_url: 'https://old.example.com/v1',
+    };
     const { api, panel, choose, save } = await openVision(saved, {
       'PUT /setup/credentials': success({ ...credentials, llm_provider: provider }),
     });
     choose(provider);
     if (provider) {
       expect(panel.getByLabelText('Model (optional)')).toHaveValue('');
-      expect(panel.getByLabelText('Base URL (optional)')).toHaveValue('');
       expect(panel.getByLabelText('API key')).toHaveValue('');
     }
-    if (provider === 'ollama') expect(panel.getByText(/not recommended on the free VM/)).toBeInTheDocument();
+    if (provider === 'ollama') {
+      expect(panel.getByLabelText('Base URL (optional)')).toHaveValue('');
+      expect(panel.getByText(/not recommended on the free VM/)).toBeInTheDocument();
+    } else {
+      expect(panel.queryByLabelText(/Base URL/)).not.toBeInTheDocument();
+    }
     fireEvent.click(save);
     expect(await panel.findByText('Settings saved.')).toBeInTheDocument();
     expect(api.request('/setup/credentials', 'PUT')?.body).toEqual(expected);
@@ -2646,15 +2655,15 @@ describe('AI / Vision Provider settings', () => {
     expect(api.request('/setup/credentials', 'PUT')).toBeUndefined();
   });
 
-  it('requires a valid OpenAI-compatible base URL without requiring a key', async () => {
+  it('requires an HTTPS OpenAI-compatible base URL without requiring a key', async () => {
     const { api, panel, choose, save } = await openVision(credentials, { 'PUT /setup/credentials': success(credentials) });
     choose('openai_compatible');
     fireEvent.click(save);
     expect(panel.getByRole('alert')).toHaveTextContent('Enter the API base URL');
-    for (const invalid of ['ftp://vision.example.com', 'https://user@vision.example.com/v1', 'https://vision.example.com/v1?x=y']) {
+    for (const invalid of ['http://vision.example.com/v1', 'ftp://vision.example.com', 'https://user@vision.example.com/v1', 'https://vision.example.com/v1?x=y']) {
       field('Base URL (required)', invalid, panel);
       fireEvent.click(save);
-      expect(panel.getByRole('alert')).toHaveTextContent('Enter an HTTP or HTTPS API base URL');
+      expect(panel.getByRole('alert')).toHaveTextContent('Enter an HTTPS API base URL');
       expect(api.request('/setup/credentials', 'PUT')).toBeUndefined();
     }
     field('Base URL (required)', 'https://vision.example.com/v1', panel);
@@ -2665,12 +2674,55 @@ describe('AI / Vision Provider settings', () => {
     });
   });
 
+  it('accepts an HTTP base URL for local Ollama', async () => {
+    const url = 'http://localhost:11434';
+    const saved: SetupCredentials = {
+      ...credentials, llm_provider: 'ollama', llm_base_url: url, toggles: { ...credentials.toggles, ollama: true },
+    };
+    const { api, panel, choose, save } = await openVision(credentials, { 'PUT /setup/credentials': success(saved) });
+    choose('ollama');
+    field('Base URL (optional)', url, panel);
+    fireEvent.click(save);
+    expect(await panel.findByText('Settings saved.')).toBeInTheDocument();
+    expect(api.request('/setup/credentials', 'PUT')?.body).toEqual({
+      llm_provider: 'ollama', ollama_enabled: true, llm_base_url: url,
+    });
+  });
+
+  it.each([
+    ['openai_compatible', 'Base URL (required)'],
+    ['ollama', 'Base URL (optional)'],
+  ] as const)('warns that changing the %s URL without a new key clears the saved key', async (provider, label) => {
+    const saved: SetupCredentials = {
+      ...savedGemini, llm_provider: provider, llm_base_url: 'https://vision.example.com/v1',
+      toggles: { ...credentials.toggles, ollama: provider === 'ollama' },
+    };
+    const newUrl = 'https://new.example.com/v1';
+    const { api, panel, save } = await openVision(saved, {
+      'PUT /setup/credentials': success({ ...saved, llm_base_url: newUrl, llm_api_key: notSaved }),
+    });
+    const warning = /Changing the Base URL clears the saved API key/;
+    expect(panel.queryByText(warning)).not.toBeInTheDocument();
+    field(label, 'https://vision.example.com/v1/', panel);
+    expect(panel.queryByText(warning)).not.toBeInTheDocument();
+    field(label, newUrl, panel);
+    expect(panel.getByText(warning)).toHaveAttribute('role', 'status');
+    field('API key', 'fake-new-key', panel);
+    expect(panel.queryByText(warning)).not.toBeInTheDocument();
+    field('API key', '', panel);
+    expect(panel.getByText(warning)).toBeInTheDocument();
+    fireEvent.click(save);
+    expect(await panel.findByText('No API key saved')).toBeInTheDocument();
+    expect(panel.queryByText(warning)).not.toBeInTheDocument();
+    expect(api.request('/setup/credentials', 'PUT')?.body).toEqual({ llm_base_url: newUrl });
+  });
+
   it('tests saved settings, reports latency and handles an unsuccessful probe result', async () => {
     const probe = deferredReply();
     const request = vi.fn<Handler>().mockImplementationOnce(probe.handler)
       .mockImplementationOnce(success({ ...integrationCheck('ai_vision', 'error', 55), message: 'Provider rejected the API key.' }))
       .mockImplementationOnce(success({ ...integrationCheck('ai_vision', 'not_configured'), message: 'Provider is not configured.' }));
-    const { panel, test } = await openVision(savedGemini, { 'POST /setup/test/ai_vision': request });
+    const { panel, choose, test } = await openVision(savedGemini, { 'POST /setup/test/ai_vision': request });
     expect(panel.getByText('Configured')).toBeInTheDocument();
     test.focus();
     fireEvent.click(test);
@@ -2682,6 +2734,10 @@ describe('AI / Vision Provider settings', () => {
     expect(await panel.findByText('Vision provider responded.')).toHaveAttribute('role', 'status');
     expect(panel.getByText('Connected')).toBeInTheDocument();
     expect(panel.getByText('28 ms')).toBeInTheDocument();
+    choose('groq');
+    expect(panel.getByText('Configured')).toBeInTheDocument();
+    expect(panel.queryByText('Vision provider responded.')).not.toBeInTheDocument();
+    expect(panel.queryByText('28 ms')).not.toBeInTheDocument();
     fireEvent.click(test);
     expect(await panel.findByRole('alert')).toHaveTextContent('Provider rejected the API key.');
     expect(panel.getByText('Needs attention')).toBeInTheDocument();

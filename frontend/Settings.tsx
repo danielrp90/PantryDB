@@ -94,16 +94,17 @@ const visionPresets: AiPreset[] = [
     default_model: 'google/gemma-4-26b-a4b-it:free', requires_api_key: true, docs_url: 'https://openrouter.ai/keys' },
 ];
 
-function validVisionBaseUrl(value: string) {
+function validVisionBaseUrl(value: string, requireHttps: boolean) {
   if (!/^https?:\/\/[^/?#]+/i.test(value) || /[\s\\?#]/.test(value)) return false;
   try {
     const url = new URL(value);
-    return Boolean(url.hostname && !value.split('/')[2].includes('@') && url.port !== '0');
+    return Boolean(url.hostname && !value.split('/')[2].includes('@') && url.port !== '0'
+      && (!requireHttps || url.protocol === 'https:'));
   } catch { return false; }
 }
 
-function VisionProviderForm({ credentials, busy, save, test }: {
-  credentials: SetupCredentials; busy: boolean; save: CredentialSave; test: () => void;
+function VisionProviderForm({ credentials, busy, save, test, onClearCheck }: {
+  credentials: SetupCredentials; busy: boolean; save: CredentialSave; test: () => void; onClearCheck: () => void;
 }) {
   const savedProvider = credentials.llm_provider ?? '';
   const savedDraft = { provider: savedProvider, baseUrl: credentials.llm_base_url ?? '', model: credentials.llm_model ?? '', key: '' };
@@ -116,24 +117,29 @@ function VisionProviderForm({ credentials, busy, save, test }: {
   const docs = safeHttpsUrl(preset?.docs_url);
   const savedKey = !switching && credentials.llm_api_key?.configured ? credentials.llm_api_key : undefined;
   const custom = provider === 'openai_compatible';
+  const allowsBaseUrl = custom || provider === 'ollama';
+  const clearsSavedKey = allowsBaseUrl && savedKey && !key.trim()
+    && baseUrl.trim().replace(/\/+$/, '') !== savedDraft.baseUrl.replace(/\/+$/, '');
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
     const changes: SetupCredentialsUpdate = {};
     if (switching) changes.llm_provider = provider;
-    if (provider) {
+    if (allowsBaseUrl) {
       const url = baseUrl.trim();
-      const nextModel = model.trim();
       if (custom && !url) {
         setValidation('Enter the API base URL for your OpenAI-compatible provider.');
         return;
       }
-      if (url && !validVisionBaseUrl(url)) {
-        setValidation('Enter an HTTP or HTTPS API base URL without credentials, query, or fragment.');
+      if (url && !validVisionBaseUrl(url, custom)) {
+        setValidation(`Enter an ${custom ? 'HTTPS' : 'HTTP or HTTPS'} API base URL without credentials, query, or fragment.`);
         return;
       }
       if (switching ? url : url !== savedDraft.baseUrl) changes.llm_base_url = url;
+    }
+    if (provider) {
+      const nextModel = model.trim();
       if (switching ? nextModel : nextModel !== savedDraft.model) changes.llm_model = nextModel;
       if (key.trim()) changes.llm_api_key = key.trim();
     }
@@ -149,8 +155,10 @@ function VisionProviderForm({ credentials, busy, save, test }: {
     <label>Vision provider
       <select value={provider} disabled={busy} onChange={(event) => {
         const next = event.target.value as LlmProvider;
+        if (next === provider) return;
         setDraft(next === savedProvider ? undefined : { provider: next, baseUrl: '', model: '', key: '' });
         setValidation('');
+        onClearCheck();
       }}>
         {presets.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
         <option value="openai_compatible">OpenAI-compatible API</option>
@@ -180,15 +188,19 @@ function VisionProviderForm({ credentials, busy, save, test }: {
         <input value={model} readOnly={busy} placeholder={preset?.default_model}
           onChange={(event) => setDraft({ provider, baseUrl, model: event.target.value, key })} />
       </label>
+    </>}
+    {allowsBaseUrl && <>
       <label>Base URL {custom ? '(required)' : '(optional)'}
         <input type="url" value={baseUrl} readOnly={busy} required={custom}
-          placeholder={preset?.base_url ?? (custom ? 'https://example.com/v1' : undefined)}
+          placeholder={custom ? 'https://example.com/v1' : undefined}
           aria-invalid={Boolean(validation)} aria-describedby={validation ? 'vision-url-error' : undefined}
           onChange={(event) => {
             setDraft({ provider, baseUrl: event.target.value, model, key });
             setValidation('');
           }} />
       </label>
+      {clearsSavedKey && <p className="muted" role="status">Changing the Base URL clears the saved API key.
+        Enter a new key if the new endpoint requires one.</p>}
       {validation && <p className="notice error" role="alert" id="vision-url-error">{validation}</p>}
     </>}
     <div className="actions">
@@ -742,12 +754,14 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
           : credentials.llm_provider === undefined ? <p className="muted">AI provider settings are not available on this server.</p>
             : <VisionProviderForm credentials={credentials} busy={busy}
               save={(changes, onSaved) => saveCredentials('ai_vision', changes, onSaved)}
-              test={() => testProvider('ai_vision')} />}
+              test={() => testProvider('ai_vision')}
+              onClearCheck={() => setChecks((current) => ({ ...current, ai_vision: undefined }))} />}
       {feedback('ai_vision')}
       {visionTest?.message && <p className={visionTest.status === 'ok' ? 'notice' : 'notice error'}
         role={visionTest.status === 'ok' ? 'status' : 'alert'}>{visionTest.message}</p>}
       <div className="actions">
-        <a href="https://github.com/danielrp90/PantryDB/blob/main/docs/deployment.md#pantry-photo-scanning">Read the photo scanning setup guide</a>
+        <a href="https://github.com/danielrp90/PantryDB/blob/main/docs/deployment.md#pantry-photo-scanning"
+          target="_blank" rel="noopener noreferrer">Read the photo scanning setup guide</a>
       </div>
     </section>
     <section className="panel stack" aria-labelledby="tasks-list-settings">
