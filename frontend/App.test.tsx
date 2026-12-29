@@ -83,6 +83,8 @@ type Reply = [status: number, data?: unknown];
 type Handler = (body: unknown) => Reply | Promise<Reply>;
 const success = (value: unknown): Handler => () => [200, value];
 const unavailable: Handler = () => [503, { detail: 'Not configured' }];
+const aiSetupHint = 'Configure a vision-capable AI provider in Settings → AI / Vision Provider.';
+const aiNotConfigured: Handler = () => [503, { detail: aiSetupHint }];
 const requestBody = ({ body }: RequestInit) => body instanceof FormData ? body : body ? JSON.parse(String(body)) : undefined;
 
 function deferredReply() {
@@ -1091,7 +1093,11 @@ describe('cart decisions', () => {
     },
   );
 
-  it.each([['unavailable', unavailable, /local model is unavailable/], ['empty', success([]), /No AI recommendations/]] as const)(
+  it.each([
+    ['unavailable', aiNotConfigured, `${aiSetupHint} You can still select a store match.`],
+    ['unavailable without detail', () => [503, {}], 'AI suggestions are unavailable. Configure a provider in Settings → AI / Vision Provider. You can still select a store match.'],
+    ['empty', success([]), /No AI recommendations/],
+  ] satisfies [string, Handler, string | RegExp][])(
     'allows choosing a store match when recommendations are %s', async (_kind, handler, message) => {
       fakeApi({ grocery: [item(1, 'Rice')], routes: {
         'POST /products/search': success([product('short', 'Short Grain Rice', '2.00')]),
@@ -1928,7 +1934,7 @@ describe('recipes and meal planner', () => {
     ['meals', 'Suggest meals', [200, [{ name: 'Pea Soup', ingredients: [], reason: null }]], 'Pea Soup'],
     ['searches', 'Suggest search terms', [200, ['rice bowl']], 'rice bowl'],
     ['meals', 'Suggest meals', [200, []], /No meal suggestions were returned/],
-    ['searches', 'Suggest search terms', [503, { detail: 'Unavailable' }], /The local model is unavailable/],
+    ['searches', 'Suggest search terms', [503, { detail: aiSetupHint }], `${aiSetupHint} You can still search by typing a term.`],
   ] satisfies [string, string, Reply, string | RegExp][])(
     'keeps the %s response when it completes on another tab: %s (%j)',
     async (kind, trigger, response, result) => {
@@ -1953,7 +1959,7 @@ describe('recipes and meal planner', () => {
 
   it.each([
     ['meals', 'Suggest meals', /Generating meal suggestions/, [200, [{ name: 'Pea Soup', ingredients: [], reason: null }]], 'Pea Soup'],
-    ['searches', 'Suggest search terms', /Generating search suggestions/, [503, { detail: 'Unavailable' }], /local model is unavailable/],
+    ['searches', 'Suggest search terms', /Generating search suggestions/, [503, { detail: 'Search suggestions are unavailable.' }], 'Search suggestions are unavailable. You can still search by typing a term.'],
   ] satisfies [string, string, RegExp, Reply, string | RegExp][])(
     'explains slow %s suggestions, prevents duplicates, and clears progress when the request settles',
     async (kind, trigger, message, reply, result) => {
@@ -2076,7 +2082,7 @@ describe('recipes and meal planner', () => {
   it('keeps recipe tools usable when suggestions are unavailable or empty', async () => {
     fakeApi({ routes: {
       'GET /recipes': success([]),
-      'POST /suggestions/meals': unavailable,
+      'POST /suggestions/meals': aiNotConfigured,
       'POST /suggestions/searches': success([]),
       'GET /recipes/search?q=beans': success({ recipes: [], warning: null }),
     } });
@@ -2084,7 +2090,7 @@ describe('recipes and meal planner', () => {
     await screen.findByRole('heading', { name: 'Cart Decisions' });
     selectPage('Recipes');
     click('Suggest meals');
-    expect(await screen.findByText(/local model is unavailable/)).toBeInTheDocument();
+    expect(await screen.findByText(`${aiSetupHint} You can still search or create a recipe.`)).toBeInTheDocument();
     click('Suggest search terms');
     expect(await screen.findByText(/No search suggestions/)).toBeInTheDocument();
     field('Search recipes', 'beans');
