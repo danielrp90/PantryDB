@@ -692,13 +692,35 @@ def test_ollama_toggle_cannot_bypass_openai_compatible_url_rules(signed_in, mock
     ("http://vision.example.test/v1", 422),
     ("https://localhost/v1", 422),
 ])
-def test_openai_compatible_env_base_url_must_be_valid(signed_in, monkeypatch, env_url, status):
+def test_openai_compatible_env_base_url_must_be_valid(signed_in, monkeypatch, mock_llm_dns, env_url, status):
+    mock_llm_dns({"vision.example.test": ["93.184.215.14"]})
     monkeypatch.setenv("LLM_PROVIDER", "openai_compatible")
     monkeypatch.setenv("LLM_BASE_URL", env_url)
 
     for payload in ({"llm_provider": "openai_compatible"}, {"llm_base_url": ""}):
         assert signed_in.put(CREDENTIALS, json=payload).status_code == status
     signed_in.put(CREDENTIALS, json={"themealdb_enabled": True}).raise_for_status()
+
+
+@pytest.mark.parametrize("source", ["env", "saved"])
+def test_openai_compatible_inherited_base_url_must_resolve_publicly(signed_in, monkeypatch, mock_llm_dns, source):
+    url = "https://vision.example.test/v1"
+    if source == "env":
+        monkeypatch.setenv("LLM_PROVIDER", "openai_compatible")
+        monkeypatch.setenv("LLM_BASE_URL", url)
+    else:
+        mock_llm_dns({"vision.example.test": ["93.184.215.14"]})
+        signed_in.put(CREDENTIALS, json={
+            "llm_provider": "openai_compatible", "llm_base_url": url,
+        }).raise_for_status()
+    before = signed_in.get(CREDENTIALS).raise_for_status().json()
+    mock_llm_dns({"vision.example.test": ["192.168.1.2"]})
+
+    response = signed_in.put(CREDENTIALS, json={"llm_provider": "openai_compatible", "llm_api_key": "test-new-key"})
+
+    assert response.status_code == 422
+    assert "restricted address" in response.json()["detail"]
+    assert signed_in.get(CREDENTIALS).json() == before
 
 
 @pytest.mark.parametrize("url", ["ftp://example.test", "https://", "https://name:password@example.test", "https://x/?x=1"])
