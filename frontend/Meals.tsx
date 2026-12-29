@@ -66,8 +66,8 @@ function RecipeDetails({ recipe }: { recipe: Recipe }) {
   </>;
 }
 
-export function Recipes({ refreshLists, onSchedule, isActive, onOpenAiSettings }: {
-  refreshLists: RefreshLists; onSchedule: (id: number) => void; isActive: boolean; onOpenAiSettings: () => void;
+export function Recipes({ refreshLists, isActive, onOpenAiSettings }: {
+  refreshLists: RefreshLists; isActive: boolean; onOpenAiSettings: () => void;
 }) {
   const [saved, setSaved] = useState<Recipe[]>();
   const [loadError, setLoadError] = useState('');
@@ -195,7 +195,6 @@ export function Recipes({ refreshLists, onSchedule, isActive, onOpenAiSettings }
             action.setNotice(showAdded(await api<Added>(`/recipes/${id}/add-missing-to-grocery`, 'POST')));
             await refreshLists();
           })}>Add missing to grocery</button>
-          <button className="secondary" disabled={action.busy} onClick={() => onSchedule(id)}>Schedule</button>
           <button className="quiet danger" disabled={action.busy} onClick={() => void action.run(async () => {
             const plans = await api<MealPlan[]>('/meal-plans');
             const count = plans.filter((plan) => plan.recipe.id === id).length;
@@ -264,70 +263,5 @@ export function Recipes({ refreshLists, onSchedule, isActive, onOpenAiSettings }
       <div className="recipe-grid">{visible?.map(recipeCard)}</div>
     </section>
     {isActive && shoppingRecipe && <ShopMissing recipe={shoppingRecipe} refreshLists={refreshLists} onDismiss={() => setShoppingRecipe(undefined)} />}
-  </>;
-}
-
-const dateFormat = new Intl.DateTimeFormat('en-US', { dateStyle: 'long', timeZone: 'UTC' });
-
-export function Meals({ refreshLists, recipeId }: { refreshLists: RefreshLists; recipeId?: number }) {
-  const [plans, setPlans] = useState<MealPlan[]>();
-  const [recipes, setRecipes] = useState<Recipe[]>();
-  const [loadError, setLoadError] = useState('');
-  const [selected, setSelected] = useState(String(recipeId ?? ''));
-  const action = useAction();
-  useEffect(() => {
-    let active = true;
-    Promise.all([api<MealPlan[]>('/meal-plans'), api<Recipe[]>('/recipes')]).then(([meals, saved]) => {
-      if (active) { setPlans(meals); setRecipes(saved); }
-    }).catch((error) => { if (active) setLoadError(errorMessage(error)); });
-    return () => { active = false; };
-  }, []);
-
-  function schedule(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!selected) return;
-    const form = event.currentTarget;
-    const date = String(new FormData(form).get('date'));
-    void action.run(async () => {
-      const meal = await api<MealPlan>('/meal-plans', 'POST', { recipe_id: Number(selected), scheduled_date: date });
-      setPlans((current) => [...(current ?? []), meal]);
-      form.reset();
-      action.setNotice(`Scheduled ${meal.recipe.name}.`);
-    });
-  }
-
-  const days = new Map<string, MealPlan[]>();
-  for (const plan of plans ?? []) days.set(plan.scheduled_date, [...(days.get(plan.scheduled_date) ?? []), plan]);
-  return <>
-    <div className="page-heading"><p className="eyebrow">DINNER, SORTED</p><h1>Meal Planner</h1><p>Give your saved recipes a place on the calendar.</p></div>
-    <Feedback error={action.error || loadError} notice={action.notice} />
-    <section className="panel">
-      <div className="section-heading"><h2>Schedule a meal</h2><a href="/api/meal-plans/export.ics" download>Export .ics</a></div>
-      {recipes?.length === 0 ? <p className="muted">Save a recipe before scheduling a meal.</p> : <form className="form-grid" onSubmit={schedule}>
-        <label>Saved recipe<select required value={selected} onChange={(event) => setSelected(event.target.value)} disabled={!recipes}>
-          <option value="">Choose a recipe</option>{recipes?.map(({ id, name }) => <option key={id} value={id ?? ''}>{name}</option>)}
-        </select></label>
-        <label>Scheduled date<input type="date" name="date" required /></label>
-        <div className="actions"><button disabled={action.busy || !recipes}>Schedule meal</button></div>
-      </form>}
-    </section>
-    {!plans && !loadError && <p role="status">Loading meal plan…</p>}
-    {plans?.length === 0 && <p className="empty">No meals scheduled yet.</p>}
-    {[...days].sort(([a], [b]) => a.localeCompare(b)).map(([date, meals]) => <section className="panel" key={date}>
-      <h2><time dateTime={date}>{dateFormat.format(new Date(date))}</time></h2>
-      {meals.map((meal) => <article className="list-row" key={meal.id} aria-label={meal.recipe.name}>
-        <div><h3>{meal.recipe.name}</h3><Ingredients recipe={meal.recipe} /><RecipeDetails recipe={meal.recipe} /></div>
-        <div className="actions">
-          <button className="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
-            action.setNotice(showAdded(await api<Added>(`/meal-plans/${meal.id}/add-missing-to-grocery`, 'POST')));
-            await refreshLists();
-          })}>Add missing to grocery</button>
-          <button className="danger quiet" disabled={action.busy} onClick={() => void action.run(async () => {
-            await api('/meal-plans/' + meal.id, 'DELETE');
-            setPlans((current) => current?.filter(({ id }) => id !== meal.id));
-          })}>Delete meal</button>
-        </div>
-      </article>)}
-    </section>)}
   </>;
 }

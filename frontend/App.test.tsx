@@ -718,7 +718,7 @@ describe('kitchen navigation', () => {
     render(<App />);
     const nav = within(await screen.findByRole('navigation', { name: 'Kitchen' }));
     expect(nav.getAllByRole('button')).toHaveLength(6);
-    for (const name of ['Grocery', 'Pantry', 'Recipes', 'Meal Planner', 'Settings']) {
+    for (const name of ['Grocery', 'Pantry', 'Recipes', 'Shopping', 'Settings']) {
       expect(nav.getByRole('button', { name })).toBeInTheDocument();
     }
     expect(await nav.findByRole('button', { name: 'Decisions 1', current: 'page' })).toBeInTheDocument();
@@ -2027,17 +2027,12 @@ describe('recipes and meal planner', () => {
     else expect(api.request('/recipes/17', 'DELETE')).toBeDefined();
   });
 
-  it('searches from a suggested term, shows coverage, adds ingredients, schedules and deletes a meal', async () => {
-    const planner: MealPlan = { id: 5, scheduled_date: '2026-12-30', recipe };
+  it('searches from a suggested term, shows coverage, and adds ingredients', async () => {
     const api = fakeApi({ routes: {
       'GET /recipes': success([recipe]),
       'POST /suggestions/searches': success(['rice bowl']),
       'GET /recipes/search?q=rice%20bowl': success({ recipes: [recipe], warning: 'External recipe search is unavailable.' }),
       'POST /recipes/17/add-missing-to-grocery': success({ added: ['peas'] }),
-      'GET /meal-plans': success([]),
-      'POST /meal-plans': success(planner),
-      'POST /meal-plans/5/add-missing-to-grocery': success({ added: [] }),
-      'DELETE /meal-plans/5': () => [204],
     } });
     render(<App />);
     await screen.findByRole('heading', { name: 'Cart Decisions' });
@@ -2052,20 +2047,7 @@ describe('recipes and meal planner', () => {
     expect(api.request('/suggestions/searches', 'POST')?.body).toEqual({ source: 'recipes', preferences: 'cheap' });
     click('Add missing to grocery');
     expect(await screen.findByText('Added to grocery: peas.')).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Schedule' })).toBeEnabled());
-    click('Schedule');
-    expect(await screen.findByText('No meals scheduled yet.')).toBeInTheDocument();
-    expect(screen.getByLabelText('Saved recipe')).toHaveValue('17');
-    expect(screen.getByRole('link', { name: 'Export .ics' })).toHaveAttribute('href', '/api/meal-plans/export.ics');
-    field('Scheduled date', '2026-12-30');
-    click('Schedule meal');
-    expect(await screen.findByRole('heading', { name: 'December 30, 2026' })).toBeInTheDocument();
-    expect(api.request('/meal-plans', 'POST')?.body).toEqual({ recipe_id: 17, scheduled_date: '2026-12-30' });
-    click('Add missing to grocery');
-    expect(await screen.findByText('No new ingredients to add to grocery.')).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Delete meal' })).toBeEnabled());
-    click('Delete meal');
-    expect(await screen.findByText('No meals scheduled yet.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Schedule' })).not.toBeInTheDocument();
   });
 
   it('saves a custom recipe and an AI meal suggestion', async () => {
@@ -2108,12 +2090,103 @@ describe('recipes and meal planner', () => {
     expect(await screen.findByText('No matching recipes found.')).toBeInTheDocument();
   });
 
-  it('shows the planner empty and error states', async () => {
-    fakeApi({ routes: { 'GET /meal-plans': unavailable, 'GET /recipes': success([]) } });
+});
+
+describe('Shopping store carts', () => {
+  const approval = (simpleId: string, productId: number, provider: Product['provider'], description: string) =>
+    ({ status: 'approved', simpleId, productId, match: { provider, description } });
+
+  async function openShopping() {
     render(<App />);
-    await screen.findByRole('heading', { name: 'Cart Decisions' });
-    selectPage('Meal Planner');
-    expect(await screen.findByRole('alert')).toHaveTextContent('Not configured');
+    await screen.findByRole('navigation');
+    selectPage('Shopping');
+    return screen.findByRole('heading', { name: 'Shopping' });
+  }
+
+  it('shows four store carts and the empty grocery estimate', async () => {
+    fakeApi();
+    await openShopping();
+    for (const store of ['Azure Standard', 'Kroger', 'Whole Foods', 'Walmart']) {
+      expect(screen.getByRole('region', { name: store + ' Cart' })).toBeVisible();
+    }
+    const total = within(screen.getByRole('region', { name: 'Estimated grocery total' }));
+    expect(total.getByText('$0.00')).toBeVisible();
+    expect(total.getByText('0 items on your grocery list')).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'Unassigned / Manual' })).not.toBeInTheDocument();
+  });
+
+  it('only uses current approvals and Whole Foods links, and estimates quantities without double counting', async () => {
+    const grocery = [
+      item(1, 'Flour', { product_id: 11, price: '3.25', size: '2 lb' }),
+      item(2, 'Milk', { product_id: 12 }),
+      item(3, 'Spinach', { product_id: 13, price: '1.25', product_url: wholeFoodsUrl }),
+      item(4, 'Yogurt', { product_id: 14, price: '2.50' }),
+      item(5, 'Tea', { product_id: 15, price: '2.00', product_url: 'https://www.amazon.com.example.org/tea' }),
+      item(6, 'Eggs', { product_id: 16, price: '3.00', product_url: wholeFoodsUrl }),
+    ];
+    localStorage.setItem('pantrydb.cart-decisions.9', JSON.stringify({
+      1: approval('flour', 11, 'azure_standard', 'Unbleached flour'),
+      2: approval('milk', 12, 'kroger', 'Organic milk'),
+      4: approval('yogurt', 99, 'kroger', 'Stale product'),
+      6: approval('eggs', 16, 'kroger', 'Large eggs'),
+    }));
+    fakeApi({ grocery });
+    await openShopping();
+    const store = (name: string) => within(screen.getByRole('region', { name: name + ' Cart' }));
+    const azure = store('Azure Standard');
+    expect(azure.getByText('Unbleached flour')).toBeVisible();
+    expect(azure.getByText('Qty 2 · 2 lb · $3.25 each · $6.50 total')).toBeVisible();
+    expect(azure.getByText('$6.50')).toBeVisible();
+    const kroger = store('Kroger');
+    expect(kroger.getByText('Subtotal excludes items without a price.')).toBeVisible();
+    expect(kroger.getByText('$6.00')).toBeVisible();
+    expect(kroger.getByRole('article', { name: 'Eggs' })).toBeVisible();
+    const wholeFoods = store('Whole Foods');
+    expect(wholeFoods.getByText('$2.50')).toBeVisible();
+    expect(wholeFoods.queryByRole('article', { name: 'Eggs' })).not.toBeInTheDocument();
+    const link = wholeFoods.getByRole('link', { name: 'Open at Whole Foods: Spinach' });
+    expect(link).toHaveAttribute('href', wholeFoodsUrl);
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    const manual = within(screen.getByRole('region', { name: 'Unassigned / Manual' }));
+    expect(manual.getByRole('article', { name: 'Yogurt' })).toBeVisible();
+    expect(manual.getByRole('article', { name: 'Tea' })).toBeVisible();
+    const total = within(screen.getByRole('region', { name: 'Estimated grocery total' }));
+    expect(total.getByText('$24.00')).toBeVisible();
+    expect(total.getByText('6 items on your grocery list · 1 item without prices')).toBeVisible();
+    fireEvent.click(manual.getByRole('button', { name: 'Review for Cart: Yogurt' }));
+    expect(await screen.findByRole('heading', { name: 'Cart Decisions' })).toBeVisible();
+    expect(screen.getByRole('article', { name: 'Yogurt' })).toHaveFocus();
+  });
+
+  it('moves purchased items to the pantry and refreshes the Shopping estimate', async () => {
+    const mock = fakeApi({ grocery: [item(3, 'Spinach', { product_url: wholeFoodsUrl, price: '1.25' })] });
+    await openShopping();
+    click('Mark Purchased → Move to Pantry: Spinach');
+    await waitFor(() => expect(screen.queryByRole('article', { name: 'Spinach' })).not.toBeInTheDocument());
+    expect(mock.request('/grocery/3/check', 'POST')).toEqual({ body: undefined });
+    expect(screen.getByText('0 items on your grocery list')).toBeVisible();
+    selectPage('Pantry');
+    expect(screen.getByRole('article', { name: 'Spinach' })).toBeVisible();
+  });
+
+  it('keeps the purchase button focusable and surfaces errors from the grocery endpoint', async () => {
+    const response = deferredReply();
+    fakeApi({
+      grocery: [item(3, 'Spinach', { product_url: wholeFoodsUrl })],
+      routes: { 'POST /grocery/3/check': response.handler },
+    });
+    await openShopping();
+    const button = screen.getByRole('button', { name: 'Mark Purchased → Move to Pantry: Spinach' });
+    button.focus();
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(button).toHaveFocus();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    response.respond([409, { detail: 'This item could not be moved.' }]);
+    expect(await screen.findByRole('alert')).toHaveTextContent('This item could not be moved.');
+    expect(response.handler).toHaveBeenCalledTimes(1);
+    expect(button).toHaveAttribute('aria-disabled', 'false');
   });
 });
 
@@ -2400,6 +2473,46 @@ describe('Walmart cart from groceries', () => {
     fireEvent.click(button);
     expect(await panel().findByRole('alert')).toHaveTextContent('Could not prepare a cart. Try again.');
     expect(button).toHaveAttribute('aria-disabled', 'false');
+  });
+
+  it('shows Walmart pricing and skip reasons in Shopping, and resets when groceries change', async () => {
+    fakeApi({
+      grocery: [item(1, 'Apples', { price: '1.50' }), item(2, 'Carrots', { product_url: wholeFoodsUrl })],
+      routes: { ['POST ' + walmartCartPath]: success(cart) },
+    });
+    render(<App />);
+    await screen.findByRole('navigation');
+    selectPage('Shopping');
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Walmart Cart' }));
+    const link = await panel().findByRole('link', { name: 'Continue to Walmart' });
+    expect(link).toHaveAttribute('href', cart.cart_url);
+    expect(panel().getByText('Apples · Qty 2 · $1.50 each · $3.00 total')).toBeVisible();
+    expect(panel().getByText(/No Walmart product match/)).toHaveTextContent('Carrots');
+    click('Mark Purchased → Move to Pantry: Carrots');
+    await waitFor(() => expect(link).not.toBeInTheDocument());
+    expect(panel().queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('ignores results from requests started before leaving Shopping', async () => {
+    const pending = deferredReply();
+    const handler = vi.fn<Handler>().mockImplementationOnce(pending.handler)
+      .mockImplementationOnce(() => [503, { detail: { code: 'service_unavailable', message: 'Walmart matching is unavailable.' } }])
+      .mockImplementationOnce(success({ ...cart, cart_url: 'http://www.walmart.com/cart' }));
+    fakeApi({ routes: { ['POST ' + walmartCartPath]: handler } });
+    render(<App />);
+    await screen.findByRole('navigation');
+    selectPage('Shopping');
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Walmart Cart' }));
+    selectPage(/^Decisions/);
+    selectPage('Shopping');
+    await act(async () => pending.respond([200, cart]));
+    expect(panel().queryByRole('link', { name: 'Continue to Walmart' })).not.toBeInTheDocument();
+    expect(panel().queryByRole('status')).not.toBeInTheDocument();
+    click('Open Walmart Cart');
+    expect(await panel().findByRole('alert')).toHaveTextContent('Walmart matching is unavailable.');
+    click('Open Walmart Cart');
+    expect(await panel().findByRole('alert')).toHaveTextContent('The Walmart cart link is not a valid HTTPS URL');
+    expect(panel().queryByRole('link', { name: 'Continue to Walmart' })).not.toBeInTheDocument();
   });
 });
 

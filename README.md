@@ -56,7 +56,7 @@ import data from the former SQL Server prototype.
 The React, TypeScript, and Vite app ([PR #11](https://github.com/danielrp90/PantryDB/pull/11))
 is built with `node:22-alpine` and served by `nginx:alpine`, which proxies
 `/api/`. After signing in, use the **Decisions** (default), **Grocery**,
-**Pantry**, **Recipes**, **Meal Planner**, and **Settings** tabs.
+**Pantry**, **Recipes**, **Shopping**, and **Settings** tabs.
 
 **Cart Decisions** queues items missing a price or product link and items
 sent via **Review for Cart**. It queries `POST /api/products/search` and
@@ -65,6 +65,11 @@ integrations return nothing or are unavailable. Approval saves pricing and
 category via `PATCH /api/grocery/{id}`; approvals and skips are stored locally
 in the browser per account. **Mark Purchased** moves the item to Pantry via
 `POST /api/grocery/{id}/check`. No store orders are placed.
+
+**Shopping** groups approved groceries into Azure Standard, Kroger, and Whole
+Foods carts with estimated subtotals and store links. Review unassigned items
+in Decisions or preview a Walmart cart link and see which groceries Walmart
+could not match or include.
 
 [PR #12](https://github.com/danielrp90/PantryDB/pull/12) narrowed Vite's dev
 proxy to `/api/`, added a warning before deleting a recipe with

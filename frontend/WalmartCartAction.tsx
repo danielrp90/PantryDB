@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react';
-import { api, errorMessage, safeHttpsUrl, type WalmartCartSkipReason, type WalmartGroceryCartResult } from './api';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { api, errorMessage, money, safeHttpsUrl, type Item, type WalmartCartSkipReason, type WalmartGroceryCartResult } from './api';
 
 const skippedReasons: Record<WalmartCartSkipReason, string> = {
   no_walmart_item_id: 'No Walmart product match. Look this item up on Walmart.',
@@ -7,12 +7,22 @@ const skippedReasons: Record<WalmartCartSkipReason, string> = {
   cart_limit: 'Adding this item would exceed Walmart’s cart limits.',
 };
 
-export function WalmartCartAction() {
+export function WalmartCartAction({ items }: { items: Item[] }) {
+  const key = JSON.stringify(items.map(({ id, name, quantity, product_id }) => [id, name, quantity, product_id]));
+  return <WalmartCartPreview key={key} items={items} />;
+}
+
+function WalmartCartPreview({ items }: { items: Item[] }) {
   const [cart, setCart] = useState<WalmartGroceryCartResult>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef(false);
+  const mounted = useRef(false);
   const cartUrl = safeHttpsUrl(cart?.cart_url);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   async function prepareCart() {
     if (pending.current) return;
@@ -21,16 +31,18 @@ export function WalmartCartAction() {
     setCart(undefined);
     setError('');
     try {
-      setCart(await api<WalmartGroceryCartResult>('/integrations/walmart/cart-link/from-grocery', 'POST'));
+      const result = await api<WalmartGroceryCartResult>('/integrations/walmart/cart-link/from-grocery', 'POST');
+      if (mounted.current) setCart(result);
     } catch (failure) {
-      setError(errorMessage(failure));
+      if (mounted.current) setError(errorMessage(failure));
     } finally {
       pending.current = false;
-      setLoading(false);
+      if (mounted.current) setLoading(false);
     }
   }
 
-  return <section className="panel stack" aria-labelledby="walmart-cart">
+  const prices = new Map(items.map(({ id, price }) => [id, price]));
+  return <section className="panel stack store-cart-card" aria-labelledby="walmart-cart">
     <h2 id="walmart-cart">Walmart Cart</h2>
     <p className="muted">Review which grocery items can go into your Walmart cart before opening the link.</p>
     <div className="actions"><button aria-disabled={loading} onClick={() => void prepareCart()}>
@@ -43,8 +55,12 @@ export function WalmartCartAction() {
         : 'No grocery items could be added to a Walmart cart.'}</p>
       {cart.included_items.length > 0 && <div>
         <h3>Included in the cart</h3>
-        <ul className="integration-results">{cart.included_items.map((item) =>
-          <li key={item.grocery_item_id}>{item.name} · Qty {item.quantity}</li>)}</ul>
+        <ul className="integration-results">{cart.included_items.map((item) => {
+          const price = prices.get(item.grocery_item_id);
+          return <li key={item.grocery_item_id}>{item.name} · Qty {item.quantity}
+            {price != null && ` · ${money(price)} each · ${money(Number(price) * item.quantity)} total`}
+          </li>;
+        })}</ul>
       </div>}
       {cart.skipped_items.length > 0 && <div>
         <h3>Skipped — add these manually</h3>

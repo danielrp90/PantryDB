@@ -3,10 +3,11 @@ import { api, errorMessage, type GrocerySummary, type Item, type ListName, type 
 import { SignIn, useSession } from './Auth';
 import { CartApproval, needsDecision, useCartDecisions } from './CartApproval';
 import { Inventory } from './Inventory';
-import { Meals, Recipes } from './Meals';
+import { Recipes } from './Meals';
 import { Settings } from './Settings';
+import { Shopping } from './Shopping';
 
-const pages = ['Decisions', 'Grocery', 'Pantry', 'Recipes', 'Meal Planner', 'Settings'] as const;
+const pages = ['Decisions', 'Grocery', 'Pantry', 'Recipes', 'Shopping', 'Settings'] as const;
 type Page = typeof pages[number];
 
 const navPaths: Record<Page, string> = {
@@ -14,7 +15,7 @@ const navPaths: Record<Page, string> = {
   Grocery: 'M7 8h10l2 12H5L7 8Zm2 2V7a3 3 0 0 1 6 0v3',
   Pantry: 'M5 4h14v16H5zM5 12h14M9 8h6m-6 8h6',
   Recipes: 'M12 6v14m0-14C9 4 6 4 3 5v14c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1Z',
-  'Meal Planner': 'M4 6h16v14H4zM4 10h16M8 4v4m8-4v4m-8 7h2m4 0h2',
+  Shopping: 'M2 3h3l3 12h11l3-8H6m3 12a1 1 0 1 0 0 2 1 1 0 0 0 0-2Zm9 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z',
   Settings: 'M4 6h5m4 0h7M4 12h10m4 0h2M4 18h2m4 0h10M9 4v4m5 2v4m-8 2v4',
 };
 
@@ -55,7 +56,6 @@ function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
   const header = useRef<HTMLElement>(null);
   const workspace = useRef<HTMLElement>(null);
   const [recipesVisited, setRecipesVisited] = useState(false);
-  const [scheduleRecipe, setScheduleRecipe] = useState<number>();
   const [reviewItem, setReviewItem] = useState<number>();
   const lists = useLists();
   const cart = useCartDecisions(user.id, lists.data?.grocery);
@@ -75,7 +75,7 @@ function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
     header.current?.scrollIntoView?.({ block: 'start' });
   }, [destination, reviewItem]);
 
-  async function write(path: string, method: string, body?: unknown, afterSave?: () => void) {
+  async function write(path: string, method: string, body?: unknown, afterSave?: () => void, onError: (message: string) => void = setError) {
     if (busy) return false;
     setError('');
     setBusy(true);
@@ -85,7 +85,7 @@ function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
       await lists.refresh();
       return true;
     } catch (failure) {
-      setError(errorMessage(failure));
+      onError(errorMessage(failure));
       return false;
     } finally {
       setBusy(false);
@@ -95,9 +95,14 @@ function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
   function changePage(next: Page, aiSetup = false) {
     if (next === 'Recipes') setRecipesVisited(true);
     setError('');
-    setScheduleRecipe(undefined);
     setReviewItem(undefined);
     setDestination({ page: next, aiSetup });
+  }
+
+  function reviewForCart(item: Item) {
+    cart.setDecision(item, { status: 'review' });
+    changePage('Decisions');
+    setReviewItem(item.id);
   }
 
   function inventory(name: ListName) {
@@ -106,11 +111,7 @@ function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
       refreshLists={lists.refresh} onOpenAiSettings={() => changePage('Settings', true)}
       summary={name === 'grocery' ? lists.data.summary : undefined}
       write={(suffix, method, body) => write('/' + name + suffix, method, body)}
-      review={name === 'grocery' ? (item) => {
-        cart.setDecision(item, { status: 'review' });
-        changePage('Decisions');
-        setReviewItem(item.id);
-      } : undefined} />;
+      review={name === 'grocery' ? reviewForCart : undefined} />;
   }
 
   return <>
@@ -135,7 +136,7 @@ function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
           stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
           <path d={navPaths[name]} />
         </svg>
-        <span className="nav-label">{name === 'Meal Planner' ? <><span className="nav-label-prefix">Meal </span>Planner</> : name}</span>
+        <span className="nav-label">{name}</span>
         {name === 'Decisions' && pending != null && (
           <span className="nav-count" aria-hidden="true">{pending > 99 ? '99+' : pending}</span>
         )}
@@ -144,18 +145,18 @@ function Kitchen({ user, onLogout }: { user: User; onLogout: () => void }) {
     <main id="workspace" className="workspace" ref={workspace} tabIndex={-1}>
       {error && <p className="notice error" role="alert">{error}</p>}
       {lists.failure && <div className="notice error" role="alert">{lists.failure} <button className="quiet" onClick={() => void lists.refresh()}>Retry lists</button></div>}
-      {!lists.data && !lists.failure && ['Decisions', 'Grocery', 'Pantry'].includes(page) && <p role="status">Loading your lists…</p>}
+      {!lists.data && !lists.failure && ['Decisions', 'Grocery', 'Pantry', 'Shopping'].includes(page) && <p role="status">Loading your lists…</p>}
       {lists.data && <div hidden={page !== 'Decisions'}><CartApproval items={lists.data.grocery}
         decisions={cart.decisions} setDecision={cart.setDecision} busy={busy} reviewItem={reviewItem}
         write={(suffix, method, body, afterSave) => write('/grocery' + suffix, method, body, afterSave)} /></div>}
       {page === 'Grocery' && inventory('grocery')}
       {lists.data && inventory('pantry')}
       {recipesVisited && <div hidden={page !== 'Recipes'}>
-        <Recipes refreshLists={lists.refresh} isActive={page === 'Recipes'} onOpenAiSettings={() => changePage('Settings', true)} onSchedule={(id) => {
-          changePage('Meal Planner'); setScheduleRecipe(id);
-        }} />
+        <Recipes refreshLists={lists.refresh} isActive={page === 'Recipes'} onOpenAiSettings={() => changePage('Settings', true)} />
       </div>}
-      {page === 'Meal Planner' && <Meals refreshLists={lists.refresh} recipeId={scheduleRecipe} />}
+      {page === 'Shopping' && lists.data && <Shopping items={lists.data.grocery} summary={lists.data.summary}
+        decisions={cart.decisions} busy={busy} onReviewItem={reviewForCart}
+        onPurchase={(item, onError) => write(`/grocery/${item.id}/check`, 'POST', undefined, () => cart.setDecision(item), onError)} />}
       {page === 'Settings' && <Settings refreshLists={lists.refresh} />}
     </main>
     <footer>PantryDB <span>·</span> Keep a good kitchen.</footer>
