@@ -515,6 +515,24 @@ def test_live_toggles_and_credentials_drive_probes_and_clients(signed_in, monkey
     assert not seen
 
 
+def test_saved_legacy_ollama_toggle_takes_precedence_over_hosted_env(signed_in, monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("LLM_API_KEY", "test-env-key")
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama:11434")
+
+    assert signed_in.get(CREDENTIALS).raise_for_status().json()["llm_provider"] == "gemini"
+    data = signed_in.put(CREDENTIALS, json={"ollama_enabled": True}).raise_for_status().json()
+    assert data["llm_provider"] == "ollama"
+    assert data["llm_base_url"] == "http://ollama:11434"
+    assert data["llm_api_key"] == {"configured": False, "hint": None}
+    assert data["toggles"]["ollama"] and data["toggles"]["ai_vision"]
+
+    data = signed_in.put(CREDENTIALS, json={"llm_provider": "gemini", "llm_api_key": "test-saved-key",
+                                            "ollama_enabled": True}).raise_for_status().json()
+    assert data["llm_provider"] == "gemini"
+    assert data["toggles"]["ollama"] and data["toggles"]["ai_vision"]
+
+
 def test_ai_vision_credentials_encrypted_masked_and_reset_on_switch(signed_in, monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "openai_compatible")
     monkeypatch.setenv("LLM_BASE_URL", "https://legacy.example.test/v1")

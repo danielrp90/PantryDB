@@ -157,7 +157,8 @@ def get_merged_config(db: Session | None = None, *, allow_unavailable: bool = Fa
     llm_provider = rows.get("llm_provider", env_provider).strip().lower()
     whole_foods_store_id = value("whole_foods_store_id")
     ollama_enabled = flag("ollama_enabled", llm_provider == "ollama")
-    if llm_provider not in HOSTED_PROVIDERS:
+    legacy_ollama = "ollama_enabled" in rows and "llm_provider" not in rows
+    if legacy_ollama or llm_provider not in HOSTED_PROVIDERS:
         llm_provider = "ollama" if ollama_enabled else ("" if llm_provider == "ollama" else llm_provider)
 
     def llm_value(key: str) -> str:

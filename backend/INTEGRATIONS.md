@@ -379,9 +379,10 @@ does not require authentication. Omit unchanged fields when saving the
 same provider. On a provider switch, omitted AI overrides are cleared so
 the previous provider's credentials and endpoint are not reused.
 Use `llm_provider: ""` to turn AI off, or send `ollama` together with
-`ollama_enabled: true` to opt into Ollama. Hosted providers take
-precedence over the local toggle. The installation's credential-writer
-rules apply, and keys are encrypted at rest.
+`ollama_enabled: true` to opt into Ollama. A saved hosted provider takes
+precedence over the local toggle; an environment-only hosted provider does
+not override an explicitly saved Ollama toggle. The installation's
+credential-writer rules apply, and keys are encrypted at rest.
 
 After saving, `POST /api/setup/test/ai_vision` (no request body) returns
 `{provider, configured, status, message, latency_ms}`. The `status` is
