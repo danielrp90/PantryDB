@@ -23,7 +23,8 @@ _WORKER_ENV = (
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
 )
 _CHECKLISTS = TypeAdapter(list[KeepChecklist])
-_LIST_ITEMS = TypeAdapter(list[KeepChecklistItem] | None)
+_LIST_ITEMS = TypeAdapter(list[KeepChecklistItem])
+_READ_ITEMS = TypeAdapter(list[KeepChecklistItem] | None)
 _REMOVED_COUNT = TypeAdapter(int | None)
 
 
@@ -70,7 +71,7 @@ def run_keep_checklists(email: str, master_token: str) -> list[KeepChecklist]:
 
 
 def run_keep_list_items(email: str, master_token: str, list_title: str) -> list[KeepChecklistItem]:
-    items = _LIST_ITEMS.validate_json(_run_worker({
+    items = _READ_ITEMS.validate_json(_run_worker({
         "action": "read_list", "email": email, "master_token": master_token, "list_title": list_title,
     }))
     if items is None:
@@ -78,10 +79,10 @@ def run_keep_list_items(email: str, master_token: str, list_title: str) -> list[
     return items
 
 
-def run_keep_remove_items(email: str, master_token: str, list_title: str, item_ids: list[str]) -> int:
+def run_keep_remove_items(email: str, master_token: str, list_title: str, items: list[KeepChecklistItem]) -> int:
     count = _REMOVED_COUNT.validate_json(_run_worker({
         "action": "remove_items", "email": email, "master_token": master_token, "list_title": list_title,
-        "item_ids": item_ids,
+        "items": _LIST_ITEMS.dump_python(items, mode="json"),
     }))
     if count is None:
         raise KeepListNotFound("Google Keep checklist not found.")
@@ -140,9 +141,10 @@ def main():
         args = payload["email"], payload["master_token"], payload["list_title"]
         try:
             if action == "read_list":
-                output = _LIST_ITEMS.dump_json(GKeepSyncClient._read_list_items(*args))
+                output = _READ_ITEMS.dump_json(GKeepSyncClient._read_list_items(*args))
             else:
-                output = _REMOVED_COUNT.dump_json(GKeepSyncClient._remove_list_items(*args, payload["item_ids"]))
+                items = _LIST_ITEMS.validate_python(payload["items"])
+                output = _REMOVED_COUNT.dump_json(GKeepSyncClient._remove_list_items(*args, items))
         except KeepListNotFound:
             output = b"null"
         sys.stdout.write(output.decode())

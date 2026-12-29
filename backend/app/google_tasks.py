@@ -567,7 +567,6 @@ def import_keep(payload: KeepToTasksIn, db: DB, user: CurrentUser, adapter: Keep
                                   **details)
 
         result = KeepToTasksOut(status="transferred", message="Google Keep import completed.", **details)
-        imported_ids = []
         try:
             with tasks_api(config, refresh_token) as api:
                 active = {
@@ -582,14 +581,18 @@ def import_keep(payload: KeepToTasksIn, db: DB, user: CurrentUser, adapter: Keep
                         api.insert(tasklist_id, item.text)
                         active.add(key)
                         result.transferred.append(item.text)
-                    imported_ids.append(item.id)
         except IntegrationUnavailable:
             raise HTTPException(502, "Google Tasks import failed. Try again or reconnect Google Tasks.") from None
 
-        if payload.remove_from_keep and imported_ids:
+        if payload.remove_from_keep:
             try:
-                adapter.remove_list_items(email, list_title, imported_ids)
-                result.removed_from_keep = True
+                removed = adapter.remove_list_items(email, list_title, items)
+                result.removed_from_keep = removed == len(items)
+                if not result.removed_from_keep:
+                    result.message = (
+                        "Items are in Google Tasks, but not all could be removed from Google Keep "
+                        "because the checklist changed during import."
+                    )
             except IntegrationUnavailable:
                 result.message = (
                     "Items are in Google Tasks, but could not be removed from Google Keep. "

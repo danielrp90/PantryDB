@@ -70,7 +70,7 @@ def test_moves_unchecked_items_without_duplicating_open_tasks(
         "removed_from_keep": True,
     }
     read.assert_called_once_with(EMAIL, TOKEN, "My Grocery List")
-    remove.assert_called_once_with(EMAIL, TOKEN, "My Grocery List", [item.id for item in items])
+    remove.assert_called_once_with(EMAIL, TOKEN, "My Grocery List", items)
 
 
 def test_copies_without_removing_keep(connected, google, keep_adapter):
@@ -182,6 +182,20 @@ def test_keep_removal_failure_can_be_retried_without_duplicate_tasks(connected, 
     assert google.titles() == ["Rice"]
 
 
+def test_reports_when_not_all_imported_items_were_removed(connected, google, keep_adapter):
+    read, remove = keep_adapter
+    read.return_value = [KeepChecklistItem(id="rice", text="Rice"), KeepChecklistItem(id="milk", text="Milk")]
+    remove.return_value = 1
+
+    data = connected.post(IMPORT, json={}).raise_for_status().json()
+
+    assert data["status"] == "transferred"
+    assert data["transferred"] == ["Rice", "Milk"]
+    assert google.titles() == ["Milk", "Rice"]
+    assert data["removed_from_keep"] is False
+    assert "the checklist changed during import" in data["message"]
+
+
 def test_import_and_tasks_sync_share_exclusivity(connected, google, keep_adapter):
     read, _ = keep_adapter
     read.return_value = [KeepChecklistItem(id="rice", text="Rice")]
@@ -237,17 +251,34 @@ def test_checklist_removes_only_requested_unchecked_items(keep_note):
     done = note.add("Done", checked=True)
     trashed = note.add("Trash")
     trashed.trash()
-    ids = [rice.id, rice.id, done.id, trashed.id, "missing"]
+    requested = [
+        KeepChecklistItem(id=rice.id, text="Rice"),
+        KeepChecklistItem(id=rice.id, text="Rice"),
+        KeepChecklistItem(id=done.id, text="Done"),
+        KeepChecklistItem(id=trashed.id, text="Trash"),
+        KeepChecklistItem(id="missing", text="Missing"),
+    ]
 
-    assert GKeepSyncClient._remove_list_items(EMAIL, TOKEN, "Grocery List", ids) == 1
+    assert GKeepSyncClient._remove_list_items(EMAIL, TOKEN, "Grocery List", requested) == 1
     assert rice.deleted and not rice.checked
     assert done.checked and not done.deleted
     assert not milk.deleted and not trashed.deleted
     assert rice not in note.items
     assert not milk.checked and not trashed.checked
-    assert GKeepSyncClient._remove_list_items(EMAIL, TOKEN, "Grocery List", ids) == 0
+    assert GKeepSyncClient._remove_list_items(EMAIL, TOKEN, "Grocery List", requested) == 0
     assert GKeepSyncClient._remove_list_items(EMAIL, TOKEN, "Grocery List", []) == 0
     keep.sync.assert_called_once_with()
+
+
+def test_removal_preserves_a_concurrently_edited_item(keep_note):
+    keep, note = keep_note
+    rice = note.add("Rice")
+    items = GKeepSyncClient._read_list_items(EMAIL, TOKEN, "Grocery List")
+    rice.text = "Rice noodles"
+
+    assert GKeepSyncClient._remove_list_items(EMAIL, TOKEN, "Grocery List", items) == 0
+    assert rice in note.items and not rice.deleted and not rice.checked
+    keep.sync.assert_not_called()
 
 
 def test_removal_sync_sends_unchecked_tombstone(monkeypatch):
@@ -261,7 +292,8 @@ def test_removal_sync_sends_unchecked_tombstone(monkeypatch):
     monkeypatch.setattr(keep, "authenticate", Mock())
     monkeypatch.setattr(gkeepapi, "Keep", Mock(return_value=keep))
 
-    assert GKeepSyncClient._remove_list_items(EMAIL, TOKEN, "Grocery List", [rice.id]) == 1
+    items = [KeepChecklistItem(id=rice.id, text="Rice")]
+    assert GKeepSyncClient._remove_list_items(EMAIL, TOKEN, "Grocery List", items) == 1
 
     changes.assert_called_once()
     sent = next(node for node in changes.call_args.kwargs["nodes"] if node["id"] == rice.id)
@@ -293,13 +325,12 @@ def test_worker_round_trips_read_remove_and_missing_list(keep_note, monkeypatch,
         return subprocess.CompletedProcess(command, 0, stdout=capsys.readouterr().out.encode())
 
     monkeypatch.setattr(subprocess, "run", run)
-    assert keep_worker.run_keep_list_items(EMAIL, TOKEN, "Grocery List") == [
-        KeepChecklistItem(id=rice.id, text="Rice"),
-    ]
-    assert keep_worker.run_keep_remove_items(EMAIL, TOKEN, "Grocery List", [rice.id]) == 1
+    items = keep_worker.run_keep_list_items(EMAIL, TOKEN, "Grocery List")
+    assert items == [KeepChecklistItem(id=rice.id, text="Rice")]
+    assert keep_worker.run_keep_remove_items(EMAIL, TOKEN, "Grocery List", items) == 1
     assert keep_worker.run_keep_list_items(EMAIL, TOKEN, "Grocery List") == []
     with pytest.raises(KeepListNotFound):
         keep_worker.run_keep_list_items(EMAIL, TOKEN, "Missing")
     with pytest.raises(KeepListNotFound):
-        keep_worker.run_keep_remove_items(EMAIL, TOKEN, "Missing", [rice.id])
+        keep_worker.run_keep_remove_items(EMAIL, TOKEN, "Missing", items)
     keep.sync.assert_called_once_with()
