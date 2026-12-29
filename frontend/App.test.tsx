@@ -2475,7 +2475,7 @@ describe('Walmart cart from groceries', () => {
     expect(button).toHaveAttribute('aria-disabled', 'false');
   });
 
-  it('shows Walmart pricing and skip reasons in Shopping, and resets when groceries change', async () => {
+  it('shows Walmart quantities without grocery prices and resets when groceries change', async () => {
     fakeApi({
       grocery: [item(1, 'Apples', { price: '1.50' }), item(2, 'Carrots', { product_url: wholeFoodsUrl })],
       routes: { ['POST ' + walmartCartPath]: success(cart) },
@@ -2486,7 +2486,7 @@ describe('Walmart cart from groceries', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Open Walmart Cart' }));
     const link = await panel().findByRole('link', { name: 'Continue to Walmart' });
     expect(link).toHaveAttribute('href', cart.cart_url);
-    expect(panel().getByText('Apples · Qty 2 · $1.50 each · $3.00 total')).toBeVisible();
+    expect(panel().getByText('Apples · Qty 2')).toBeVisible();
     expect(panel().getByText(/No Walmart product match/)).toHaveTextContent('Carrots');
     click('Mark Purchased → Move to Pantry: Carrots');
     await waitFor(() => expect(link).not.toBeInTheDocument());
