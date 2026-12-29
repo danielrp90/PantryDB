@@ -372,7 +372,8 @@ hosted preset's `id`, `label`, `base_url`, `default_model`,
 
 Send updates with `PUT /api/setup/credentials`. For a hosted preset, pass
 `llm_provider` (`gemini`, `groq`, or `openrouter`) and the new
-`llm_api_key`; blank URL and model overrides use the preset defaults.
+`llm_api_key`; blank URL and model overrides use matching environment
+settings if set, or the preset defaults.
 For `openai_compatible`, provide the API root (usually ending in `/v1`)
 and a vision-capable model. A key is optional for a custom server that
 does not require authentication. Omit unchanged fields when saving the

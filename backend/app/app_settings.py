@@ -162,12 +162,14 @@ def get_merged_config(db: Session | None = None, *, allow_unavailable: bool = Fa
         llm_provider = "ollama" if ollama_enabled else ("" if llm_provider == "ollama" else llm_provider)
 
     def llm_value(key: str) -> str:
+        stored = rows.get(f"llm_{key}")
+        if stored or (key == "api_key" and stored is not None):
+            return stored.strip()
         if llm_provider == "ollama" and key != "api_key":
             override = os.getenv(f"OLLAMA_{key.upper()}", "").strip()
             if override:
-                return rows.get(f"llm_{key}", override).strip()
-        env_value = os.getenv(f"LLM_{key.upper()}", "") if llm_provider and llm_provider == env_provider else ""
-        return rows.get(f"llm_{key}", env_value).strip()
+                return override
+        return os.getenv(f"LLM_{key.upper()}", "").strip() if llm_provider and llm_provider == env_provider else ""
 
     return MergedConfig(
         google_client_id=google_client_id,

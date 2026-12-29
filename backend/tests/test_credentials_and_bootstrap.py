@@ -571,3 +571,61 @@ def test_invalid_ai_base_url_does_not_echo_input(signed_in, url):
     response = signed_in.put(CREDENTIALS, json={"llm_base_url": url})
     assert response.status_code == 422
     assert url not in response.text
+
+
+@pytest.mark.parametrize("env_prefix", ["OLLAMA", "LLM"])
+def test_switch_to_ollama_preserves_env_routing_for_scans_suggestions_and_probe(signed_in, monkeypatch, env_prefix):
+    base_url = "http://ollama:11434"
+    model = "gemma3:4b"
+    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("LLM_API_KEY", "test-ollama-env-key")
+    for key in ("OLLAMA_BASE_URL", "OLLAMA_MODEL"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv(f"{env_prefix}_BASE_URL", base_url)
+    monkeypatch.setenv(f"{env_prefix}_MODEL", model)
+    signed_in.put(CREDENTIALS, json={
+        "llm_provider": "gemini", "llm_api_key": "test-gemini-key", "llm_model": "gemini-model",
+    }).raise_for_status()
+
+    data = signed_in.put(CREDENTIALS, json={
+        "llm_provider": "ollama", "ollama_enabled": True,
+    }).raise_for_status().json()
+    assert data["llm_base_url"] == base_url
+    assert data["llm_model"] == model
+    assert data["llm_api_key"] == {"configured": False, "hint": None}
+
+    calls = []
+
+    def respond(url, *, json, headers, **_):
+        calls.append(url)
+        assert headers == {}
+        assert json["model"] == model
+        if url == f"{base_url}/api/chat":
+            body = {"message": {"content": '{"recommendations":[{"item":"Beans","reason":"Good choice"}]}'}}
+        else:
+            assert url == f"{base_url}/v1/chat/completions"
+            content = '{"name":"Beans","ingredients":["beans"]}' if "recipe" in (
+                json["messages"][0]["content"][0]["text"].lower()
+            ) else '{"items":[]}'
+            body = {"choices": [{"message": {"content": content}}]}
+        reply = Mock(status_code=200)
+        reply.json.return_value = body
+        return reply
+
+    def probe(request):
+        calls.append(str(request.url))
+        assert request.method == "GET"
+        assert "authorization" not in request.headers
+        return httpx.Response(200, json={"models": [{"name": model}]})
+
+    monkeypatch.setattr("app.llm_provider.requests.post", respond)
+    monkeypatch.setattr(provider_health, "Client", lambda **kwargs: httpx.Client(
+        transport=httpx.MockTransport(probe), **kwargs,
+    ))
+    photo = {"image": ("photo.png", b"\x89PNG\r\n\x1a\nmock-image", "image/png")}
+    assert signed_in.post("/api/pantry/scan-photo", files=photo).raise_for_status().json() == {"items": []}
+    assert signed_in.post("/api/recipes/scan-photo", files=photo).raise_for_status().json()["name"] == "Beans"
+    result = signed_in.post("/api/suggestions/items", json={"candidates": ["Beans"]}).raise_for_status().json()
+    assert result[0]["item"] == "Beans"
+    assert signed_in.post("/api/setup/test/ai_vision").raise_for_status().json()["status"] == "ok"
+    assert calls == [f"{base_url}/v1/chat/completions"] * 2 + [f"{base_url}/api/chat", f"{base_url}/api/tags"]
