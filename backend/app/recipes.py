@@ -424,6 +424,8 @@ def sync_recipe_groceries(db: Session, user_id: int, should_sync: bool) -> Googl
 
 def store_item_url(store: StoreName, ingredient: str, match: ProductMatch | None) -> str:
     if store == "azure_standard":
+        if match and match.product_url:
+            return match.product_url
         search = quote(match.provider_product_id if match else ingredient, safe="")
         return f"https://www.azurestandard.com/shop/search/{search}"
     search = quote_plus(ingredient)

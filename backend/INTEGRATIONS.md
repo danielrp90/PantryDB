@@ -250,6 +250,48 @@ not whole numbers from 1 through 99. Both cart endpoints only generate a
 `https://affil.walmart.com/cart/addToCart?items=ITEMID|QTY,...` URL; they do
 not contact Walmart or place orders.
 
+### Azure Standard account cart
+
+`POST /api/sync/azure-standard/cart/push` uses the stored, encrypted session
+cookies from the Azure Standard sign-in. It reads the account's `open` order
+(creating one only when none exists) and sets each matched SKU to the Shopping
+quantity, so repeating a push does not duplicate lines. It never places the
+order. Price increases are not accepted automatically.
+
+```text
+POST /api/sync/azure-standard/cart/push
+{item_ids?: int[] | null}   // omit for every Shopping item; [] pushes nothing
+
+200
+{order_id: string | null, order_created: bool,
+ cart_url: "https://www.azurestandard.com/cart",
+ pushed: int, updated: int, skipped: int, message: string,
+ items: [{item_id: int, name: string | null,
+          status: "pushed" | "updated" | "skipped",
+          reason: null | "not_found" | "unmatched" | "not_azure_standard" |
+                  "invalid_quantity" | "already_in_cart" | "multiple_cart_lines" |
+                  "price_increased" | "rejected" | "unconfirmed" | "not_attempted",
+          message: string | null, sku: string | null,
+          cart_quantity: int | null, previous_quantity: int | null,
+          product_url: string | null}]}
+409 {detail}  // sign-in required or expired, or another account request is running
+502 {detail}  // the cart could not be loaded or a new order was refused
+```
+
+Cart Decisions approvals live in the browser, so send `item_ids` to push only
+approved items. Items sharing a SKU are added together.
+
+`GET /api/sync/azure-standard/status?check_catalog=true` adds
+`catalog_status` (`reachable`, `unreachable`, `disabled`) and `account_status`
+(`signed_in`, `session_expired`, `not_signed_in`, from the stored session).
+`POST /api/setup/test/azure_standard` reports catalog reachability in `status`
+and adds `account_status` (also `unverified`) and `account_message` after
+checking the session with Azure Standard. Both probes share one 5-second
+budget, so a slow catalog can leave the account `unverified`.
+
+Azure Standard catalog matches carry a `product_url` for the product page.
+Matches cached without one gain it on the next search or cart push.
+
 ### Google Keep token exchange
 
 Google Keep is an optional integration that uses an unofficial adapter.

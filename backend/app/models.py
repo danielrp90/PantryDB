@@ -42,6 +42,7 @@ class Product(Base):
     stock_status: Mapped[str] = mapped_column(String(32))
     price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     unit_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 6))
+    product_url: Mapped[str | None] = mapped_column(String(500))
 
 
 class ListItem:
@@ -66,7 +67,9 @@ class ListItem:
     @property
     def product_url(self) -> str | None:
         product = self.product
-        return product_url(product.provider, product.provider_product_id) if product else None
+        if not product:
+            return None
+        return product.product_url or product_url(product.provider, product.provider_product_id)
 
 
 class PantryItem(ListItem, Base):

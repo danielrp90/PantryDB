@@ -89,6 +89,10 @@ Calendar. Configure and authorize list sync separately.
   paging the category catalog. Kroger remains optional. Whole Foods is
   optional once a store ID is set; its items link to Amazon's Whole Foods
   storefront by ASIN.
+- **Azure Standard Cart:** A signed-in Azure Standard account can have matched
+  Shopping items added to its open order through the
+  [cart push API](backend/INTEGRATIONS.md#azure-standard-account-cart). It
+  does not place orders, and the frontend does not call it yet.
 - **Recipe Finder:** [TheMealDB](https://www.themealdb.com/) is the optional
   external recipe source. Its default key
   `1` is for development and education.
@@ -121,7 +125,7 @@ in SQL Server. Legacy rows are not imported automatically.
 | `users` | Local account ID and the associated Google identity. |
 | `pantry_items` | Per-user inventory entries with `simple_id`, quantity, category, and optional product reference. |
 | `grocery_items` | Per-user shopping entries with `simple_id`, quantity, category, and optional product reference for pricing. |
-| `products` | Enrichment cache keyed by provider and provider product ID; holds category, description, price, package size, unit price, and stock status. |
+| `products` | Enrichment cache keyed by provider and provider product ID; holds category, description, price, package size, unit price, stock status, and product page URL. |
 | `sync_state` | Per-user Keep list mapping and last successful sync timestamps. |
 | `google_tasks_connections` | Per-user encrypted Google Tasks refresh token, selected list, and last synced snapshot. |
 | `recipes` | Recipe names, sources, URLs, normalized ingredients, and optional servings and instruction steps. Pantry scores depend on the requesting user's current inventory. |

@@ -12,9 +12,10 @@ from collections import Counter
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import TYPE_CHECKING, Annotated, Literal, Protocol
+from urllib.parse import quote
 
 from pydantic import (
-    BaseModel, Field, HttpUrl, JsonValue, StringConstraints, computed_field, model_validator,
+    BaseModel, Field, HttpUrl, JsonValue, StringConstraints, model_validator,
 )
 
 from .normalization import normalize
@@ -39,6 +40,14 @@ def product_url(provider: str, provider_product_id: str) -> str | None:
     if provider == "whole_foods" and is_asin(provider_product_id):
         return _ALM_URL.format(asin=provider_product_id)
     return None
+
+
+def azure_product_url(product_id: object, slug: object, pack_code: object) -> str | None:
+    if not isinstance(product_id, int) or not isinstance(slug, str) or not slug or not isinstance(pack_code, str) \
+            or not pack_code:
+        return None
+    return (f"https://www.azurestandard.com/shop/product/{quote(slug, safe='/')}/{product_id}"
+            f"?package={quote(pack_code, safe='')}")
 
 
 ListName = Literal["pantry", "grocery"]
@@ -68,11 +77,13 @@ class ProductMatch(BaseModel):
     sale_quantity: int | None = Field(default=None, ge=1)
     prime_price: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
     prime_quantity: int | None = Field(default=None, ge=1)
+    product_url: str | None = Field(default=None, max_length=500)
 
-    @computed_field
-    @property
-    def product_url(self) -> str | None:
-        return product_url(self.provider, self.provider_product_id)
+    @model_validator(mode="after")
+    def default_product_url(self):
+        if self.product_url is None:
+            self.product_url = product_url(self.provider, self.provider_product_id)
+        return self
 
 
 class KeepListTitles(BaseModel):
