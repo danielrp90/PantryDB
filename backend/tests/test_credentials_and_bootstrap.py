@@ -604,9 +604,11 @@ def test_switch_to_ollama_preserves_env_routing_for_scans_suggestions_and_probe(
             body = {"message": {"content": '{"recommendations":[{"item":"Beans","reason":"Good choice"}]}'}}
         else:
             assert url == f"{base_url}/v1/chat/completions"
-            content = '{"name":"Beans","ingredients":["beans"]}' if "recipe" in (
-                json["messages"][0]["content"][0]["text"].lower()
-            ) else '{"items":[]}'
+            prompt = json["messages"][0]["content"][0]["text"]
+            content = (
+                '{"name":"Beans","ingredients":["beans"],"servings":null,"instructions":null}'
+                if prompt.startswith("Transcribe a recipe") else '{"items":[]}'
+            )
             body = {"choices": [{"message": {"content": content}}]}
         reply = Mock(status_code=200)
         reply.json.return_value = body
