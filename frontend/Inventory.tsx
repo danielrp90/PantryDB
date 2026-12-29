@@ -80,7 +80,7 @@ export function Inventory({ name, items, summary, busy, isActive, write, review,
     </section>}
     {!grocery && <PhotoScanner isActive={isActive} onSaved={refreshLists} onOpenSettings={onOpenAiSettings} />}
     {isActive && <>
-    {grocery && <WalmartCartAction key={JSON.stringify(items.map(({ id, name, quantity, product_id }) => [id, name, quantity, product_id]))} />}
+    {grocery && <WalmartCartAction items={items} />}
     <section className="panel"><h2>Add to {grocery ? 'grocery' : 'pantry'}</h2>
       <ItemForm busy={busy} onSave={(item) => write('', 'POST', item)} />
     </section>

@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react';
-import { api, errorMessage, safeHttpsUrl, type WalmartCartSkipReason, type WalmartGroceryCartResult } from './api';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { api, errorMessage, safeHttpsUrl, type Item, type WalmartCartSkipReason, type WalmartGroceryCartResult } from './api';
 
 const skippedReasons: Record<WalmartCartSkipReason, string> = {
   no_walmart_item_id: 'No Walmart product match. Look this item up on Walmart.',
@@ -7,12 +7,22 @@ const skippedReasons: Record<WalmartCartSkipReason, string> = {
   cart_limit: 'Adding this item would exceed Walmart’s cart limits.',
 };
 
-export function WalmartCartAction() {
+export function WalmartCartAction({ items }: { items: Item[] }) {
+  const key = JSON.stringify(items.map(({ id, name, quantity, product_id }) => [id, name, quantity, product_id]));
+  return <WalmartCartPreview key={key} />;
+}
+
+function WalmartCartPreview() {
   const [cart, setCart] = useState<WalmartGroceryCartResult>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef(false);
+  const mounted = useRef(false);
   const cartUrl = safeHttpsUrl(cart?.cart_url);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   async function prepareCart() {
     if (pending.current) return;
@@ -21,16 +31,17 @@ export function WalmartCartAction() {
     setCart(undefined);
     setError('');
     try {
-      setCart(await api<WalmartGroceryCartResult>('/integrations/walmart/cart-link/from-grocery', 'POST'));
+      const result = await api<WalmartGroceryCartResult>('/integrations/walmart/cart-link/from-grocery', 'POST');
+      if (mounted.current) setCart(result);
     } catch (failure) {
-      setError(errorMessage(failure));
+      if (mounted.current) setError(errorMessage(failure));
     } finally {
       pending.current = false;
-      setLoading(false);
+      if (mounted.current) setLoading(false);
     }
   }
 
-  return <section className="panel stack" aria-labelledby="walmart-cart">
+  return <section className="panel stack store-cart-card" aria-labelledby="walmart-cart">
     <h2 id="walmart-cart">Walmart Cart</h2>
     <p className="muted">Review which grocery items can go into your Walmart cart before opening the link.</p>
     <div className="actions"><button aria-disabled={loading} onClick={() => void prepareCart()}>
