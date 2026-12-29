@@ -348,6 +348,13 @@ def update_credentials(payload: CredentialsIn, db: DB, user: CurrentUser):
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from None
     save_settings(db, updates)
+    if target_provider == "openai_compatible" and {"llm_provider", "llm_base_url"}.intersection(updates):
+        # Validate what would take effect, including the environment fallback for a blank value.
+        db.expire_all()
+        try:
+            validate_llm_url(target_provider, get_merged_config(db).llm_base_url)
+        except ValueError:
+            raise HTTPException(422, "Custom OpenAI-compatible servers require a public HTTPS base URL.") from None
     db.commit()
     return credentials_status(get_merged_config(db))
 

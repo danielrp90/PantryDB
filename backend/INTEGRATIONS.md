@@ -375,7 +375,9 @@ Send updates with `PUT /api/setup/credentials`. For a hosted preset, pass
 `llm_api_key`. Preset API roots are fixed; leave `llm_base_url` blank
 or send the canonical value in `ai_presets`. The model can be overridden.
 For `openai_compatible`, provide a public HTTPS API root (usually ending
-in `/v1`) and a vision-capable model. A key is optional for a custom
+in `/v1`) and a vision-capable model. A save that selects this provider or
+changes its URL returns `422` unless a public HTTPS URL is in effect (sent,
+already saved, or from `LLM_BASE_URL`). A key is optional for a custom
 server that does not require authentication. Ollama allows local and
 Compose addresses, but not link-local or cloud metadata endpoints.
 Changing the base URL clears the old API key unless a replacement is
