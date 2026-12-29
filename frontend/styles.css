@@ -100,6 +100,9 @@ legend { margin-bottom: .55rem; font-weight: 650; }
 .shopping-grid .store-cart-card { border-top: 3px solid var(--green); }
 .shopping .summary { background: var(--soft); border-color: #c8d6bc; }
 .store-cart-link { margin-top: .6rem; }
+.azure-cart-result { margin-top: .65rem; overflow-wrap: anywhere; }
+.azure-cart-result ul { margin-block: .45rem 0; }
+.azure-cart-result li + li { margin-top: .35rem; }
 .shopping-note { margin-bottom: 1rem; }
 @media (min-width: 48rem) {
   .shopping-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -283,6 +286,7 @@ footer span { margin: 0 .25rem; }
   .actions button { flex: 1 1 8rem; }
   .azure-order-actions { display: grid; grid-template-columns: minmax(0, 1fr); }
   .actions a { flex: 1 1 8rem; justify-content: center; }
+  .azure-cart-actions { display: grid; grid-template-columns: minmax(0, 1fr); }
   .score progress { flex: 1 1 6rem; max-width: 100%; }
   .signin-card { padding: 1.5rem; }
   .signin-card > button { width: 100%; }
