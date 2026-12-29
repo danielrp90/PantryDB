@@ -3504,6 +3504,8 @@ describe('settings', () => {
     const regionName = 'Transfer from Google Keep';
     const titleLabel = 'Keep checklist title (optional)';
     const removeLabel = 'Remove transferred items from Google Keep';
+    const notFound = 'Google Keep checklist not found.';
+    const reviewChecklist = 'Review the checklist in Google Keep before retrying the transfer to the same Google Tasks list.';
     const selectedTasks = { ...connectedTasks, tasklist_id: tasksList.id, tasklist_title: tasksList.title };
     const configuredKeep = { ...keepConfig, configured: true, lists: { ...keepConfig.lists, grocery: 'Weekly list' } };
     const result: GoogleTasksImportKeepResult = {
@@ -3572,6 +3574,7 @@ describe('settings', () => {
       fireEvent.click(button);
       expect(api.request(path, 'POST')?.body).toEqual({ keep_list_title: 'Weekend groceries', remove_from_keep: false });
       expect(await transfer.findByText(/remain in Google Keep/)).toBeInTheDocument();
+      expect(transfer.queryByText(reviewChecklist, { exact: false })).not.toBeInTheDocument();
       fireEvent.click(button);
       expect(transfer.queryByText(result.message)).not.toBeInTheDocument();
       expect(transfer.getByRole('status')).toHaveTextContent('Transferring items from Google Keep to Google Tasks…');
@@ -3587,6 +3590,7 @@ describe('settings', () => {
       fireEvent.click(button);
       expect(await transfer.findByText(message)).toHaveAttribute('role', 'status');
       expect(transfer.getByText(/remain in Google Keep/)).toBeInTheDocument();
+      expect(transfer.getByText(reviewChecklist, { exact: false })).toBeInTheDocument();
     });
 
     it('shows not configured as an alert', async () => {
@@ -3611,6 +3615,64 @@ describe('settings', () => {
       const { transfer, button } = await openTransfer(() => [status, { detail }]);
       fireEvent.click(button);
       expect(await transfer.findByRole('alert')).toHaveTextContent(message ?? String(detail));
+    });
+
+    function editTransferInput(name: 'checklist title' | 'removal option', transfer: ReturnType<typeof within>) {
+      if (name === 'checklist title') field(titleLabel, 'Weekend groceries', transfer);
+      else fireEvent.click(transfer.getByRole('checkbox', { name: removeLabel }));
+    }
+
+    it.each(['checklist title', 'removal option'] as const)('clears the previous 404 after editing the %s', async (name) => {
+      const { transfer, button } = await openTransfer(() => [404, { detail: notFound }]);
+      fireEvent.click(button);
+      expect(await transfer.findByRole('alert')).toHaveTextContent(notFound);
+      editTransferInput(name, transfer);
+      expect(transfer.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it.each<{ name: Parameters<typeof editTransferInput>[0]; reply: Reply }>([
+      { name: 'checklist title', reply: [200, result] },
+      { name: 'removal option', reply: [404, { detail: notFound }] },
+    ])('ignores a stale response after editing the $name during a transfer', async ({ name, reply }) => {
+      const pending = deferredReply();
+      const { transfer, button } = await openTransfer(pending.handler);
+      fireEvent.click(button);
+      editTransferInput(name, transfer);
+      expect(button).toHaveAttribute('aria-disabled', 'true');
+      await act(async () => { pending.respond(reply); });
+      expect(button).toHaveAttribute('aria-disabled', 'false');
+      expect(transfer.queryByRole('status')).not.toBeInTheDocument();
+      expect(transfer.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('clears prior transfer feedback after saving a new Tasks destination', async () => {
+      const newList = { id: 'weekend', title: 'Weekend groceries' };
+      const { transfer, button } = await openTransfer(success(result), {
+        'GET /sync/tasks/lists': success({ lists: [tasksList, newList] }),
+        'PUT /sync/tasks/config': (saved) => [200, { ...selectedTasks, ...(saved as Partial<GoogleTasksConfig>) }],
+      });
+      fireEvent.click(button);
+      await transfer.findByText(result.message);
+      const tasks = tasksPanel();
+      fireEvent.click(tasks.getByRole('button', { name: 'Load Tasks lists' }));
+      await tasks.findByRole('combobox', { name: 'Google Tasks grocery list' });
+      field('Google Tasks grocery list', newList.id, tasks);
+      fireEvent.click(tasks.getByRole('button', { name: 'Save grocery list' }));
+      expect(await tasks.findByText('Grocery list: Weekend groceries')).toBeInTheDocument();
+      expect(transfer.queryByText(result.message)).not.toBeInTheDocument();
+    });
+
+    it('clears prior transfer feedback after saving a new Keep grocery list title', async () => {
+      const { transfer, button } = await openTransfer(success(result), {
+        'PUT /sync/keep/config': (lists) => [200, { ...configuredKeep, lists }],
+      });
+      fireEvent.click(button);
+      await transfer.findByText(result.message);
+      const keep = within(screen.getByRole('region', { name: 'Google Keep' }));
+      field('Grocery list title', 'Weekend Keep checklist', keep);
+      fireEvent.click(keep.getByRole('button', { name: 'Save list titles' }));
+      expect(await transfer.findByPlaceholderText('Weekend Keep checklist')).toBeInTheDocument();
+      expect(transfer.queryByText(result.message)).not.toBeInTheDocument();
     });
 
     it('clears transfer feedback on disconnect even if disconnect fails', async () => {
