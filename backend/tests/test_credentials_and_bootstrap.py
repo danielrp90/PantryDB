@@ -672,6 +672,20 @@ def test_openai_compatible_keeps_saved_base_url_and_rejects_clearing_it(signed_i
     assert resaved.raise_for_status().json() == before
 
 
+@pytest.mark.parametrize("base_url", ["", "http://vision.example.test/v1"])
+def test_ollama_toggle_cannot_bypass_openai_compatible_url_rules(signed_in, mock_llm_dns, base_url):
+    mock_llm_dns({"vision.example.test": ["93.184.215.14"]})
+    before = signed_in.put(CREDENTIALS, json={
+        "llm_provider": "openai_compatible", "llm_base_url": "https://vision.example.test/v1",
+        "llm_api_key": "test-saved-key",
+    }).raise_for_status().json()
+
+    response = signed_in.put(CREDENTIALS, json={"ollama_enabled": True, "llm_base_url": base_url})
+
+    assert response.status_code == 422
+    assert signed_in.get(CREDENTIALS).json() == before
+
+
 @pytest.mark.parametrize(("env_url", "status"), [
     ("https://vision.example.test/v1", 200),
     ("", 422),

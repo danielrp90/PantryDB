@@ -330,7 +330,7 @@ def update_credentials(payload: CredentialsIn, db: DB, user: CurrentUser):
         if target_provider != config.llm_provider:
             for key in ("llm_base_url", "llm_model", "llm_api_key"):
                 updates.setdefault(key, "")
-    elif updates.get("ollama_enabled") is True:
+    elif updates.get("ollama_enabled") is True and config.llm_provider not in HOSTED_PROVIDERS:
         target_provider = "ollama"
     else:
         target_provider = config.llm_provider
