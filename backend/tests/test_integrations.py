@@ -272,10 +272,11 @@ def test_item_recommendations_use_saved_hosted_provider(
 @pytest.mark.parametrize("settings", [
     {"llm_provider": ""},
     {"llm_provider": "gemini", "llm_api_key": ""},
-    {"llm_provider": "openai_compatible", "llm_base_url": ""},
+    {"llm_provider": "openai_compatible", "llm_base_url": "https://api.openai.com/v1"},
     {"llm_provider": "ollama", "ollama_enabled": True},
 ])
-def test_item_recommendations_give_actionable_ai_error(signed_in, monkeypatch, settings):
+def test_item_recommendations_give_actionable_ai_error(signed_in, monkeypatch, mock_llm_dns, settings):
+    mock_llm_dns({"api.openai.com": ["93.184.215.14"]})
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama:11434")
     post = Mock(side_effect=requests.ConnectionError("http://ollama:11434"))
     monkeypatch.setattr(LlmClient, "_post", staticmethod(post))

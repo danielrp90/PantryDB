@@ -641,6 +641,88 @@ def test_ai_vision_credentials_encrypted_masked_and_reset_on_switch(signed_in, m
     assert not cleared["toggles"]["ollama"]
 
 
+@pytest.mark.parametrize("base_url", [{}, {"llm_base_url": ""}, {"llm_base_url": "   "}, {"llm_base_url": None}])
+@pytest.mark.parametrize("previous", [None, "gemini"])
+def test_openai_compatible_requires_base_url(signed_in, previous, base_url):
+    if previous:
+        signed_in.put(CREDENTIALS, json={"llm_provider": previous, "llm_api_key": "test-old-key"}).raise_for_status()
+    before = signed_in.get(CREDENTIALS).raise_for_status().json()
+
+    response = signed_in.put(CREDENTIALS, json={
+        "llm_provider": "openai_compatible", "llm_api_key": "test-secret-value", **base_url,
+    })
+
+    assert response.status_code == 422
+    assert "HTTPS base URL" in response.json()["detail"]
+    assert "test-secret-value" not in response.text
+    assert signed_in.get(CREDENTIALS).json() == before
+
+
+def test_openai_compatible_keeps_saved_base_url_and_rejects_clearing_it(signed_in, mock_llm_dns):
+    mock_llm_dns({"vision.example.test": ["93.184.215.14"]})
+    url = "https://vision.example.test/v1"
+    before = signed_in.put(CREDENTIALS, json={
+        "llm_provider": "openai_compatible", "llm_base_url": url, "llm_api_key": "test-saved-key",
+    }).raise_for_status().json()
+
+    for payload in ({"llm_base_url": ""}, {"llm_provider": "openai_compatible", "llm_base_url": ""}):
+        assert signed_in.put(CREDENTIALS, json=payload).status_code == 422
+        assert signed_in.get(CREDENTIALS).json() == before
+    resaved = signed_in.put(CREDENTIALS, json={"llm_provider": "openai_compatible"})
+    assert resaved.raise_for_status().json() == before
+
+
+@pytest.mark.parametrize("base_url", ["", "http://vision.example.test/v1"])
+def test_ollama_toggle_cannot_bypass_openai_compatible_url_rules(signed_in, mock_llm_dns, base_url):
+    mock_llm_dns({"vision.example.test": ["93.184.215.14"]})
+    before = signed_in.put(CREDENTIALS, json={
+        "llm_provider": "openai_compatible", "llm_base_url": "https://vision.example.test/v1",
+        "llm_api_key": "test-saved-key",
+    }).raise_for_status().json()
+
+    response = signed_in.put(CREDENTIALS, json={"ollama_enabled": True, "llm_base_url": base_url})
+
+    assert response.status_code == 422
+    assert signed_in.get(CREDENTIALS).json() == before
+
+
+@pytest.mark.parametrize(("env_url", "status"), [
+    ("https://vision.example.test/v1", 200),
+    ("", 422),
+    ("http://vision.example.test/v1", 422),
+    ("https://localhost/v1", 422),
+])
+def test_openai_compatible_env_base_url_must_be_valid(signed_in, monkeypatch, mock_llm_dns, env_url, status):
+    mock_llm_dns({"vision.example.test": ["93.184.215.14"]})
+    monkeypatch.setenv("LLM_PROVIDER", "openai_compatible")
+    monkeypatch.setenv("LLM_BASE_URL", env_url)
+
+    for payload in ({"llm_provider": "openai_compatible"}, {"llm_base_url": ""}):
+        assert signed_in.put(CREDENTIALS, json=payload).status_code == status
+    signed_in.put(CREDENTIALS, json={"themealdb_enabled": True}).raise_for_status()
+
+
+@pytest.mark.parametrize("source", ["env", "saved"])
+def test_openai_compatible_inherited_base_url_must_resolve_publicly(signed_in, monkeypatch, mock_llm_dns, source):
+    url = "https://vision.example.test/v1"
+    if source == "env":
+        monkeypatch.setenv("LLM_PROVIDER", "openai_compatible")
+        monkeypatch.setenv("LLM_BASE_URL", url)
+    else:
+        mock_llm_dns({"vision.example.test": ["93.184.215.14"]})
+        signed_in.put(CREDENTIALS, json={
+            "llm_provider": "openai_compatible", "llm_base_url": url,
+        }).raise_for_status()
+    before = signed_in.get(CREDENTIALS).raise_for_status().json()
+    mock_llm_dns({"vision.example.test": ["192.168.1.2"]})
+
+    response = signed_in.put(CREDENTIALS, json={"llm_provider": "openai_compatible", "llm_api_key": "test-new-key"})
+
+    assert response.status_code == 422
+    assert "restricted address" in response.json()["detail"]
+    assert signed_in.get(CREDENTIALS).json() == before
+
+
 @pytest.mark.parametrize("url", ["ftp://example.test", "https://", "https://name:password@example.test", "https://x/?x=1"])
 def test_invalid_ai_base_url_does_not_echo_input(signed_in, url):
     response = signed_in.put(CREDENTIALS, json={"llm_base_url": url})

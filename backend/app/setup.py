@@ -330,7 +330,7 @@ def update_credentials(payload: CredentialsIn, db: DB, user: CurrentUser):
         if target_provider != config.llm_provider:
             for key in ("llm_base_url", "llm_model", "llm_api_key"):
                 updates.setdefault(key, "")
-    elif updates.get("ollama_enabled") is True:
+    elif updates.get("ollama_enabled") is True and config.llm_provider not in HOSTED_PROVIDERS:
         target_provider = "ollama"
     else:
         target_provider = config.llm_provider
@@ -348,6 +348,19 @@ def update_credentials(payload: CredentialsIn, db: DB, user: CurrentUser):
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from None
     save_settings(db, updates)
+    if target_provider == "openai_compatible" and {"llm_provider", "llm_base_url"}.intersection(updates):
+        # Validate what would take effect, including the environment fallback for a blank value.
+        db.expire_all()
+        base_url = get_merged_config(db).llm_base_url
+        try:
+            validate_llm_url(target_provider, base_url)
+        except ValueError:
+            raise HTTPException(422, "Custom OpenAI-compatible servers require a public HTTPS base URL.") from None
+        if not updates.get("llm_base_url"):
+            try:
+                resolve_llm_addresses(target_provider, httpx.URL(base_url))
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
     db.commit()
     return credentials_status(get_merged_config(db))
 
