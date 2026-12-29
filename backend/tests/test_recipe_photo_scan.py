@@ -38,7 +38,7 @@ def upstream(monkeypatch):
     post = Mock()
     post.return_value.status_code = 200
     set_content(post, json.dumps(RECIPE))
-    monkeypatch.setattr(llm_provider.requests, "post", post)
+    monkeypatch.setattr(llm_provider.LlmClient, "_post", staticmethod(post))
     return post
 
 

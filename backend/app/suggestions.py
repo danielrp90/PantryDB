@@ -20,13 +20,23 @@ SuggestionProvider = Annotated[LLMProvider, Depends(get_llm_provider)]
 
 
 def configured_llm_provider(db: DB) -> LLMProvider:
-    config = get_merged_config(db)
+    try:
+        config = get_merged_config(db)
+    finally:
+        db.rollback()
     if config.ai_vision_enabled:
         try:
             return LlmRecommender(LlmClient(config.llm_config()))
         except ValueError:
             pass
     return LlmRecommender(configured=False)
+
+
+def suggestion_pantry(db: DB, user: CurrentUser) -> list[str]:
+    try:
+        return sorted(pantry_ids(db, user.id))
+    finally:
+        db.rollback()
 
 
 def suggestion_error(exc: IntegrationUnavailable, message: str) -> HTTPException:
@@ -52,7 +62,7 @@ class RecommendationRequest(SearchPreferences):
 @router.post("/meals", response_model=list[MealSuggestion], summary="Suggest meals that use pantry ingredients")
 def meal_suggestions(payload: Preferences, db: DB, user: CurrentUser, provider: SuggestionProvider):
     try:
-        return provider.suggest_meals(sorted(pantry_ids(db, user.id)), preferences=payload.preferences)
+        return provider.suggest_meals(suggestion_pantry(db, user), preferences=payload.preferences)
     except IntegrationUnavailable as exc:
         raise suggestion_error(exc, "Meal suggestions are unavailable.") from None
 
@@ -61,7 +71,7 @@ def meal_suggestions(payload: Preferences, db: DB, user: CurrentUser, provider: 
 def search_suggestions(payload: SearchPreferences, db: DB, user: CurrentUser, provider: SuggestionProvider):
     try:
         return provider.suggest_searches(
-            sorted(pantry_ids(db, user.id)), source=payload.source, preferences=payload.preferences,
+            suggestion_pantry(db, user), source=payload.source, preferences=payload.preferences,
         )
     except IntegrationUnavailable as exc:
         raise suggestion_error(exc, "Search suggestions are unavailable.") from None
@@ -71,7 +81,7 @@ def search_suggestions(payload: SearchPreferences, db: DB, user: CurrentUser, pr
 def recommend_items(payload: RecommendationRequest, db: DB, user: CurrentUser, provider: SuggestionProvider):
     try:
         return provider.recommend_items(
-            sorted(pantry_ids(db, user.id)), payload.candidates, source=payload.source, preferences=payload.preferences,
+            suggestion_pantry(db, user), payload.candidates, source=payload.source, preferences=payload.preferences,
         )
     except IntegrationUnavailable as exc:
         raise suggestion_error(exc, "Item recommendations are unavailable.") from None

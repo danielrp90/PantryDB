@@ -15,7 +15,7 @@ from .integrations import Category, Name
 from .items import Quantity, Size
 from .llm_provider import (
     AI_CONNECTION_MESSAGE, AI_SETUP_MESSAGE, LlmClient, LlmConfig, LlmConnectionError,
-    LlmProviderError, LlmResponseError, VisionUnsupportedError, hosted_provider_configured,
+    LlmProviderError, LlmResponseError, LlmSetupError, VisionUnsupportedError, hosted_provider_configured,
 )
 
 router = APIRouter(prefix="/pantry", tags=["Pantry"])
@@ -139,6 +139,8 @@ def scan_image(
         ) from None
     except (LlmResponseError, ValidationError):
         raise scan_error(502, "invalid_model_output", invalid_message) from None
+    except LlmSetupError:
+        raise scan_error(503, "ai_not_configured", AI_SETUP_MESSAGE) from None
     except LlmConnectionError:
         raise scan_error(502, "ai_provider_unavailable", AI_CONNECTION_MESSAGE) from None
     except LlmProviderError:

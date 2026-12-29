@@ -16,7 +16,7 @@ from .db import DB
 from .google_tasks import TOKEN_URL
 from .grocery_providers import KrogerProvider
 from .integrations import IntegrationUnavailable
-from .llm_provider import LlmClient, LlmConfig
+from .llm_provider import LlmClient, LlmConfig, request_llm
 from .setup import DefaultProviderHealthChecker, ProviderCheckResult, ProviderHealthChecker
 from .themealdb import TheMealDBProvider
 
@@ -65,6 +65,7 @@ def _probe_http(provider: SetupProviderName, deadline: float, config: MergedConf
         nonlocal client
         try:
             with Client(base_url=base_url, timeout=PROBE_TIMEOUT, follow_redirects=False,
+                        trust_env=provider not in {"ai_vision", "ollama"},
                         event_hooks={"request": [set_request_timeout]}) as active_client:
                 client = active_client
                 if not cancelled.is_set():
@@ -182,7 +183,7 @@ def _probe_ai_vision(client: Client, config: LlmConfig) -> None:
         _probe_ollama(client, config)
         return
     url, payload = LlmClient(config).image_request("What color is this image? Answer in one word.", _AI_TEST_PNG, "image/png")
-    response = client.post(url, json=payload, headers=config.headers)
+    response = request_llm(client, config, "POST", url, json=payload)
     if response.status_code in {401, 403}:
         raise ProbeError("API key was rejected by the AI provider.")
     if response.status_code == 429:
@@ -198,7 +199,7 @@ def _probe_ai_vision(client: Client, config: LlmConfig) -> None:
 
 def _probe_ollama(client: Client, config: LlmConfig | None = None) -> None:
     config = config or LlmConfig.from_env(provider_override="ollama")
-    response = client.get(f"{config.base_url}/api/tags", headers=config.headers)
+    response = request_llm(client, config, "GET", f"{config.base_url}/api/tags")
     response.raise_for_status()
     payload = response.json()
     models = payload.get("models") if isinstance(payload, dict) else None
@@ -264,4 +265,7 @@ class LiveProviderHealthChecker(DefaultProviderHealthChecker):
 
 
 def configured_provider_health_checker(db: DB) -> ProviderHealthChecker:
-    return LiveProviderHealthChecker(get_merged_config(db, allow_unavailable=True))
+    try:
+        return LiveProviderHealthChecker(get_merged_config(db, allow_unavailable=True))
+    finally:
+        db.rollback()

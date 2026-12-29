@@ -2,7 +2,6 @@
 
 import asyncio
 import codecs
-import ipaddress
 import json
 import re
 import socket
@@ -16,6 +15,8 @@ from bs4 import BeautifulSoup
 from bs4.dammit import EncodingDetector
 from fastapi.concurrency import run_in_threadpool
 from recipe_scrapers import scrape_html
+
+from .outbound import is_public_address
 
 MAX_URL_LENGTH = 2048
 MAX_PAGE_BYTES = 5 * 1024 * 1024
@@ -45,7 +46,6 @@ _CHARSET_SNIFF_BYTES = 64 * 1024
 # Tags end at the next angle bracket, which keeps the sniffer's own regexes linear.
 _CHARSET_TAGS = re.compile(rb"\A\s*<\?xml[^<>]*>|<meta\b[^<>]*>", re.IGNORECASE)
 _XML_DECLARATION = re.compile(r"\A\ufeff?\s*<\?xml[^<>]*>")
-_NAT64 = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
 
 
 class UnsafeURL(Exception):
@@ -72,16 +72,6 @@ def get_import_transport() -> httpx.AsyncBaseTransport | None:
     return None
 
 
-def _is_public(address: str) -> bool:
-    ip = ipaddress.ip_address(address)
-    if ip.version == 6:
-        if ip.ipv4_mapped:
-            ip = ip.ipv4_mapped
-        elif ip.sixtofour or ip.teredo or any(ip in network for network in _NAT64):
-            return False
-    return ip.is_global and not (ip.is_multicast or ip.is_reserved)
-
-
 def _parse_url(url: str) -> httpx.URL:
     if len(url) > MAX_URL_LENGTH:
         raise UnsafeURL
@@ -104,7 +94,7 @@ async def _resolve(url: httpx.URL) -> list[str]:
     except (OSError, UnicodeError):
         raise FetchFailed from None
     addresses = list(dict.fromkeys(record[4][0] for record in records))
-    if not addresses or not all(_is_public(address) for address in addresses):
+    if not addresses or not all(is_public_address(address) for address in addresses):
         raise UnsafeURL
     return addresses
 

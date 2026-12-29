@@ -2,6 +2,7 @@ from base64 import b64decode
 import json
 from unittest.mock import Mock
 
+import httpx
 import pytest
 import requests
 
@@ -29,7 +30,7 @@ def upstream(monkeypatch):
     post = Mock()
     post.return_value.status_code = 200
     post.return_value.json.return_value = {"choices": [{"message": {"content": json.dumps({"items": [CANDIDATE]})}}]}
-    monkeypatch.setattr(llm_provider.requests, "post", post)
+    monkeypatch.setattr(llm_provider.LlmClient, "_post", staticmethod(post))
     return post
 
 
@@ -138,12 +139,36 @@ def test_gui_hosted_presets_override_ollama_and_stale_env(signed_in, upstream, m
 
 def test_keyless_openai_compatible_server(signed_in, upstream, monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "openai_compatible")
-    monkeypatch.setenv("LLM_BASE_URL", "http://vision.local:8080/v1")
+    monkeypatch.setenv("LLM_BASE_URL", "https://vision.example.test/v1")
     response = signed_in.post(SCAN, files=PHOTO)
     assert response.status_code == 200
     assert response.json() == {"items": [dict(CANDIDATE, quantity="2")]}
-    assert upstream.call_args.args == ("http://vision.local:8080/v1/chat/completions",)
+    assert upstream.call_args.args == ("https://vision.example.test/v1/chat/completions",)
     assert upstream.call_args.kwargs["headers"] == {}
+
+
+@pytest.mark.parametrize(("provider", "base_url", "addresses"), [
+    ("gemini", "https://unexpected.example.test/v1", []),
+    ("openai_compatible", "https://private.example.test/v1", ["192.168.1.2"]),
+    ("ollama", "http://metadata-alias.example.test", ["169.254.169.254"]),
+])
+def test_unsafe_env_photo_destinations_are_blocked_before_http(signed_in, monkeypatch, mock_llm_dns,
+                                                               provider, base_url, addresses):
+    monkeypatch.setenv("LLM_PROVIDER", provider)
+    monkeypatch.setenv("LLM_BASE_URL", base_url)
+    monkeypatch.setenv("LLM_API_KEY", "test-secret")
+    mock_llm_dns({"private.example.test": addresses, "metadata-alias.example.test": addresses})
+    client_type = httpx.Client
+
+    def no_http(_request):
+        pytest.fail("An unsafe AI request reached the HTTP transport.")
+
+    monkeypatch.setattr(llm_provider.httpx, "Client", lambda **kwargs: client_type(
+        transport=httpx.MockTransport(no_http), **kwargs,
+    ))
+    response = signed_in.post(SCAN, files=PHOTO)
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "ai_not_configured"
 
 
 @pytest.mark.parametrize(("mime", "image"), [

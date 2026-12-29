@@ -38,7 +38,7 @@ def offline(monkeypatch, tmp_path):
                  "LLM_MODEL", "LLM_API_KEY", "LLM_TIMEOUT"):
         monkeypatch.delenv(name, raising=False)
     read_ollama_config = LlmConfig.from_env
-    monkeypatch.setattr(LlmConfig, "from_env", lambda: read_ollama_config(tmp_path / "missing.ini"))
+    monkeypatch.setattr(LlmConfig, "from_env", lambda **kwargs: read_ollama_config(tmp_path / "missing.ini", **kwargs))
     monkeypatch.setattr(health, "Client", lambda **_: pytest.fail("Unexpected HTTP probe"))
     monkeypatch.setattr(health.subprocess, "run", lambda *_, **__: pytest.fail("Unexpected Keep probe"))
 
@@ -81,9 +81,10 @@ def test_status_is_local_and_unconfigured_test_does_not_probe(monkeypatch, provi
     ("azure_standard", "api.azurestandard.com", "/products", {"search": "rice", "limit": "1"}, []),
     ("themealdb", "www.themealdb.com", "/api/json/v1/private-meal%2Fkey/search.php",
      {"s": "chicken"}, {"meals": None}),
-    ("ollama", "localhost", "/api/tags", {}, {"models": [{"name": "llama3.2:latest"}]}),
+    ("ollama", "127.0.0.1", "/api/tags", {}, {"models": [{"name": "llama3.2:latest"}]}),
 ])
-def test_public_api_and_ollama_probes(monkeypatch, mock_http, provider, host, path, params, payload):
+def test_public_api_and_ollama_probes(monkeypatch, mock_http, mock_llm_dns, provider, host, path, params, payload):
+    mock_llm_dns({"localhost": ["127.0.0.1"]})
     configure(monkeypatch, provider)
     now = 1
     monkeypatch.setattr(health, "monotonic", lambda: now)
@@ -272,14 +273,16 @@ def test_http_probe_errors_are_sanitized(monkeypatch, mock_http, provider, failu
     ("private-model:custom", [{"name": "private-model:latest"}], "error"),
     ("private-model:custom", [], "error"),
 ])
-def test_ollama_uses_configured_url_and_matches_model_tags(monkeypatch, mock_http, model, names, status):
+def test_ollama_uses_configured_url_and_matches_model_tags(monkeypatch, mock_http, mock_llm_dns, model, names, status):
+    mock_llm_dns({"ollama.example.test": ["172.17.0.5"]})
     configure(monkeypatch, "ollama")
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama.example.test:1234/")
     monkeypatch.setenv("OLLAMA_MODEL", model)
     monkeypatch.setenv("LLM_API_KEY", "private-ollama-key")
 
     def handle(request):
-        assert str(request.url) == "http://ollama.example.test:1234/api/tags"
+        assert str(request.url) == "http://172.17.0.5:1234/api/tags"
+        assert request.headers["host"] == "ollama.example.test:1234"
         assert request.headers["Authorization"] == "Bearer private-ollama-key"
         return httpx.Response(200, json={"models": names})
 
@@ -291,13 +294,39 @@ def test_ollama_uses_configured_url_and_matches_model_tags(monkeypatch, mock_htt
     assert "private" not in result.model_dump_json()
 
 
+def test_ai_vision_probe_pins_custom_dns_and_checks_it_again(monkeypatch, signed_in, mock_http, mock_llm_dns):
+    mock_llm_dns({"vision.example.test": ["93.184.215.14"]})
+    signed_in.put("/api/setup/credentials", json={
+        "llm_provider": "openai_compatible", "llm_base_url": "https://vision.example.test/v1",
+        "llm_model": "test-model", "llm_api_key": "test-vision-key",
+    }).raise_for_status()
+    seen = []
+
+    def upstream(request):
+        seen.append(request)
+        assert str(request.url) == "https://93.184.215.14/v1/chat/completions"
+        assert request.headers["host"] == "vision.example.test"
+        assert request.extensions["sni_hostname"] == "vision.example.test"
+        assert request.headers["authorization"] == "Bearer test-vision-key"
+        return httpx.Response(200, json={"choices": [{"message": {"content": "White"}}]})
+
+    mock_http(upstream)
+    endpoint = "/api/setup/test/ai_vision"
+    assert signed_in.post(endpoint).raise_for_status().json()["status"] == "ok"
+    mock_llm_dns({"vision.example.test": ["127.0.0.1"]})
+    assert signed_in.post(endpoint).raise_for_status().json()["status"] == "error"
+    assert len(seen) == 1
+
+
 @pytest.mark.parametrize(("upstream_status", "expected_status", "message"), [
     (200, "ok", "Provider check succeeded."),
     (401, "error", "API key was rejected by the AI provider."),
     (403, "error", "API key was rejected by the AI provider."),
     (429, "error", "The AI provider rate limit was reached. Try again later."),
 ])
-def test_ai_vision_connection_tests_saved_model(signed_in, mock_http, upstream_status, expected_status, message):
+def test_ai_vision_connection_tests_saved_model(
+    signed_in, mock_http, observed_db_sessions, upstream_status, expected_status, message,
+):
     endpoint = "/api/setup/test/ai_vision"
     assert signed_in.post(endpoint).raise_for_status().json()["status"] == "not_configured"
     signed_in.put("/api/setup/credentials", json={
@@ -305,6 +334,7 @@ def test_ai_vision_connection_tests_saved_model(signed_in, mock_http, upstream_s
     }).raise_for_status()
 
     def handle(request):
+        assert observed_db_sessions and all(not db.in_transaction() for db in observed_db_sessions)
         assert request.method == "POST"
         assert str(request.url) == "https://openrouter.ai/api/v1/chat/completions"
         assert request.headers["Authorization"] == "Bearer private-ai-key"

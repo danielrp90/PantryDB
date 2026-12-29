@@ -236,7 +236,10 @@ def test_suggestions_enable_llm_by_configuration_and_hide_provider_errors(signed
     ("groq", "", "https://api.groq.com/openai/v1"),
     ("openai_compatible", "https://vision.example.test/v1/", "https://vision.example.test/v1"),
 ])
-def test_item_recommendations_use_saved_hosted_provider(signed_in, monkeypatch, provider, base_url, expected_url):
+def test_item_recommendations_use_saved_hosted_provider(
+    signed_in, monkeypatch, mock_llm_dns, observed_db_sessions, provider, base_url, expected_url,
+):
+    mock_llm_dns({"vision.example.test": ["93.184.215.14"]})
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama:11434")
     signed_in.put("/api/setup/credentials", json={"ollama_enabled": True}).raise_for_status()
     signed_in.put("/api/setup/credentials", json={
@@ -248,7 +251,12 @@ def test_item_recommendations_use_saved_hosted_provider(signed_in, monkeypatch, 
     post.return_value.json.return_value = {"choices": [{"message": {
         "content": '{"recommendations":[{"item":"Beans","reason":"Pairs with rice."}]}',
     }}]}
-    monkeypatch.setattr("app.llm_provider.requests.post", post)
+    def check_session(*args, **kwargs):
+        assert observed_db_sessions and all(not db.in_transaction() for db in observed_db_sessions)
+        return post.return_value
+
+    post.side_effect = check_session
+    monkeypatch.setattr(LlmClient, "_post", staticmethod(post))
     signed_in.post("/api/pantry", json={"name": "Rice"}).raise_for_status()
     response = signed_in.post("/api/suggestions/items", json={"source": "kroger", "candidates": ["Beans"]})
     assert response.raise_for_status().json() == [
@@ -270,7 +278,7 @@ def test_item_recommendations_use_saved_hosted_provider(signed_in, monkeypatch, 
 def test_item_recommendations_give_actionable_ai_error(signed_in, monkeypatch, settings):
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama:11434")
     post = Mock(side_effect=requests.ConnectionError("http://ollama:11434"))
-    monkeypatch.setattr("app.llm_provider.requests.post", post)
+    monkeypatch.setattr(LlmClient, "_post", staticmethod(post))
     signed_in.put("/api/setup/credentials", json=settings).raise_for_status()
     response = signed_in.post("/api/suggestions/items", json={"candidates": ["Beans"]})
     assert response.status_code == 503
@@ -309,7 +317,7 @@ def test_ollama_meal_suggestions_use_model_generation_limit(
         reply.json.return_value = {"message": {"content": content}}
         return reply
 
-    monkeypatch.setattr("app.llm_provider.requests.post", respond)
+    monkeypatch.setattr(LlmClient, "_post", staticmethod(respond))
 
     response = signed_in.post("/api/suggestions/meals", json={})
     assert response.status_code == expected_status

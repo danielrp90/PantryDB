@@ -372,18 +372,21 @@ hosted preset's `id`, `label`, `base_url`, `default_model`,
 
 Send updates with `PUT /api/setup/credentials`. For a hosted preset, pass
 `llm_provider` (`gemini`, `groq`, or `openrouter`) and the new
-`llm_api_key`; blank URL and model overrides use matching environment
-settings if set, or the preset defaults.
-For `openai_compatible`, provide the API root (usually ending in `/v1`)
-and a vision-capable model. A key is optional for a custom server that
-does not require authentication. Omit unchanged fields when saving the
+`llm_api_key`. Preset API roots are fixed; leave `llm_base_url` blank
+or send the canonical value in `ai_presets`. The model can be overridden.
+For `openai_compatible`, provide a public HTTPS API root (usually ending
+in `/v1`) and a vision-capable model. A key is optional for a custom
+server that does not require authentication. Ollama allows local and
+Compose addresses, but not link-local or cloud metadata endpoints.
+Changing the base URL clears the old API key unless a replacement is
+included in the same request. Omit unchanged fields when saving the
 same provider. On a provider switch, omitted AI overrides are cleared so
 the previous provider's credentials and endpoint are not reused.
 Use `llm_provider: ""` to turn AI off, or send `ollama` together with
-`ollama_enabled: true` to opt into Ollama. A saved hosted provider takes
-precedence over the local toggle; an environment-only hosted provider does
-not override an explicitly saved Ollama toggle. The installation's
-credential-writer rules apply, and keys are encrypted at rest.
+`ollama_enabled: true` to opt into Ollama. A hosted provider selected in
+Settings or via the environment takes precedence over the local toggle.
+The installation's credential-writer rules apply, and keys are encrypted
+at rest.
 
 After saving, `POST /api/setup/test/ai_vision` (no request body) returns
 `{provider, configured, status, message, latency_ms}`. The `status` is
@@ -420,10 +423,10 @@ to enable suggestions. With Ollama configured directly, its
 settings fall back from `OLLAMA_BASE_URL` to `LLM_BASE_URL` to
 `http://localhost:11434`, and from `OLLAMA_MODEL` to `LLM_MODEL` to
 `llama3.2`. You can optionally set `LLM_API_KEY`. For hosted environment
-configuration, set `LLM_PROVIDER` and `LLM_API_KEY`; preset URL and model
-defaults can be overridden with `LLM_BASE_URL` and `LLM_MODEL`. Both are
-recommended for `openai_compatible`, which requires an explicit URL in
-the web app. Never commit API keys.
+configuration, set `LLM_PROVIDER` and `LLM_API_KEY`; override preset
+models with `LLM_MODEL`. Set `LLM_BASE_URL` for
+`openai_compatible`, which requires an explicit public HTTPS URL in the
+web app. Never commit API keys.
 
 The adapter lives in `app/llm_provider.py`. Legacy callers can also import
 `LlmRecommender` from `LlmApi.py`; those callers can use provider-specific

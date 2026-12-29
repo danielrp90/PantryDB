@@ -223,6 +223,9 @@ def test_bootstrap_rejects_demo_mode_without_any_users(client, monkeypatch):
 
 def test_unavailable_settings_do_not_open_bootstrap_or_fall_back_for_login(client, monkeypatch):
     class FailedDatabase:
+        def rollback(self):
+            pass
+
         def execute(self, _statement):
             raise SQLAlchemyError("private database diagnostic")
 
@@ -442,7 +445,8 @@ def test_settings_update_google_audience_and_existing_session_allowlist(client, 
     assert audiences == [GOOGLE_ID, NEXT_GOOGLE_ID, NEXT_GOOGLE_ID]
 
 
-def test_live_toggles_and_credentials_drive_probes_and_clients(signed_in, monkeypatch):
+def test_live_toggles_and_credentials_drive_probes_and_clients(signed_in, monkeypatch, mock_llm_dns):
+    mock_llm_dns({"localhost": ["127.0.0.1"]})
     seen = []
 
     def mock_http(request):
@@ -515,9 +519,8 @@ def test_live_toggles_and_credentials_drive_probes_and_clients(signed_in, monkey
     assert not seen
 
 
-def test_saved_legacy_ollama_toggle_takes_precedence_over_hosted_env(signed_in, monkeypatch):
+def test_hosted_env_takes_precedence_over_saved_legacy_ollama_toggle(signed_in, monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "gemini")
-    monkeypatch.setenv("LLM_BASE_URL", "https://hosted-env.example.test/v1")
     monkeypatch.setenv("LLM_MODEL", "test-env-model")
     monkeypatch.setenv("LLM_API_KEY", "test-env-key")
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama:11434")
@@ -527,10 +530,10 @@ def test_saved_legacy_ollama_toggle_takes_precedence_over_hosted_env(signed_in, 
     assert initial["llm_provider"] == "gemini"
     assert initial["llm_api_key"]["configured"]
     data = signed_in.put(CREDENTIALS, json={"ollama_enabled": True}).raise_for_status().json()
-    assert data["llm_provider"] == "ollama"
-    assert data["llm_base_url"] == "http://ollama:11434"
-    assert data["llm_model"] == ""
-    assert data["llm_api_key"] == {"configured": False, "hint": None}
+    assert data["llm_provider"] == "gemini"
+    assert data["llm_base_url"] == ""
+    assert data["llm_model"] == "test-env-model"
+    assert data["llm_api_key"] == initial["llm_api_key"]
     assert data["toggles"]["ollama"] and data["toggles"]["ai_vision"]
 
     restored = signed_in.put(CREDENTIALS, json={"ollama_enabled": False}).raise_for_status().json()
@@ -545,12 +548,12 @@ def test_saved_legacy_ollama_toggle_takes_precedence_over_hosted_env(signed_in, 
     assert data["toggles"]["ollama"] and data["toggles"]["ai_vision"]
 
 
-def test_legacy_ollama_toggle_ignores_but_preserves_saved_hosted_overrides(signed_in, monkeypatch):
+def test_legacy_ollama_toggle_preserves_saved_hosted_overrides(signed_in, monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "gemini")
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama:11434")
     monkeypatch.setenv("OLLAMA_MODEL", "gemma3:4b")
     overrides = {
-        "llm_base_url": "https://hosted.example.test/v1",
+        "llm_base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
         "llm_model": "hosted-model",
         "llm_api_key": "test-hosted-key",
     }
@@ -561,10 +564,10 @@ def test_legacy_ollama_toggle_ignores_but_preserves_saved_hosted_overrides(signe
     assert status["llm_api_key"]["configured"]
 
     status = signed_in.put(CREDENTIALS, json={"ollama_enabled": True}).raise_for_status().json()
-    assert status["llm_provider"] == "ollama"
-    assert status["llm_base_url"] == "http://ollama:11434"
-    assert status["llm_model"] == "gemma3:4b"
-    assert status["llm_api_key"] == {"configured": False, "hint": None}
+    assert status["llm_provider"] == "gemini"
+    assert status["llm_base_url"] == overrides["llm_base_url"]
+    assert status["llm_model"] == overrides["llm_model"]
+    assert status["llm_api_key"]["configured"]
     restored = signed_in.put(CREDENTIALS, json={"ollama_enabled": False}).raise_for_status().json()
     assert restored["llm_provider"] == "gemini"
     assert restored["llm_base_url"] == overrides["llm_base_url"]
@@ -578,7 +581,8 @@ def test_legacy_ollama_toggle_ignores_but_preserves_saved_hosted_overrides(signe
     assert all(reenabled[key] == status[key] for key in overrides)
 
 
-def test_toggling_saved_ollama_preserves_custom_credentials(signed_in):
+def test_toggling_saved_ollama_preserves_custom_credentials(signed_in, mock_llm_dns):
+    mock_llm_dns({"ollama.custom.test": ["172.17.0.5"]})
     custom = {
         "llm_provider": "ollama", "ollama_enabled": True,
         "llm_base_url": "http://ollama.custom.test:11434", "llm_model": "custom-model",
@@ -633,8 +637,53 @@ def test_invalid_ai_base_url_does_not_echo_input(signed_in, url):
     assert url not in response.text
 
 
+@pytest.mark.parametrize(("provider", "url"), [
+    ("gemini", "https://different.example.test/v1"),
+    ("groq", "https://api.groq.com/another-path"),
+    ("openrouter", "http://openrouter.ai/api/v1"),
+    ("openai_compatible", "http://public.example.test/v1"),
+    ("openai_compatible", "https://localhost/v1"),
+    ("openai_compatible", "https://10.0.0.1/v1"),
+    ("openai_compatible", "https://[fc00::1]/v1"),
+    ("openai_compatible", "https://169.254.169.254/v1"),
+    ("openai_compatible", "https://mixed.example.test/v1"),
+    ("ollama", "http://169.254.169.254"),
+    ("ollama", "http://[fd00:ec2::254]"),
+    ("ollama", "http://metadata.google.internal"),
+    ("ollama", "http://metadata-alias.example.test"),
+])
+def test_ai_credentials_reject_unsafe_destinations(signed_in, mock_llm_dns, provider, url):
+    mock_llm_dns({
+        "mixed.example.test": ["93.184.215.14", "::1"],
+        "metadata-alias.example.test": ["169.254.169.254"],
+    })
+    response = signed_in.put(CREDENTIALS, json={
+        "llm_provider": provider, "llm_base_url": url, "llm_api_key": "test-secret-value",
+    })
+    assert response.status_code == 422
+    assert "test-secret-value" not in response.text
+    assert not signed_in.get(CREDENTIALS).raise_for_status().json()["llm_api_key"]["configured"]
+
+
+def test_changing_ai_base_url_clears_key_unless_replaced(signed_in, monkeypatch, mock_llm_dns):
+    mock_llm_dns({"first.example.test": ["93.184.215.14"], "second.example.test": ["93.184.215.15"]})
+    monkeypatch.setenv("LLM_PROVIDER", "openai_compatible")
+    monkeypatch.setenv("LLM_API_KEY", "test-env-fallback-key")
+    first_url = "https://first.example.test/v1"
+    second_url = "https://second.example.test/v1"
+    saved = signed_in.put(CREDENTIALS, json={"llm_base_url": first_url, "llm_api_key": "test-old-key"})
+    assert saved.raise_for_status().json()["llm_api_key"]["configured"]
+    same = signed_in.put(CREDENTIALS, json={"llm_base_url": f"{first_url}/"})
+    assert same.raise_for_status().json()["llm_api_key"] == saved.json()["llm_api_key"]
+    changed = signed_in.put(CREDENTIALS, json={"llm_base_url": second_url})
+    assert changed.raise_for_status().json()["llm_api_key"] == {"configured": False, "hint": None}
+    updated = signed_in.put(CREDENTIALS, json={"llm_base_url": first_url, "llm_api_key": "test-new-1234"})
+    assert updated.raise_for_status().json()["llm_api_key"] == {"configured": True, "hint": "••••1234"}
+
+
 @pytest.mark.parametrize("env_prefix", ["OLLAMA", "LLM"])
-def test_switch_to_ollama_preserves_env_routing_for_scans_suggestions_and_probe(signed_in, monkeypatch, env_prefix):
+def test_switch_to_ollama_preserves_env_routing_for_scans_suggestions_and_probe(signed_in, monkeypatch, mock_llm_dns, env_prefix):
+    mock_llm_dns({"ollama": ["172.17.0.5"]})
     base_url = "http://ollama:11434"
     model = "gemma3:4b"
     monkeypatch.setenv("LLM_PROVIDER", "ollama")
@@ -675,12 +724,14 @@ def test_switch_to_ollama_preserves_env_routing_for_scans_suggestions_and_probe(
         return reply
 
     def probe(request):
-        calls.append(str(request.url))
+        assert request.url.host == "172.17.0.5"
+        assert request.headers["host"] == "ollama:11434"
+        calls.append(f"{base_url}{request.url.path}")
         assert request.method == "GET"
         assert "authorization" not in request.headers
         return httpx.Response(200, json={"models": [{"name": model}]})
 
-    monkeypatch.setattr("app.llm_provider.requests.post", respond)
+    monkeypatch.setattr(LlmClient, "_post", staticmethod(respond))
     monkeypatch.setattr(provider_health, "Client", lambda **kwargs: httpx.Client(
         transport=httpx.MockTransport(probe), **kwargs,
     ))

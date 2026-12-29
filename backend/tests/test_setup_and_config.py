@@ -108,6 +108,9 @@ def test_setup_status_readiness(client, monkeypatch, clean_provider_env):
     assert client.get("/api/setup/status").json()["ready"] is True
 
     class FailedDatabase:
+        def rollback(self):
+            pass
+
         def execute(self, _statement):
             raise SQLAlchemyError("private database diagnostic")
 

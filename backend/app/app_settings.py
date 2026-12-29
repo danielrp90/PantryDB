@@ -91,6 +91,7 @@ class MergedConfig:
         return LlmConfig(
             provider=self.llm_provider, base_url=self.llm_base_url, model=self.llm_model,
             api_key=self.llm_api_key, timeout=float(os.getenv("LLM_TIMEOUT", str(LlmConfig.timeout))),
+            web_policy=True,
         )
 
     def is_provider_configured(self, provider: SetupProviderName) -> bool:
@@ -158,9 +159,9 @@ def get_merged_config(db: Session | None = None, *, allow_unavailable: bool = Fa
     whole_foods_store_id = value("whole_foods_store_id")
     ollama_enabled = flag("ollama_enabled", llm_provider == "ollama")
     legacy_ollama = "ollama_enabled" in rows and "llm_provider" not in rows
-    if legacy_ollama or llm_provider not in HOSTED_PROVIDERS:
+    if llm_provider not in HOSTED_PROVIDERS:
         llm_provider = "ollama" if ollama_enabled else ("" if llm_provider == "ollama" else llm_provider)
-    use_stored_llm_values = not (legacy_ollama and ollama_enabled and env_provider != "ollama")
+    use_stored_llm_values = not (legacy_ollama and llm_provider == "ollama" and env_provider != "ollama")
 
     def llm_value(key: str) -> str:
         stored = rows.get(f"llm_{key}") if use_stored_llm_values else None

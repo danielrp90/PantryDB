@@ -1,6 +1,7 @@
 import re
 from typing import Annotated, Literal, Protocol, get_args
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -17,7 +18,9 @@ from .auth import CurrentUser, is_demo_user
 from .db import DB, database_available, settings
 from .integrations import IntegrationUnavailable, ProviderName
 from .keep_worker import run_keep_exchange
-from .llm_provider import HOSTED_PROVIDERS, VISION_PRESETS, valid_llm_base_url
+from .llm_provider import (
+    HOSTED_PROVIDERS, VISION_PRESETS, resolve_llm_addresses, valid_llm_base_url, validate_llm_url,
+)
 from .models import User
 
 router = APIRouter(tags=["Setup"])
@@ -320,15 +323,25 @@ def update_credentials(payload: CredentialsIn, db: DB, user: CurrentUser):
     updates = payload.model_dump(exclude_unset=True)
     lock_credential_writes(db)
     config = require_credential_writer(db, user, updates)
-    provider_changed = False
     if "llm_provider" in updates:
         provider = updates["llm_provider"] or ""
         if (provider in HOSTED_PROVIDERS or not provider) and updates.get("ollama_enabled") is not True:
             updates["ollama_enabled"] = False
-        provider_changed = provider != config.llm_provider
-    if provider_changed:
-        for key in ("llm_base_url", "llm_model", "llm_api_key"):
-            updates.setdefault(key, "")
+        if provider != config.llm_provider:
+            for key in ("llm_base_url", "llm_model", "llm_api_key"):
+                updates.setdefault(key, "")
+    if "llm_base_url" in updates:
+        base_url = updates["llm_base_url"] or ""
+        if base_url.rstrip("/") != config.llm_base_url.rstrip("/"):
+            updates.setdefault("llm_api_key", "")
+        if base_url:
+            provider = updates.get("llm_provider") or config.llm_provider
+            try:
+                validate_llm_url(provider, base_url)
+                if provider not in VISION_PRESETS:
+                    resolve_llm_addresses(provider, httpx.URL(base_url))
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
     save_settings(db, updates)
     db.commit()
     return credentials_status(get_merged_config(db))
