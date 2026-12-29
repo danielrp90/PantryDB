@@ -2632,6 +2632,14 @@ describe('AI / Vision Provider settings', () => {
     expect(api.request('/setup/credentials', 'PUT')?.body).toEqual(expected);
   });
 
+  it('does not write credentials when saving unchanged enabled Ollama settings', async () => {
+    const saved: SetupCredentials = { ...credentials, llm_provider: 'ollama', toggles: { ...credentials.toggles, ollama: true } };
+    const { api, save, select } = await openVision(saved);
+    expect(select).toHaveValue('ollama');
+    fireEvent.click(save);
+    expect(api.request('/setup/credentials', 'PUT')).toBeUndefined();
+  });
+
   it('requires a valid OpenAI-compatible base URL without requiring a key', async () => {
     const { api, panel, choose, save } = await openVision(credentials, { 'PUT /setup/credentials': success(credentials) });
     choose('openai_compatible');

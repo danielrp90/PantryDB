@@ -137,7 +137,7 @@ function VisionProviderForm({ credentials, busy, save, test }: {
       if (switching ? nextModel : nextModel !== savedDraft.model) changes.llm_model = nextModel;
       if (key.trim()) changes.llm_api_key = key.trim();
     }
-    if (provider === 'ollama') {
+    if (provider === 'ollama' && (switching || !credentials.toggles.ollama)) {
       changes.llm_provider = 'ollama';
       changes.ollama_enabled = true;
     }
