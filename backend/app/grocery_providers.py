@@ -11,7 +11,8 @@ from pydantic import ValidationError
 from .app_settings import get_merged_config, is_store_id
 from .db import DB
 from .integrations import (
-    GroceryProvider, IntegrationUnavailable, ProductMatch, ProviderName, get_grocery_providers, is_asin,
+    GroceryProvider, IntegrationUnavailable, ProductMatch, ProviderName, azure_product_url, get_grocery_providers,
+    is_asin,
 )
 
 LIMIT = 20
@@ -250,6 +251,7 @@ class AzureStandardProvider:
                     match = _match(
                         self.name, pack.get("code"), product.get("name"), size=size, price=price,
                         unit_price=unit_price, size_unit=size_unit, stock_status=status,
+                        product_url=azure_product_url(product.get("id"), product.get("slug"), pack.get("code")),
                     )
                     if match is not None:
                         matches.append((match, pack.get("primary-category")))

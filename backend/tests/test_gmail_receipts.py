@@ -812,7 +812,7 @@ def test_alembic_gmail_migration_applies_over_existing_tables(monkeypatch):
                 "user_id", "dedupe_key",
             ]
             with engine.connect() as conn:
-                assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0007"
+                assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0008"
                 assert conn.execute(text("SELECT user_id, refresh_token FROM gmail_receipt_connections")).all() == [
                     (1, "enc"),
                 ]

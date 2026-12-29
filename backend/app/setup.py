@@ -1,5 +1,5 @@
 import re
-from typing import Annotated, Literal, Protocol, get_args
+from typing import Annotated, Callable, Literal, Protocol, get_args
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -56,6 +56,15 @@ class ProviderCheckResult(BaseModel):
     latency_ms: int | None = None
 
 
+AccountStatus = Literal["signed_in", "session_expired", "not_signed_in", "unverified"]
+AccountCheck = Callable[[Session, int], tuple[AccountStatus, str]]
+
+
+class AzureStandardCheckResult(ProviderCheckResult):
+    account_status: AccountStatus
+    account_message: str
+
+
 class ProviderHealthChecker(Protocol):
     def status(self, provider: SetupProviderName) -> ProviderCheckResult: ...
 
@@ -88,6 +97,13 @@ def get_provider_health_checker() -> ProviderHealthChecker:
 
 
 Checker = Annotated[ProviderHealthChecker, Depends(get_provider_health_checker)]
+
+
+def get_azure_account_check() -> AccountCheck | None:
+    return None
+
+
+AzureAccountCheck = Annotated[AccountCheck | None, Depends(get_azure_account_check)]
 
 
 class RuntimeConfig(BaseModel):
@@ -277,10 +293,17 @@ def setup_status(db: DB, checker: Checker):
     )
 
 
-@router.post("/setup/test/{provider}", response_model=ProviderCheckResult,
+@router.post("/setup/test/{provider}", response_model=AzureStandardCheckResult | ProviderCheckResult,
              summary="Check one integration", responses={401: {"description": "No valid session"}})
-def test_provider(provider: SetupProviderName, user: CurrentUser, checker: Checker):
-    return checker.test(provider)
+def test_provider(provider: SetupProviderName, db: DB, user: CurrentUser, checker: Checker,
+                  account_check: AzureAccountCheck):
+    result = checker.test(provider)
+    if provider != "azure_standard" or account_check is None:
+        return result
+    account_status, account_message = account_check(db, user.id)
+    return AzureStandardCheckResult(
+        **result.model_dump(), account_status=account_status, account_message=account_message,
+    )
 
 
 @credentials_router.post("/setup/bootstrap", response_model=BootstrapOut, summary="Configure first-run sign-in")

@@ -3,7 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StringConstraints, model_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, selectinload
 
@@ -109,9 +109,11 @@ def provider_for(user: User) -> ProviderName:
 def cache_match(db: Session, match: ProductMatch) -> Product:
     values = match.model_dump(include=set(Product.__table__.columns.keys()))
     if db.get_bind().dialect.name == "postgresql":
-        statement = insert(Product).values(**values).on_conflict_do_update(
+        statement = insert(Product).values(**values)
+        statement = statement.on_conflict_do_update(
             index_elements=[Product.provider, Product.provider_product_id],
-            set_={key: value for key, value in values.items() if key not in {"provider", "provider_product_id"}},
+            set_={key: value for key, value in values.items() if key not in {"provider", "provider_product_id"}}
+            | {"product_url": func.coalesce(statement.excluded.product_url, Product.product_url)},
         ).returning(Product)
         return db.scalars(statement).one()
     product = db.scalar(select(Product).where(
@@ -122,7 +124,8 @@ def cache_match(db: Session, match: ProductMatch) -> Product:
         db.add(product)
     else:
         for key, value in values.items():
-            setattr(product, key, value)
+            if key != "product_url" or value is not None:
+                setattr(product, key, value)
     db.flush()
     return product
 

@@ -66,7 +66,7 @@ def test_restoring_0001_with_settings_table_reapplies_0002(monkeypatch):
                 assert conn.execute(text("SELECT key, value FROM app_settings ORDER BY key")).all() == [
                     ("bootstrap_completed", "true"), ("themealdb_enabled", "true"),
                 ]
-                assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0007"
+                assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0008"
     finally:
         engine.dispose()
 

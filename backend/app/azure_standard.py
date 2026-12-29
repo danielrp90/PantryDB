@@ -24,7 +24,7 @@ from .integrations import IntegrationUnavailable, ProductMatch
 from .items import cache_match, owned_items
 from .models import AzureStandardConnection, AzureStandardImportedLine, PantryItem, Product, User
 from .normalization import normalize
-from .setup import PrivateInputRoute
+from .setup import AccountStatus, Checker, PrivateInputRoute
 
 API_URL = "https://api.azurestandard.com"
 TIMEOUT = 10.0
@@ -71,10 +71,12 @@ class AzureSessionExpired(Exception):
 
 
 @contextmanager
-def exclusive_sync(user_id: int) -> Iterator[None]:
+def exclusive_sync(
+    user_id: int, busy: str = "An Azure Standard order sync is already running. Try again shortly.",
+) -> Iterator[None]:
     with SYNCING_LOCK:
         if user_id in SYNCING:
-            raise HTTPException(409, "An Azure Standard order sync is already running. Try again shortly.")
+            raise HTTPException(409, busy)
         SYNCING.add(user_id)
     try:
         yield
@@ -109,6 +111,11 @@ class AzureStandardStatus(BaseModel):
     last_synced_at: datetime | None = None
     imported_orders_count: int = 0
     imported_lines_count: int = 0
+
+
+class AzureStandardCheckedStatus(AzureStandardStatus):
+    account_status: Literal["signed_in", "session_expired", "not_signed_in"]
+    catalog_status: Literal["reachable", "unreachable", "disabled"]
 
 
 class AzureOrderSyncOut(BaseModel):
@@ -375,6 +382,52 @@ def azure_login(username: str, password: str) -> tuple[list[dict[str, str]], str
         raise IntegrationUnavailable("Could not reach Azure Standard to sign in.") from exc
 
 
+@dataclass(frozen=True)
+class SessionSnapshot:
+    cookies: list[dict[str, str]]
+    ciphertext: str
+    person_id: str | None
+
+
+def read_session(db: DB, user_id: int) -> SessionSnapshot | None:
+    connection = db.get(AzureStandardConnection, user_id)
+    cookies = stored_cookies(connection)
+    if connection is None or connection.session_expired or not cookies:
+        return None
+    return SessionSnapshot(cookies, connection.session_cookies, connection.person_id)
+
+
+def _mark_expired(connection: AzureStandardConnection) -> None:
+    connection.session_cookies = ""
+    connection.session_expired = True
+
+
+def expire_session(db: DB, user_id: int, ciphertext: str) -> None:
+    current = lock_connection(db, user_id)
+    if current is not None and current.session_cookies == ciphertext:
+        _mark_expired(current)
+        db.commit()
+    else:
+        db.rollback()
+
+
+def save_session_cookies(db: DB, user_id: int, ciphertext: str, cookies: list[dict[str, str]]) -> None:
+    """Persist rotated cookies unless the connection changed while Azure Standard was being called."""
+    current = lock_connection(db, user_id)
+    if current is None or current.session_cookies != ciphertext:
+        db.rollback()
+        return
+    if cookies:
+        current.session_cookies = _encode_cookies(cookies)
+    else:
+        _mark_expired(current)
+    db.commit()
+
+
+def open_client(cookies: list[dict[str, str]]) -> Client:
+    return Client(base_url=API_URL, timeout=TIMEOUT, cookies=_cookie_jar(cookies), follow_redirects=False)
+
+
 def _check_auth_response(response) -> object:
     if response.status_code in {401, 403}:
         raise AzureSessionExpired("Azure Standard session expired.")
@@ -604,11 +657,23 @@ def _get_with_deadline(
     params: dict[str, str | int],
     deadline: float,
 ) -> HttpxResponse:
-    """Stream a GET response and abort as soon as the wall-clock deadline is reached."""
+    return request_with_deadline(client, "GET", path, params=params, deadline=deadline)
+
+
+def request_with_deadline(
+    client: Client,
+    method: str,
+    path: str,
+    *,
+    deadline: float,
+    params: dict[str, str | int] | None = None,
+    json: dict | None = None,
+) -> HttpxResponse:
+    """Stream a response and abort as soon as the wall-clock deadline is reached."""
     req_timeout = _remaining_timeout(deadline)
     if req_timeout is None:
         raise TimeoutException("Azure Standard sync deadline exceeded.")
-    with client.stream("GET", path, params=params, timeout=req_timeout) as response:
+    with client.stream(method, path, params=params, json=json, timeout=req_timeout) as response:
         if time.monotonic() >= deadline:
             raise TimeoutException("Azure Standard sync deadline exceeded.")
         chunks: list[bytes] = []
@@ -1012,9 +1077,58 @@ def ingest_order_lines(
     return items_imported, items_skipped, len(created_ids), len(updated_ids)
 
 
-@router.get("/status", response_model=AzureStandardStatus, summary="Get Azure Standard connection and sync status")
-def get_status(db: DB, user: CurrentUser):
-    return read_status(db, user.id)
+@router.get("/status", response_model=AzureStandardCheckedStatus | AzureStandardStatus,
+            summary="Get Azure Standard connection and sync status",
+            description="Add `check_catalog=true` to probe the public catalog and label the stored sign-in state.")
+def get_status(db: DB, user: CurrentUser, checker: Checker, check_catalog: bool = False):
+    status = read_status(db, user.id)
+    if not check_catalog:
+        return status
+    db.rollback()
+    catalog = checker.test("azure_standard").status
+    return AzureStandardCheckedStatus(
+        **status.model_dump(),
+        account_status=("session_expired" if status.session_expired
+                        else "signed_in" if status.connected else "not_signed_in"),
+        catalog_status={"ok": "reachable", "not_configured": "disabled"}.get(catalog, "unreachable"),
+    )
+
+
+def check_account(db: DB, user_id: int) -> tuple[AccountStatus, str]:
+    """Verify the stored Azure Standard session with one read-only request."""
+    try:
+        with exclusive_sync(user_id):
+            return _verify_account(db, user_id)
+    except HTTPException:
+        return "unverified", "Another Azure Standard request is running. Try again shortly."
+
+
+def _verify_account(db: DB, user_id: int) -> tuple[AccountStatus, str]:
+    expired = "session_expired", "Your Azure Standard session expired. Sign in again in Settings -> Azure Standard."
+    session = read_session(db, user_id)
+    if session is None:
+        status = read_status(db, user_id)
+        db.rollback()
+        if status.session_expired:
+            return expired
+        return "not_signed_in", "Not signed in. Sign in in Settings -> Azure Standard."
+    db.rollback()
+    params: dict[str, str | int] = {"status": "open,placed", "limit": 1, "start": 0}
+    if session.person_id:
+        params["filter-person"] = session.person_id
+    try:
+        with open_client(session.cookies) as client:
+            response = _get_with_deadline(client, "/orders", params=params, deadline=time.monotonic() + TIMEOUT)
+            _reconcile_set_cookies(client, response)
+            _extract_order_list(_check_auth_response(response))
+            cookies = _extract_cookies(client)
+    except AzureSessionExpired:
+        expire_session(db, user_id, session.ciphertext)
+        return expired
+    except (HTTPError, InvalidURL, ValueError, TypeError):
+        return "unverified", "Could not verify your Azure Standard sign-in. Try again later."
+    save_session_cookies(db, user_id, session.ciphertext, cookies)
+    return "signed_in", "Signed in to your Azure Standard account."
 
 
 @private_router.post(
@@ -1099,13 +1213,7 @@ def _run_order_sync(db: DB, user_id: int) -> AzureOrderSyncOut:
             start_offset=start_offset,
         )
     except AzureSessionExpired:
-        current = lock_connection(db, user_id)
-        if current is not None and current.session_cookies == ciphertext:
-            current.session_cookies = ""
-            current.session_expired = True
-            db.commit()
-        else:
-            db.rollback()
+        expire_session(db, user_id, ciphertext)
         raise HTTPException(409, "Your Azure Standard session expired. Sign in again in Settings.") from None
     except IntegrationUnavailable:
         raise HTTPException(502, "Could not load Azure Standard order history. Try again later.") from None

@@ -8,8 +8,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from . import (
-    auth, azure_standard, gmail_receipts, google_tasks, items, keep, photo_scan, planner, recipes, setup, suggestions,
-    walmart_cart,
+    auth, azure_cart, azure_standard, gmail_receipts, google_tasks, items, keep, photo_scan, planner, recipes, setup,
+    suggestions, walmart_cart,
 )
 from .db import DB, database_available, settings
 from .grocery_providers import configured_grocery_providers
@@ -30,9 +30,11 @@ app.dependency_overrides[get_keep_client] = keep.configured_keep_client
 app.dependency_overrides[get_llm_provider] = suggestions.configured_llm_provider
 app.dependency_overrides[get_recipe_provider] = configured_recipe_provider
 app.dependency_overrides[setup.get_provider_health_checker] = configured_provider_health_checker
+app.dependency_overrides[setup.get_azure_account_check] = lambda: azure_standard.check_account
 for router in (
     auth.router, items.router, photo_scan.router, keep.router, recipes.router, planner.router, setup.router,
-    suggestions.router, google_tasks.router, azure_standard.router, gmail_receipts.router, walmart_cart.router,
+    suggestions.router, google_tasks.router, azure_standard.router, azure_cart.router,
+    gmail_receipts.router, walmart_cart.router,
 ):
     app.include_router(router, prefix="/api")
 
