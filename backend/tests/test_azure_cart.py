@@ -421,3 +421,18 @@ def test_setup_check_verifies_the_account(signed_in, azure, monkeypatch):
     assert connection() == ("", True)
     assert check() == "session_expired"
     assert "account_status" not in signed_in.post("/api/setup/test/themealdb").json()
+
+
+@pytest.mark.parametrize("nested", [
+    {"packaged-product": {"code": "CE655"}},
+    {"product": {"code": "CE655"}},
+    {"packaging": {"code": "CE655"}},
+])
+def test_push_recognizes_nested_line_codes(connected, azure, nested):
+    add_item(connected, "oats", "CE655", quantity=2)
+    azure.lines = [{"id": 11, "order": 555, "quantity-ordered": 1, **nested}]
+
+    body = connected.post(PUSH).json()
+
+    assert (body["pushed"], body["updated"]) == (0, 1)
+    assert [write[:2] for write in azure.writes()] == [("PUT", "/order-line/11")]

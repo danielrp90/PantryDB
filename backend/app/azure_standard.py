@@ -533,6 +533,31 @@ def _extract_quantity(line: dict) -> tuple[Decimal | None, bool]:
     return ordered_qty, False
 
 
+def _line_product(line: dict) -> tuple[dict, dict]:
+    product = _mapping(line.get("packaged-product")) or _mapping(line.get("packaged_product") or line.get("product"))
+    return product, _mapping(line.get("packaging") or product.get("packaging"))
+
+
+def _line_sku(line: dict) -> str | None:
+    """Return the pack code of an order line, which Azure Standard may send flat or nested."""
+    packaged_product = line.get("packaged-product")
+    product, packaging = _line_product(line)
+    for candidate in (
+        line.get("code"),
+        line.get("product-code"),
+        line.get("product_code"),
+        line.get("packaged-product-code"),
+        line.get("sku"),
+        packaged_product if isinstance(packaged_product, str) else None,
+        product.get("code"),
+        packaging.get("code"),
+    ):
+        sku = _text(candidate, max_length=80)
+        if sku:
+            return sku
+    return None
+
+
 def parse_order_lines(order_id: str, lines: list[dict]) -> tuple[list[ParsedOrderLine], bool]:
     parsed: list[ParsedOrderLine] = []
     has_unfulfilled = False
@@ -553,24 +578,8 @@ def parse_order_lines(order_id: str, lines: list[dict]) -> tuple[list[ParsedOrde
         if quantity is None or quantity <= 0:
             continue
 
-        packaged_product = line.get("packaged-product")
-        product = _mapping(packaged_product) or _mapping(line.get("packaged_product") or line.get("product"))
-        packaging = _mapping(line.get("packaging") or product.get("packaging"))
-
-        provider_product_id = None
-        for candidate in (
-            line.get("code"),
-            line.get("product-code"),
-            line.get("product_code"),
-            line.get("packaged-product-code"),
-            line.get("sku"),
-            packaged_product if isinstance(packaged_product, str) else None,
-            product.get("code"),
-            packaging.get("code"),
-        ):
-            provider_product_id = _text(candidate, max_length=80)
-            if provider_product_id:
-                break
+        product, packaging = _line_product(line)
+        provider_product_id = _line_sku(line)
 
         name = None
         for candidate in (

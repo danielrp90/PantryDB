@@ -14,7 +14,7 @@ from sqlalchemy.orm import selectinload
 from .auth import CurrentUser
 from .azure_standard import (
     MAX_PAGES, ORDER_LINE_PAGE_SIZE, AzureSessionExpired, _check_auth_response, _decimal, _extract_cookies,
-    _extract_line_list, _extract_order_list, _mapping, _reconcile_set_cookies, _records, _remaining_timeout,
+    _extract_line_list, _extract_order_list, _line_sku, _mapping, _reconcile_set_cookies, _records, _remaining_timeout,
     _text, exclusive_sync, expire_session, open_client, read_session, read_status, request_with_deadline,
     save_session_cookies,
 )
@@ -179,7 +179,7 @@ def _cart_lines(client: Client, order_id: int, deadline: float) -> dict[str, lis
         for line in new:
             line_id = _text(line.get("id"), max_length=18)
             seen.add(line_id or repr(line))
-            sku = _text(line.get("packaged-product"), max_length=80)
+            sku = _line_sku(line)
             if sku:
                 quantity = _decimal(line.get("quantity-ordered"), places=Decimal("0.001"))
                 lines.setdefault(sku.casefold(), []).append(CartLine(line_id, quantity))
