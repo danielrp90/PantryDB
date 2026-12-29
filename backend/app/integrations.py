@@ -21,6 +21,7 @@ from pydantic import (
 from .normalization import normalize
 
 if TYPE_CHECKING:
+    from gkeepapi import Keep
     from gkeepapi.node import List, ListItem, TopLevelNode
 
     from .app_settings import MergedConfig
@@ -57,6 +58,10 @@ Category = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1,
 
 class IntegrationUnavailable(Exception):
     """The adapter could not complete the request; do not expose upstream details."""
+
+
+class KeepListNotFound(IntegrationUnavailable):
+    """The requested Google Keep checklist does not exist."""
 
 
 class ProductMatch(BaseModel):
@@ -135,6 +140,11 @@ class KeepChecklist(BaseModel):
     title: Name
 
 
+class KeepChecklistItem(BaseModel):
+    id: str
+    text: str
+
+
 class KeepSyncResult(BaseModel):
     status: Literal["not_configured", "synced"]
     message: str
@@ -181,6 +191,10 @@ class KeepSyncClient(Protocol):
 
     def checklists(self, user_email: str) -> list[KeepChecklist]: ...
 
+    def read_list_items(self, user_email: str, list_title: str) -> list[KeepChecklistItem]: ...
+
+    def remove_list_items(self, user_email: str, list_title: str, items: list[KeepChecklistItem]) -> list[str]: ...
+
     def sync(
         self, user_email: str, lists: KeepLists, snapshot: KeepSyncSnapshot,
     ) -> KeepSyncResult: ...
@@ -221,6 +235,7 @@ class _KeepRow(BaseModel):
     name: Name
     checked: bool
     local_ids: list[int] | None = None
+    pending_import_removal: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     def same_remote_state(self, other: _KeepRow) -> bool:
         return self.name == other.name and self.checked == other.checked
@@ -269,6 +284,30 @@ class GKeepSyncClient:
         except Exception:
             raise IntegrationUnavailable("Google Keep lists could not be loaded.") from None
 
+    def read_list_items(self, user_email: str, list_title: str) -> list[KeepChecklistItem]:
+        if not self.is_configured(user_email):
+            raise IntegrationUnavailable("Google Keep is not configured.")
+        try:
+            from .keep_worker import run_keep_list_items
+
+            return run_keep_list_items(self.config.keep_email, self.config.keep_master_token, list_title)
+        except KeepListNotFound:
+            raise
+        except Exception:
+            raise IntegrationUnavailable("Google Keep checklist items could not be loaded.") from None
+
+    def remove_list_items(self, user_email: str, list_title: str, items: list[KeepChecklistItem]) -> list[str]:
+        if not self.is_configured(user_email):
+            raise IntegrationUnavailable("Google Keep is not configured.")
+        try:
+            from .keep_worker import run_keep_remove_items
+
+            return run_keep_remove_items(self.config.keep_email, self.config.keep_master_token, list_title, items)
+        except KeepListNotFound:
+            raise
+        except Exception:
+            raise IntegrationUnavailable("Google Keep checklist items could not be removed.") from None
+
     def sync(
         self, user_email: str, lists: KeepLists, snapshot: KeepSyncSnapshot,
     ) -> KeepSyncResult:
@@ -301,6 +340,52 @@ class GKeepSyncClient:
             (entry for entry in found if counts[entry.title.casefold()] == 1),
             key=lambda entry: entry.title.casefold(),
         )
+
+    @staticmethod
+    def _open_list(email: str, master_token: str, list_title: str) -> tuple[Keep, List]:
+        import gkeepapi
+
+        keep = gkeepapi.Keep()
+        keep.authenticate(email, master_token)
+        title = list_title.strip().casefold()
+        matches = [
+            note for note in keep.all()
+            if isinstance(note, gkeepapi.node.List)
+            and not (note.trashed or note.deleted or note.archived)
+            and note.title.strip().casefold() == title
+        ]
+        if not matches:
+            raise KeepListNotFound("Google Keep checklist not found.")
+        if len(matches) > 1:
+            raise IntegrationUnavailable("More than one Google Keep list has a configured title.")
+        return keep, matches[0]
+
+    @classmethod
+    def _read_list_items(cls, email: str, master_token: str, list_title: str) -> list[KeepChecklistItem]:
+        _, note = cls._open_list(email, master_token, list_title)
+        return [
+            KeepChecklistItem(id=item.id, text=text)
+            for item in note.items
+            if not (item.checked or item.trashed or item.deleted)
+            and 0 < len(text := item.text.strip()) <= 200
+        ]
+
+    @classmethod
+    def _remove_list_items(
+        cls, email: str, master_token: str, list_title: str, items: list[KeepChecklistItem],
+    ) -> list[str]:
+        if not items:
+            return []
+        keep, note = cls._open_list(email, master_token, list_title)
+        expected_text = {item.id: item.text for item in items}
+        removed = []
+        for item in note.items:
+            if expected_text.get(item.id) == item.text.strip() and not (item.checked or item.trashed or item.deleted):
+                item.delete()
+                removed.append(item.id)
+        if removed:
+            keep.sync()
+        return removed
 
     @classmethod
     def _sync(cls, email: str, master_token: str, lists: KeepLists, snapshot: KeepSyncSnapshot) -> KeepSyncSnapshot:
@@ -374,7 +459,7 @@ class GKeepSyncClient:
                 row = _KeepRow(name=name, checked=item.checked)
                 remote.append((role, item, row, prior.get(item.id)))
             for item_id, row in prior.items():
-                if not row.checked and item_id not in present:
+                if not row.checked and not row.pending_import_removal and item_id not in present:
                     removed.setdefault((role, normalize(row.name)), []).append(row)
 
         observed = {(_keep_destination(role, row), normalize(row.name)) for role, _, row, _ in remote}

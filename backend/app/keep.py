@@ -1,4 +1,7 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
+from threading import Lock
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -18,6 +21,22 @@ from .models import GroceryItem, PantryItem, SyncState, User
 router = APIRouter(prefix="/sync/keep", tags=["Google Keep"], responses={401: {"description": "No valid session"}})
 KeepAdapter = Annotated[KeepSyncClient, Depends(get_keep_client)]
 LIST_TYPES = {"pantry": PantryItem, "grocery": GroceryItem}
+# Per process: the backend runs a single Uvicorn worker.
+SYNCING: set[int] = set()
+SYNCING_LOCK = Lock()
+
+
+@contextmanager
+def exclusive_sync(user_id: int) -> Iterator[None]:
+    with SYNCING_LOCK:
+        if user_id in SYNCING:
+            raise HTTPException(409, "A list sync or import is already running. Try again shortly.")
+        SYNCING.add(user_id)
+    try:
+        yield
+    finally:
+        with SYNCING_LOCK:
+            SYNCING.discard(user_id)
 
 
 def configured_keep_client(db: DB) -> KeepSyncClient:
@@ -145,13 +164,17 @@ def set_mains(payload: MainsIn, db: DB, user: CurrentUser, adapter: KeepAdapter)
 
 
 @router.post("/run", response_model=KeepRunOut, summary="Run bidirectional Google Keep sync",
-             responses={409: {"description": "Local Keep data changed or has conflicting titles"},
+             responses={409: {"description": "Sync or import already running, local data changed, or conflicting titles"},
                         502: {"description": "Google Keep sync failed"}})
 def run_sync(db: DB, user: CurrentUser, adapter: KeepAdapter):
-    if not adapter.is_configured(user.email):
+    with exclusive_sync(user.id):
+        return sync_keep(db, user.id, user.email, adapter)
+
+
+def sync_keep(db: DB, user_id: int, email: str, adapter: KeepAdapter) -> KeepRunOut:
+    if not adapter.is_configured(email):
         return KeepRunOut(status="not_configured", message="Google Keep sync is not configured for this account.")
 
-    user_id, email = user.id, user.email
     state = db.get(SyncState, user_id)
     try:
         lists = KeepLists.model_validate(state.lists) if state else KeepLists()
