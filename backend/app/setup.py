@@ -1,6 +1,7 @@
 import re
 from typing import Annotated, Literal, Protocol, get_args
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -17,6 +18,9 @@ from .auth import CurrentUser, is_demo_user
 from .db import DB, database_available, settings
 from .integrations import IntegrationUnavailable, ProviderName
 from .keep_worker import run_keep_exchange
+from .llm_provider import (
+    HOSTED_PROVIDERS, VISION_PRESETS, resolve_llm_addresses, valid_llm_base_url, validate_llm_url,
+)
 from .models import User
 
 router = APIRouter(tags=["Setup"])
@@ -141,10 +145,21 @@ class CredentialsIn(BaseModel):
     kroger_enabled: bool | None = None
     keep_enabled: bool | None = None
     ollama_enabled: bool | None = None
+    llm_provider: Literal["", "gemini", "groq", "openrouter", "openai_compatible", "ollama"] | None = None
+    llm_base_url: SettingText | None = None
+    llm_model: SettingText | None = None
+    llm_api_key: SettingText | None = None
     google_client_secret: SettingText | None = None
     google_tasks_enabled: bool | None = None
     whole_foods_store_id: SettingText | None = None
     whole_foods_enabled: bool | None = None
+
+    @field_validator("llm_base_url")
+    @classmethod
+    def validate_llm_base_url(cls, value: str | None) -> str | None:
+        if value and not valid_llm_base_url(value):
+            raise ValueError("Enter an HTTP or HTTPS API base URL without credentials, query, or fragment.")
+        return value
 
     @field_validator("whole_foods_store_id")
     @classmethod
@@ -177,6 +192,15 @@ class CredentialStatus(BaseModel):
     hint: str | None = None
 
 
+class AiPresetOut(BaseModel):
+    id: str
+    label: str
+    base_url: str
+    default_model: str
+    requires_api_key: bool
+    docs_url: str
+
+
 class CredentialsOut(BaseModel):
     google_client_id: str
     allowed_emails_configured: bool
@@ -188,6 +212,11 @@ class CredentialsOut(BaseModel):
     keep_email: CredentialStatus
     keep_master_token: CredentialStatus
     google_client_secret: CredentialStatus
+    llm_provider: str
+    llm_base_url: str
+    llm_model: str
+    llm_api_key: CredentialStatus
+    ai_presets: list[AiPresetOut]
     toggles: dict[SetupProviderName, bool]
 
 
@@ -207,6 +236,11 @@ def credentials_status(config: MergedConfig) -> CredentialsOut:
         keep_email=masked(config.keep_email),
         keep_master_token=masked(config.keep_master_token),
         google_client_secret=masked(config.google_client_secret),
+        llm_provider=config.llm_provider,
+        llm_base_url=config.llm_base_url,
+        llm_model=config.llm_model,
+        llm_api_key=masked(config.llm_api_key),
+        ai_presets=[AiPresetOut.model_validate(preset, from_attributes=True) for preset in VISION_PRESETS.values()],
         toggles={provider: getattr(config, f"{provider}_enabled") for provider in PROVIDERS},
     )
 
@@ -266,7 +300,7 @@ def read_credentials(db: DB, user: CurrentUser):
     return credentials_status(get_merged_config(db))
 
 
-def require_credential_writer(db: Session, user: User, updates: dict[str, str | bool | None]) -> None:
+def require_credential_writer(db: Session, user: User, updates: dict[str, str | bool | None]) -> MergedConfig:
     config = get_merged_config(db)
     if is_demo_user(user):
         if not config.dev_auth_enabled or {"google_client_id", "allowed_emails"}.intersection(updates):
@@ -281,13 +315,38 @@ def require_credential_writer(db: Session, user: User, updates: dict[str, str | 
         )
         if not can_write:
             raise HTTPException(403, "This account cannot manage installation credentials.")
+    return config
 
 
 @credentials_router.put("/setup/credentials", response_model=CredentialsOut, summary="Update credentials")
 def update_credentials(payload: CredentialsIn, db: DB, user: CurrentUser):
     updates = payload.model_dump(exclude_unset=True)
     lock_credential_writes(db)
-    require_credential_writer(db, user, updates)
+    config = require_credential_writer(db, user, updates)
+    if "llm_provider" in updates:
+        target_provider = updates["llm_provider"] or ""
+        if (target_provider in HOSTED_PROVIDERS or not target_provider) and updates.get("ollama_enabled") is not True:
+            updates["ollama_enabled"] = False
+        if target_provider != config.llm_provider:
+            for key in ("llm_base_url", "llm_model", "llm_api_key"):
+                updates.setdefault(key, "")
+    elif updates.get("ollama_enabled") is True:
+        target_provider = "ollama"
+    else:
+        target_provider = config.llm_provider
+    if "llm_base_url" in updates:
+        base_url = updates["llm_base_url"] or ""
+        preset = VISION_PRESETS.get(target_provider)
+        default_url = preset.base_url if preset and target_provider == config.llm_provider else ""
+        if (base_url or default_url).rstrip("/") != (config.llm_base_url or default_url).rstrip("/"):
+            updates.setdefault("llm_api_key", "")
+        if base_url:
+            try:
+                validate_llm_url(target_provider, base_url)
+                if target_provider not in VISION_PRESETS:
+                    resolve_llm_addresses(target_provider, httpx.URL(base_url))
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
     save_settings(db, updates)
     db.commit()
     return credentials_status(get_merged_config(db))

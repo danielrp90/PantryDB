@@ -38,7 +38,7 @@ def upstream(monkeypatch):
     post = Mock()
     post.return_value.status_code = 200
     set_content(post, json.dumps(RECIPE))
-    monkeypatch.setattr(llm_provider.requests, "post", post)
+    monkeypatch.setattr(llm_provider.LlmClient, "_post", staticmethod(post))
     return post
 
 
@@ -177,7 +177,9 @@ def test_photo_size_limit(signed_in, vision, size):
         vision.assert_not_called()
 
 
-@pytest.mark.parametrize(("provider", "base_url"), [("", ""), ("invalid", ""), ("openai_compatible", GEMINI)])
+@pytest.mark.parametrize(("provider", "base_url"), [
+    ("", ""), ("invalid", ""), ("openai_compatible", GEMINI), ("gemini", ""), ("groq", ""), ("openrouter", ""),
+])
 def test_missing_ai_configuration(signed_in, upstream, monkeypatch, provider, base_url):
     monkeypatch.setenv("LLM_PROVIDER", provider)
     monkeypatch.setenv("LLM_BASE_URL", base_url)
@@ -187,7 +189,22 @@ def test_missing_ai_configuration(signed_in, upstream, monkeypatch, provider, ba
     upstream.assert_not_called()
 
 
-def test_database_ollama_override_releases_transaction_before_vision(signed_in, vision, monkeypatch):
+@pytest.mark.parametrize("provider", ["gemini", "groq", "openrouter"])
+def test_recipe_photo_uses_gui_hosted_provider(signed_in, upstream, provider):
+    preset = llm_provider.VISION_PRESETS[provider]
+    payload = {"llm_provider": provider, "llm_model": "custom-model", "llm_api_key": "recipe-test-key"}
+    signed_in.put("/api/setup/credentials", json=payload).raise_for_status()
+    assert signed_in.post(SCAN, files=PHOTO).raise_for_status().json()["name"] == RECIPE["name"]
+    args, kwargs = upstream.call_args
+    assert args == (f"{preset.base_url}/chat/completions",)
+    assert kwargs["json"]["model"] == "custom-model"
+    assert kwargs["headers"]["Authorization"] == "Bearer recipe-test-key"
+    image = kwargs["json"]["messages"][0]["content"][1]
+    assert image["image_url"]["url"] == f"data:image/png;base64,{b64encode(PNG).decode()}"
+
+
+def test_database_ollama_override_releases_transaction_before_vision(signed_in, upstream, monkeypatch):
+    vision = upstream
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama:11434")
     monkeypatch.setenv("OLLAMA_MODEL", "gemma3:4b")
     signed_in.put("/api/setup/credentials", json={"ollama_enabled": True}).raise_for_status()

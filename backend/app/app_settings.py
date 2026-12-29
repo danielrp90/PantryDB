@@ -14,13 +14,15 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from .db import settings
+from .llm_provider import HOSTED_PROVIDERS, LlmConfig, hosted_provider_configured
 from .models import AppSetting, User
 
 SetupProviderName = Literal[
-    "azure_standard", "kroger", "whole_foods", "themealdb", "ollama", "keep", "google_tasks",
+    "azure_standard", "kroger", "whole_foods", "themealdb", "ollama", "keep", "google_tasks", "ai_vision",
 ]
 SECRET_KEYS = frozenset({
     "kroger_client_id", "kroger_client_secret", "keep_email", "keep_master_token", "google_client_secret",
+    "llm_api_key",
 })
 BOOTSTRAP_LOCK = "bootstrap_completed"
 
@@ -63,6 +65,9 @@ class MergedConfig:
     keep_enabled: bool
     ollama_enabled: bool
     llm_provider: str
+    llm_base_url: str
+    llm_model: str
+    llm_api_key: str = field(repr=False)
     google_client_secret: str = field(repr=False)
     google_tasks_enabled: bool
     whole_foods_store_id: str
@@ -75,6 +80,19 @@ class MergedConfig:
     @property
     def kroger_config(self) -> tuple[str, str, str, str]:
         return self.kroger_client_id, self.kroger_client_secret, self.kroger_location_id, self.kroger_fulfillment
+
+    @property
+    def ai_vision_enabled(self) -> bool:
+        if self.llm_provider == "ollama":
+            return self.ollama_enabled
+        return hosted_provider_configured(self.llm_provider, self.llm_base_url, self.llm_api_key)
+
+    def llm_config(self) -> LlmConfig:
+        return LlmConfig(
+            provider=self.llm_provider, base_url=self.llm_base_url, model=self.llm_model,
+            api_key=self.llm_api_key, timeout=float(os.getenv("LLM_TIMEOUT", str(LlmConfig.timeout))),
+            web_policy=True,
+        )
 
     def is_provider_configured(self, provider: SetupProviderName) -> bool:
         match provider:
@@ -92,6 +110,8 @@ class MergedConfig:
                 return self.ollama_enabled
             case "google_tasks":
                 return self.google_tasks_enabled and bool(self.google_client_id and self.google_client_secret)
+            case "ai_vision":
+                return self.ai_vision_enabled
 
 
 def _stored_values(db: Session, allow_unavailable: bool) -> dict[str, str]:
@@ -134,9 +154,27 @@ def get_merged_config(db: Session | None = None, *, allow_unavailable: bool = Fa
     kroger_id, kroger_secret, location = (value(f"kroger_{key}") for key in ("client_id", "client_secret", "location_id"))
     keep_email, keep_token = value("keep_email"), value("keep_master_token")
     google_client_secret = value("google_client_secret")
-    llm_provider = os.getenv("LLM_PROVIDER", "").strip().lower()
+    env_provider = os.getenv("LLM_PROVIDER", "").strip().lower()
+    llm_provider = rows.get("llm_provider", env_provider).strip().lower()
     whole_foods_store_id = value("whole_foods_store_id")
     ollama_enabled = flag("ollama_enabled", llm_provider == "ollama")
+    legacy_ollama = "ollama_enabled" in rows and "llm_provider" not in rows
+    if llm_provider not in HOSTED_PROVIDERS:
+        llm_provider = "ollama" if ollama_enabled else ("" if llm_provider == "ollama" else llm_provider)
+    use_stored_llm_values = not (legacy_ollama and llm_provider == "ollama" and env_provider != "ollama")
+
+    def llm_value(key: str) -> str:
+        stored = rows.get(f"llm_{key}") if use_stored_llm_values else None
+        if stored or (key == "api_key" and stored is not None):
+            return stored.strip()
+        if llm_provider == "ollama" and key != "api_key":
+            override = os.getenv(f"OLLAMA_{key.upper()}", "").strip()
+            if override:
+                return override
+        if not llm_provider or env_provider != llm_provider:
+            return ""
+        return os.getenv(f"LLM_{key.upper()}", "").strip()
+
     return MergedConfig(
         google_client_id=google_client_id,
         allowed_emails=value("allowed_emails", settings.allowed_emails),
@@ -152,7 +190,10 @@ def get_merged_config(db: Session | None = None, *, allow_unavailable: bool = Fa
         kroger_enabled=flag("kroger_enabled", bool(kroger_id and kroger_secret and location)),
         keep_enabled=flag("keep_enabled", bool(keep_email and keep_token)),
         ollama_enabled=ollama_enabled,
-        llm_provider="ollama" if ollama_enabled else ("" if llm_provider == "ollama" else llm_provider),
+        llm_provider=llm_provider,
+        llm_base_url=llm_value("base_url"),
+        llm_model=llm_value("model"),
+        llm_api_key=llm_value("api_key"),
         google_client_secret=google_client_secret,
         google_tasks_enabled=flag("google_tasks_enabled", bool(google_client_id and google_client_secret)),
         whole_foods_store_id=whole_foods_store_id,

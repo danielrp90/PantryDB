@@ -357,7 +357,44 @@ captures stdout without printing the token and falls back to manual entry if
 the helper fails or stdin is piped. Manual entry requires a master token,
 not a temporary `oauth2_4/...` OAuth token.
 
-### Enable suggestions
+### Configure AI for suggestions and photo scans
+
+Hosted presets do not require Ollama or changes to `.env`. Use a free-tier
+account and API key for Gemini, Groq, or OpenRouter; the provider's limits
+and privacy terms apply. The provider receives the photos or suggestion
+context you submit.
+
+The authenticated Settings API uses `GET /api/setup/credentials` for the
+current `llm_provider`, `llm_base_url`, `llm_model`, and masked
+`llm_api_key: {configured, hint}`. Its `ai_presets` array supplies each
+hosted preset's `id`, `label`, `base_url`, `default_model`,
+`requires_api_key`, and `docs_url`.
+
+Send updates with `PUT /api/setup/credentials`. For a hosted preset, pass
+`llm_provider` (`gemini`, `groq`, or `openrouter`) and the new
+`llm_api_key`. Preset API roots are fixed; leave `llm_base_url` blank
+or send the canonical value in `ai_presets`. The model can be overridden.
+For `openai_compatible`, provide a public HTTPS API root (usually ending
+in `/v1`) and a vision-capable model. A key is optional for a custom
+server that does not require authentication. Ollama allows local and
+Compose addresses, but not link-local or cloud metadata endpoints.
+Changing the base URL clears the old API key unless a replacement is
+included in the same request. Omit unchanged fields when saving the
+same provider. On a provider switch, omitted AI overrides are cleared so
+the previous provider's credentials and endpoint are not reused.
+Use `llm_provider: ""` to turn AI off, or send `ollama` together with
+`ollama_enabled: true` to opt into Ollama. A hosted provider selected in
+Settings or via the environment takes precedence over the local toggle.
+The installation's credential-writer rules apply, and keys are encrypted
+at rest.
+
+After saving, `POST /api/setup/test/ai_vision` (no request body) returns
+`{provider, configured, status, message, latency_ms}`. The `status` is
+`ok`, `not_configured`, or `error`. A hosted test sends a built-in
+sample image to the selected model and counts toward its request quota;
+an Ollama test checks for the installed model.
+
+#### Local Ollama
 
 To enable local suggestions without API charges, set `LLM_PROVIDER=ollama`
 in the ignored `.env` file and run:
@@ -375,8 +412,8 @@ leaves the generation limit to Ollama. Set `OLLAMA_MODEL` in
 the ignored `.env` file to use another local model. Ollama has no published
 port: the backend reaches it via `http://ollama:11434` on the Compose
 network by default. Without the profile, that internal service is not
-started. If `LLM_PROVIDER` is unset or empty and Ollama is not enabled in
-Settings, the backend uses the offline stub.
+started. If no AI provider is configured, photo scans and suggestions
+that need a model return an actionable setup error.
 The LLM request timeout defaults to 180 seconds to accommodate CPU-only
 inference. Set `LLM_TIMEOUT` in seconds to override it, including in Compose.
 
@@ -385,13 +422,11 @@ Compose defaults to `http://ollama:11434` and `llama3.2`, independently of
 to enable suggestions. With Ollama configured directly, its
 settings fall back from `OLLAMA_BASE_URL` to `LLM_BASE_URL` to
 `http://localhost:11434`, and from `OLLAMA_MODEL` to `LLM_MODEL` to
-`llama3.2`. You can optionally set `LLM_API_KEY`. Switching to Ollama via
-the database toggle from an OpenAI-compatible provider does not reuse that
-provider's URL, model, or key. To use
-`LLM_PROVIDER=openai_compatible`, use `LLM_BASE_URL`
-(including its API path, usually `/v1`) and `LLM_MODEL`. With no URL this
-mode targets Groq; hosted services receive the context you provide and can
-change their free-tier limits. Never commit API keys.
+`llama3.2`. You can optionally set `LLM_API_KEY`. For hosted environment
+configuration, set `LLM_PROVIDER` and `LLM_API_KEY`; override preset
+models with `LLM_MODEL`. Set `LLM_BASE_URL` for
+`openai_compatible`, which requires an explicit public HTTPS URL in the
+web app. Never commit API keys.
 
 The adapter lives in `app/llm_provider.py`. Legacy callers can also import
 `LlmRecommender` from `LlmApi.py`; those callers can use provider-specific

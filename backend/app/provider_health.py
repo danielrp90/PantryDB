@@ -3,6 +3,7 @@ import logging
 import os
 import subprocess
 import sys
+from base64 import b64decode
 from concurrent.futures import Future
 from contextlib import suppress
 from threading import Event, Thread, get_ident
@@ -15,11 +16,15 @@ from .db import DB
 from .google_tasks import TOKEN_URL
 from .grocery_providers import KrogerProvider
 from .integrations import IntegrationUnavailable
-from .llm_provider import LlmConfig
+from .llm_provider import LlmClient, LlmConfig, request_llm
 from .setup import DefaultProviderHealthChecker, ProviderCheckResult, ProviderHealthChecker
 from .themealdb import TheMealDBProvider
 
 PROBE_TIMEOUT = 5.0
+_AI_TEST_PNG = b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAAAAACPAi4CAAAAKUlEQVR4nO3MQREAAAwCIPuX1hD77SAA6VEEAoFA"
+    "IBAIBAKBQCAQfA8Gpwvw4pr3blgAAAAASUVORK5CYII="
+)
 _KEEP_WORKER_ENV = ("PATH", "PYTHONPATH", "HOME", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE")
 
 _KEEP_PROBE = """
@@ -60,6 +65,7 @@ def _probe_http(provider: SetupProviderName, deadline: float, config: MergedConf
         nonlocal client
         try:
             with Client(base_url=base_url, timeout=PROBE_TIMEOUT, follow_redirects=False,
+                        trust_env=provider not in {"ai_vision", "ollama"},
                         event_hooks={"request": [set_request_timeout]}) as active_client:
                 client = active_client
                 if not cancelled.is_set():
@@ -97,7 +103,9 @@ def _run_http_probe(provider: SetupProviderName, client: Client, config: MergedC
         case "themealdb":
             _probe_themealdb(client)
         case "ollama":
-            _probe_ollama(client)
+            _probe_ollama(client, config.llm_config() if config.llm_provider == "ollama" else None)
+        case "ai_vision":
+            _probe_ai_vision(client, config.llm_config())
         case "google_tasks":
             _probe_google_tasks(client, config)
 
@@ -170,11 +178,28 @@ def _probe_themealdb(client: Client) -> None:
         logger.removeFilter(allow_other_threads)
 
 
-def _probe_ollama(client: Client) -> None:
-    config = (LlmConfig.from_env() if os.getenv("LLM_PROVIDER", "").strip().lower() == "ollama"
-              else LlmConfig.from_env(provider_override="ollama"))
-    headers = {"Authorization": f"Bearer {config.api_key}"} if config.api_key else {}
-    response = client.get(f"{config.base_url}/api/tags", headers=headers)
+def _probe_ai_vision(client: Client, config: LlmConfig) -> None:
+    if config.provider == "ollama":
+        _probe_ollama(client, config)
+        return
+    url, payload = LlmClient(config).image_request("What color is this image? Answer in one word.", _AI_TEST_PNG, "image/png")
+    response = request_llm(client, config, "POST", url, json=payload)
+    if response.status_code in {401, 403}:
+        raise ProbeError("API key was rejected by the AI provider.")
+    if response.status_code == 429:
+        raise ProbeError("The AI provider rate limit was reached. Try again later.")
+    response.raise_for_status()
+    try:
+        content = response.json()["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        raise ValueError from None
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError
+
+
+def _probe_ollama(client: Client, config: LlmConfig | None = None) -> None:
+    config = config or LlmConfig.from_env(provider_override="ollama")
+    response = request_llm(client, config, "GET", f"{config.base_url}/api/tags")
     response.raise_for_status()
     payload = response.json()
     models = payload.get("models") if isinstance(payload, dict) else None
@@ -240,4 +265,7 @@ class LiveProviderHealthChecker(DefaultProviderHealthChecker):
 
 
 def configured_provider_health_checker(db: DB) -> ProviderHealthChecker:
-    return LiveProviderHealthChecker(get_merged_config(db, allow_unavailable=True))
+    try:
+        return LiveProviderHealthChecker(get_merged_config(db, allow_unavailable=True))
+    finally:
+        db.rollback()

@@ -14,6 +14,30 @@ from app.models import Base
 
 
 @pytest.fixture
+def mock_llm_dns(monkeypatch):
+    def install(addresses):
+        def lookup(host, port, **kwargs):
+            return [(None, None, None, None, (address, port)) for address in addresses[host]]
+
+        monkeypatch.setattr("app.llm_provider.getaddrinfo", lookup)
+    return install
+
+
+@pytest.fixture
+def observed_db_sessions(monkeypatch, client):
+    original = app.dependency_overrides[get_db]
+    sessions = []
+
+    def observe():
+        for db in original():
+            sessions.append(db)
+            yield db
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, observe)
+    return sessions
+
+
+@pytest.fixture
 def client(monkeypatch):
     engine = create_engine(
         "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False},

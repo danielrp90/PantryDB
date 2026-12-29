@@ -43,7 +43,7 @@ SECRETS = {
 def clean_env(monkeypatch):
     for name in (*SECRETS, "google_client_id", "allowed_emails", "kroger_location_id",
                  "azure_standard_enabled", "themealdb_enabled", "kroger_enabled", "keep_enabled",
-                 "ollama_enabled", "llm_provider", "config_encryption_key",
+                 "ollama_enabled", "llm_provider", "llm_base_url", "llm_model", "llm_api_key", "config_encryption_key",
                  "google_client_secret", "google_tasks_enabled"):
         monkeypatch.delenv(name.upper(), raising=False)
 
@@ -223,6 +223,9 @@ def test_bootstrap_rejects_demo_mode_without_any_users(client, monkeypatch):
 
 def test_unavailable_settings_do_not_open_bootstrap_or_fall_back_for_login(client, monkeypatch):
     class FailedDatabase:
+        def rollback(self):
+            pass
+
         def execute(self, _statement):
             raise SQLAlchemyError("private database diagnostic")
 
@@ -442,7 +445,8 @@ def test_settings_update_google_audience_and_existing_session_allowlist(client, 
     assert audiences == [GOOGLE_ID, NEXT_GOOGLE_ID, NEXT_GOOGLE_ID]
 
 
-def test_live_toggles_and_credentials_drive_probes_and_clients(signed_in, monkeypatch):
+def test_live_toggles_and_credentials_drive_probes_and_clients(signed_in, monkeypatch, mock_llm_dns):
+    mock_llm_dns({"localhost": ["127.0.0.1"]})
     seen = []
 
     def mock_http(request):
@@ -489,7 +493,9 @@ def test_live_toggles_and_credentials_drive_probes_and_clients(signed_in, monkey
     payload = SECRETS | {"kroger_location_id": "db-location", "whole_foods_store_id": "10031"}
     payload |= {f"{key}_enabled": True for key in toggles}
     assert signed_in.put(CREDENTIALS, json=payload).status_code == 200
-    assert signed_in.get(CONFIG).json()["features"] == dict.fromkeys(toggles, True) | {"google_tasks": False}
+    assert signed_in.get(CONFIG).json()["features"] == dict.fromkeys((*toggles, "ai_vision"), True) | {
+        "google_tasks": False,
+    }
     for provider in toggles:
         assert signed_in.get("/api/setup/status").json()["providers"][provider]["status"] == "ok"
         assert signed_in.post(f"/api/setup/test/{provider}").json()["status"] == "ok"
@@ -504,8 +510,259 @@ def test_live_toggles_and_credentials_drive_probes_and_clients(signed_in, monkey
 
     seen.clear()
     assert signed_in.put(CREDENTIALS, json={f"{key}_enabled": False for key in toggles}).status_code == 200
-    assert signed_in.get(CONFIG).json()["features"] == dict.fromkeys((*toggles, "google_tasks"), False)
+    assert signed_in.get(CONFIG).json()["features"] == dict.fromkeys((*toggles, "google_tasks", "ai_vision"), False)
     assert signed_in.post("/api/setup/test/kroger").json()["status"] == "not_configured"
     assert signed_in.get("/api/recipes/search", params={"q": "oats"}).status_code == 200
-    assert signed_in.post("/api/suggestions/meals", json={}).json() == []
+    response = signed_in.post("/api/suggestions/meals", json={})
+    assert response.status_code == 503
+    assert "Settings → AI / Vision Provider" in response.json()["detail"]
     assert not seen
+
+
+def test_hosted_env_takes_precedence_over_saved_legacy_ollama_toggle(signed_in, monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("LLM_MODEL", "test-env-model")
+    monkeypatch.setenv("LLM_API_KEY", "test-env-key")
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama:11434")
+    monkeypatch.delenv("OLLAMA_MODEL", raising=False)
+
+    initial = signed_in.get(CREDENTIALS).raise_for_status().json()
+    assert initial["llm_provider"] == "gemini"
+    assert initial["llm_api_key"]["configured"]
+    data = signed_in.put(CREDENTIALS, json={"ollama_enabled": True}).raise_for_status().json()
+    assert data["llm_provider"] == "gemini"
+    assert data["llm_base_url"] == ""
+    assert data["llm_model"] == "test-env-model"
+    assert data["llm_api_key"] == initial["llm_api_key"]
+    assert data["toggles"]["ollama"] and data["toggles"]["ai_vision"]
+
+    restored = signed_in.put(CREDENTIALS, json={"ollama_enabled": False}).raise_for_status().json()
+    assert restored["llm_provider"] == "gemini"
+    assert restored["llm_api_key"] == initial["llm_api_key"]
+    with contextmanager(app.dependency_overrides[get_db])() as session:
+        assert session.get(AppSetting, "llm_api_key") is None
+
+    data = signed_in.put(CREDENTIALS, json={"llm_provider": "gemini", "llm_api_key": "test-saved-key",
+                                            "ollama_enabled": True}).raise_for_status().json()
+    assert data["llm_provider"] == "gemini"
+    assert data["toggles"]["ollama"] and data["toggles"]["ai_vision"]
+
+
+def test_legacy_ollama_toggle_preserves_saved_hosted_overrides(signed_in, monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama:11434")
+    monkeypatch.setenv("OLLAMA_MODEL", "gemma3:4b")
+    overrides = {
+        "llm_base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "llm_model": "hosted-model",
+        "llm_api_key": "test-hosted-key",
+    }
+    status = signed_in.put(CREDENTIALS, json=overrides).raise_for_status().json()
+    assert status["llm_provider"] == "gemini"
+    assert status["llm_base_url"] == overrides["llm_base_url"]
+    assert status["llm_model"] == overrides["llm_model"]
+    assert status["llm_api_key"]["configured"]
+
+    status = signed_in.put(CREDENTIALS, json={"ollama_enabled": True}).raise_for_status().json()
+    assert status["llm_provider"] == "gemini"
+    assert status["llm_base_url"] == overrides["llm_base_url"]
+    assert status["llm_model"] == overrides["llm_model"]
+    assert status["llm_api_key"]["configured"]
+    restored = signed_in.put(CREDENTIALS, json={"ollama_enabled": False}).raise_for_status().json()
+    assert restored["llm_provider"] == "gemini"
+    assert restored["llm_base_url"] == overrides["llm_base_url"]
+    assert restored["llm_model"] == overrides["llm_model"]
+    assert restored["llm_api_key"]["configured"]
+
+    status = signed_in.put(CREDENTIALS, json={"llm_provider": "gemini", **overrides}).raise_for_status().json()
+    assert status["llm_provider"] == "gemini"
+    reenabled = signed_in.put(CREDENTIALS, json={"ollama_enabled": True}).raise_for_status().json()
+    assert reenabled["llm_provider"] == "gemini"
+    assert all(reenabled[key] == status[key] for key in overrides)
+
+
+def test_toggling_saved_ollama_preserves_custom_credentials(signed_in, mock_llm_dns):
+    mock_llm_dns({"ollama.custom.test": ["172.17.0.5"]})
+    custom = {
+        "llm_provider": "ollama", "ollama_enabled": True,
+        "llm_base_url": "http://ollama.custom.test:11434", "llm_model": "custom-model",
+        "llm_api_key": "test-local-key",
+    }
+    configured = signed_in.put(CREDENTIALS, json=custom).raise_for_status().json()
+    assert configured["llm_api_key"]["configured"]
+    disabled = signed_in.put(CREDENTIALS, json={"ollama_enabled": False}).raise_for_status().json()
+    assert disabled["llm_provider"] == ""
+    restored = signed_in.put(CREDENTIALS, json={"ollama_enabled": True}).raise_for_status().json()
+    assert restored["llm_provider"] == "ollama"
+    assert all(restored[key] == configured[key] for key in ("llm_base_url", "llm_model", "llm_api_key"))
+
+
+def test_reenabling_ollama_accepts_local_base_url(signed_in, mock_llm_dns):
+    mock_llm_dns({"ollama": ["172.17.0.5"]})
+    signed_in.put(CREDENTIALS, json={"llm_provider": "ollama", "ollama_enabled": False}).raise_for_status()
+    base_url = "http://ollama:11434"
+    updated = signed_in.put(CREDENTIALS, json={"ollama_enabled": True, "llm_base_url": base_url})
+    status = updated.raise_for_status().json()
+    assert status["llm_provider"] == "ollama"
+    assert status["llm_base_url"] == base_url
+    assert status["toggles"]["ai_vision"]
+
+
+def test_ai_vision_credentials_encrypted_masked_and_reset_on_switch(signed_in, monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "openai_compatible")
+    monkeypatch.setenv("LLM_BASE_URL", "https://legacy.example.test/v1")
+    monkeypatch.setenv("LLM_MODEL", "old-model")
+    monkeypatch.setenv("LLM_API_KEY", "test-env-secret")
+    signed_in.put(CREDENTIALS, json={"ollama_enabled": True}).raise_for_status()
+    key = "test-vision-secret-1234"
+    response = signed_in.put(CREDENTIALS, json={"llm_provider": "gemini", "llm_api_key": key})
+    data = response.raise_for_status().json()
+    assert data["llm_provider"] == "gemini"
+    assert data["llm_base_url"] == data["llm_model"] == ""
+    assert data["llm_api_key"] == {"configured": True, "hint": "••••1234"}
+    assert data["toggles"]["ai_vision"] and not data["toggles"]["ollama"]
+    assert [preset["id"] for preset in data["ai_presets"]] == ["gemini", "groq", "openrouter"]
+    assert all(preset["base_url"].startswith("https://") and preset["requires_api_key"] for preset in data["ai_presets"])
+    assert key not in response.text
+    assert signed_in.get(CREDENTIALS).json() == data
+    with contextmanager(app.dependency_overrides[get_db])() as session:
+        row = session.get(AppSetting, "llm_api_key")
+        assert row.is_secret and key not in row.value
+        assert decrypt_value(row.value) == key
+        assert session.get(AppSetting, "ollama_enabled").value == "false"
+
+    assert signed_in.put(CREDENTIALS, json={"llm_model": "tuned-model"}).json()["llm_api_key"] == data["llm_api_key"]
+    switched = signed_in.put(CREDENTIALS, json={"llm_provider": "groq"}).raise_for_status().json()
+    assert switched["llm_model"] == ""
+    assert switched["llm_api_key"] == {"configured": False, "hint": None}
+    assert not switched["toggles"]["ai_vision"]
+    cleared = signed_in.put(CREDENTIALS, json={"llm_provider": ""}).raise_for_status().json()
+    assert cleared["llm_provider"] == ""
+    assert not cleared["toggles"]["ollama"]
+
+
+@pytest.mark.parametrize("url", ["ftp://example.test", "https://", "https://name:password@example.test", "https://x/?x=1"])
+def test_invalid_ai_base_url_does_not_echo_input(signed_in, url):
+    response = signed_in.put(CREDENTIALS, json={"llm_base_url": url})
+    assert response.status_code == 422
+    assert url not in response.text
+
+
+@pytest.mark.parametrize(("provider", "url"), [
+    ("gemini", "https://different.example.test/v1"),
+    ("groq", "https://api.groq.com/another-path"),
+    ("openrouter", "http://openrouter.ai/api/v1"),
+    ("openai_compatible", "http://public.example.test/v1"),
+    ("openai_compatible", "https://localhost/v1"),
+    ("openai_compatible", "https://10.0.0.1/v1"),
+    ("openai_compatible", "https://[fc00::1]/v1"),
+    ("openai_compatible", "https://169.254.169.254/v1"),
+    ("openai_compatible", "https://mixed.example.test/v1"),
+    ("ollama", "http://169.254.169.254"),
+    ("ollama", "http://[fd00:ec2::254]"),
+    ("ollama", "http://metadata.google.internal"),
+    ("ollama", "http://metadata-alias.example.test"),
+])
+def test_ai_credentials_reject_unsafe_destinations(signed_in, mock_llm_dns, provider, url):
+    mock_llm_dns({
+        "mixed.example.test": ["93.184.215.14", "::1"],
+        "metadata-alias.example.test": ["169.254.169.254"],
+    })
+    response = signed_in.put(CREDENTIALS, json={
+        "llm_provider": provider, "llm_base_url": url, "llm_api_key": "test-secret-value",
+    })
+    assert response.status_code == 422
+    assert "test-secret-value" not in response.text
+    assert not signed_in.get(CREDENTIALS).raise_for_status().json()["llm_api_key"]["configured"]
+
+
+def test_changing_ai_base_url_clears_key_unless_replaced(signed_in, monkeypatch, mock_llm_dns):
+    mock_llm_dns({"first.example.test": ["93.184.215.14"], "second.example.test": ["93.184.215.15"]})
+    monkeypatch.setenv("LLM_PROVIDER", "openai_compatible")
+    monkeypatch.setenv("LLM_API_KEY", "test-env-fallback-key")
+    first_url = "https://first.example.test/v1"
+    second_url = "https://second.example.test/v1"
+    saved = signed_in.put(CREDENTIALS, json={"llm_base_url": first_url, "llm_api_key": "test-old-key"})
+    assert saved.raise_for_status().json()["llm_api_key"]["configured"]
+    same = signed_in.put(CREDENTIALS, json={"llm_base_url": f"{first_url}/"})
+    assert same.raise_for_status().json()["llm_api_key"] == saved.json()["llm_api_key"]
+    changed = signed_in.put(CREDENTIALS, json={"llm_base_url": second_url})
+    assert changed.raise_for_status().json()["llm_api_key"] == {"configured": False, "hint": None}
+    updated = signed_in.put(CREDENTIALS, json={"llm_base_url": first_url, "llm_api_key": "test-new-1234"})
+    assert updated.raise_for_status().json()["llm_api_key"] == {"configured": True, "hint": "••••1234"}
+
+
+@pytest.mark.parametrize("provider", ["gemini", "groq", "openrouter"])
+def test_explicit_preset_url_preserves_saved_api_key(signed_in, provider):
+    saved = signed_in.put(CREDENTIALS, json={"llm_provider": provider, "llm_api_key": "test-preset-key-1234"})
+    status = saved.raise_for_status().json()
+    assert status["llm_base_url"] == ""
+    preset = next(preset for preset in status["ai_presets"] if preset["id"] == provider)
+    for base_url in (f"{preset['base_url']}/", ""):
+        updated = signed_in.put(CREDENTIALS, json={"llm_base_url": base_url}).raise_for_status().json()
+        assert updated["llm_base_url"] == base_url
+        assert updated["llm_api_key"] == {"configured": True, "hint": "••••1234"}
+        assert updated["toggles"]["ai_vision"]
+
+
+@pytest.mark.parametrize("env_prefix", ["OLLAMA", "LLM"])
+def test_switch_to_ollama_preserves_env_routing_for_scans_suggestions_and_probe(signed_in, monkeypatch, mock_llm_dns, env_prefix):
+    mock_llm_dns({"ollama": ["172.17.0.5"]})
+    base_url = "http://ollama:11434"
+    model = "gemma3:4b"
+    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("LLM_API_KEY", "test-ollama-env-key")
+    for key in ("OLLAMA_BASE_URL", "OLLAMA_MODEL"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv(f"{env_prefix}_BASE_URL", base_url)
+    monkeypatch.setenv(f"{env_prefix}_MODEL", model)
+    signed_in.put(CREDENTIALS, json={
+        "llm_provider": "gemini", "llm_api_key": "test-gemini-key", "llm_model": "gemini-model",
+    }).raise_for_status()
+
+    data = signed_in.put(CREDENTIALS, json={
+        "llm_provider": "ollama", "ollama_enabled": True,
+    }).raise_for_status().json()
+    assert data["llm_base_url"] == base_url
+    assert data["llm_model"] == model
+    assert data["llm_api_key"] == {"configured": False, "hint": None}
+
+    calls = []
+
+    def respond(url, *, json, headers, **_):
+        calls.append(url)
+        assert headers == {}
+        assert json["model"] == model
+        if url == f"{base_url}/api/chat":
+            body = {"message": {"content": '{"recommendations":[{"item":"Beans","reason":"Good choice"}]}'}}
+        else:
+            assert url == f"{base_url}/v1/chat/completions"
+            prompt = json["messages"][0]["content"][0]["text"]
+            content = (
+                '{"name":"Beans","ingredients":["beans"],"servings":null,"instructions":null}'
+                if prompt.startswith("Transcribe a recipe") else '{"items":[]}'
+            )
+            body = {"choices": [{"message": {"content": content}}]}
+        reply = Mock(status_code=200)
+        reply.json.return_value = body
+        return reply
+
+    def probe(request):
+        assert request.url.host == "172.17.0.5"
+        assert request.headers["host"] == "ollama:11434"
+        calls.append(f"{base_url}{request.url.path}")
+        assert request.method == "GET"
+        assert "authorization" not in request.headers
+        return httpx.Response(200, json={"models": [{"name": model}]})
+
+    monkeypatch.setattr(LlmClient, "_post", staticmethod(respond))
+    monkeypatch.setattr(provider_health, "Client", lambda **kwargs: httpx.Client(
+        transport=httpx.MockTransport(probe), **kwargs,
+    ))
+    photo = {"image": ("photo.png", b"\x89PNG\r\n\x1a\nmock-image", "image/png")}
+    assert signed_in.post("/api/pantry/scan-photo", files=photo).raise_for_status().json() == {"items": []}
+    assert signed_in.post("/api/recipes/scan-photo", files=photo).raise_for_status().json()["name"] == "Beans"
+    result = signed_in.post("/api/suggestions/items", json={"candidates": ["Beans"]}).raise_for_status().json()
+    assert result[0]["item"] == "Beans"
+    assert signed_in.post("/api/setup/test/ai_vision").raise_for_status().json()["status"] == "ok"
+    assert calls == [f"{base_url}/v1/chat/completions"] * 2 + [f"{base_url}/api/chat", f"{base_url}/api/tags"]
