@@ -169,7 +169,9 @@ def get_merged_config(db: Session | None = None, *, allow_unavailable: bool = Fa
             override = os.getenv(f"OLLAMA_{key.upper()}", "").strip()
             if override:
                 return override
-        return os.getenv(f"LLM_{key.upper()}", "").strip() if llm_provider and llm_provider == env_provider else ""
+        if not llm_provider or env_provider != llm_provider:
+            return ""
+        return os.getenv(f"LLM_{key.upper()}", "").strip()
 
     return MergedConfig(
         google_client_id=google_client_id,
