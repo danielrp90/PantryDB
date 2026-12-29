@@ -801,6 +801,28 @@ describe('lists', () => {
     expect(row('Apples').queryByRole('link')).not.toBeInTheDocument();
   });
 
+  it.each([
+    ['Grocery', 'Grocery List', 'grocery'],
+    ['Pantry', 'Pantry Inventory', 'pantry'],
+  ] as const)('labels each product link by its store hostname in %s', async (page, heading, list) => {
+    const azureUrl = 'https://www.azurestandard.com/shop/product/oats-rolled-gf/17810?package=CE655';
+    fakeApi({ [list]: [
+      item(1, 'Oats', { product_url: azureUrl }),
+      item(2, 'Oranges', { product_url: wholeFoodsUrl }),
+      item(3, 'Tea', { product_url: 'https://www.azurestandard.com.example.org/tea' }),
+    ] });
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Cart Decisions' });
+    selectPage(page);
+    await screen.findByRole('heading', { name: heading });
+    const link = row('Oats').getByRole('link', { name: 'Open Oats at Azure Standard' });
+    expect(link).toHaveTextContent('Azure Standard');
+    expect(link).toHaveAttribute('href', azureUrl);
+    expect(row('Oats').queryByText(/Whole Foods/)).not.toBeInTheDocument();
+    expect(row('Oranges').getByRole('link', { name: 'Open Oranges at Amazon Whole Foods' })).toHaveAttribute('href', wholeFoodsUrl);
+    expect(row('Tea').queryByRole('link')).not.toBeInTheDocument();
+  });
+
   describe.each(['grocery', 'pantry'] as const)('%s add form', (list) => {
     it.each(['edited', 'unchanged', 'failed', 'partial decimal'] as const)('handles a save with a %s draft', async (scenario) => {
       const pending = deferredReply();

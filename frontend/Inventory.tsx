@@ -1,7 +1,12 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { money, safeHttpsUrl, unitMoney, type GrocerySummary, type Item, type ItemInput, type ListName } from './api';
+import { money, safeHttpsUrl, storeNames, unitMoney, type GrocerySummary, type Item, type ItemInput, type ListName } from './api';
 import { PhotoScanner } from './PhotoScanner';
 import { WalmartCartAction } from './WalmartCartAction';
+
+const productLinkLabels: Record<string, string> = {
+  'amazon.com': 'Amazon Whole Foods', 'www.amazon.com': 'Amazon Whole Foods',
+  'azurestandard.com': storeNames.azure_standard, 'www.azurestandard.com': storeNames.azure_standard,
+};
 
 export function ItemForm({ item, busy, onSave, onCancel }: {
   item?: Item; busy: boolean; onSave: (item: ItemInput & { product_id?: null }) => Promise<boolean>; onCancel?: () => void;
@@ -90,10 +95,11 @@ export function Inventory({ name, items, summary, busy, isActive, write, review,
       <h2>{category}</h2>
       {entries.map((item) => {
         const productUrl = safeHttpsUrl(item.product_url);
+        const store = productUrl ? productLinkLabels[new URL(productUrl).hostname] : undefined;
         return <article className="list-row" key={item.id} aria-label={item.name}>
           <div><h3>{item.name}</h3><p className="muted">Qty {item.quantity}{item.size ? ` · ${item.size}` : ''}{item.price != null ? ` · ${money(item.price)} each` : ' · No price'}{item.unit_price != null ? ` · ${unitMoney(item.unit_price)} unit price` : ''}</p>
-            {productUrl && <a className="catalog-link" href={productUrl} target="_blank" rel="noopener noreferrer"
-              aria-label={`Open ${item.name} at Amazon Whole Foods`}>Amazon Whole Foods</a>}
+            {productUrl && store && <a className="catalog-link" href={productUrl} target="_blank" rel="noopener noreferrer"
+              aria-label={`Open ${item.name} at ${store}`}>{store}</a>}
           </div>
           {editing === item.id ? <ItemForm item={item} busy={busy} onCancel={() => setEditing(undefined)} onSave={async (update) => {
             const saved = await write('/' + item.id, 'PATCH', update);
