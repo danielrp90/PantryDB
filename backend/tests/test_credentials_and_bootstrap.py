@@ -597,6 +597,17 @@ def test_toggling_saved_ollama_preserves_custom_credentials(signed_in, mock_llm_
     assert all(restored[key] == configured[key] for key in ("llm_base_url", "llm_model", "llm_api_key"))
 
 
+def test_reenabling_ollama_accepts_local_base_url(signed_in, mock_llm_dns):
+    mock_llm_dns({"ollama": ["172.17.0.5"]})
+    signed_in.put(CREDENTIALS, json={"llm_provider": "ollama", "ollama_enabled": False}).raise_for_status()
+    base_url = "http://ollama:11434"
+    updated = signed_in.put(CREDENTIALS, json={"ollama_enabled": True, "llm_base_url": base_url})
+    status = updated.raise_for_status().json()
+    assert status["llm_provider"] == "ollama"
+    assert status["llm_base_url"] == base_url
+    assert status["toggles"]["ai_vision"]
+
+
 def test_ai_vision_credentials_encrypted_masked_and_reset_on_switch(signed_in, monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "openai_compatible")
     monkeypatch.setenv("LLM_BASE_URL", "https://legacy.example.test/v1")
@@ -679,6 +690,19 @@ def test_changing_ai_base_url_clears_key_unless_replaced(signed_in, monkeypatch,
     assert changed.raise_for_status().json()["llm_api_key"] == {"configured": False, "hint": None}
     updated = signed_in.put(CREDENTIALS, json={"llm_base_url": first_url, "llm_api_key": "test-new-1234"})
     assert updated.raise_for_status().json()["llm_api_key"] == {"configured": True, "hint": "••••1234"}
+
+
+@pytest.mark.parametrize("provider", ["gemini", "groq", "openrouter"])
+def test_explicit_preset_url_preserves_saved_api_key(signed_in, provider):
+    saved = signed_in.put(CREDENTIALS, json={"llm_provider": provider, "llm_api_key": "test-preset-key-1234"})
+    status = saved.raise_for_status().json()
+    assert status["llm_base_url"] == ""
+    preset = next(preset for preset in status["ai_presets"] if preset["id"] == provider)
+    for base_url in (f"{preset['base_url']}/", ""):
+        updated = signed_in.put(CREDENTIALS, json={"llm_base_url": base_url}).raise_for_status().json()
+        assert updated["llm_base_url"] == base_url
+        assert updated["llm_api_key"] == {"configured": True, "hint": "••••1234"}
+        assert updated["toggles"]["ai_vision"]
 
 
 @pytest.mark.parametrize("env_prefix", ["OLLAMA", "LLM"])

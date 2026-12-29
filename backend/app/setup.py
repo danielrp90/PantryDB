@@ -324,22 +324,27 @@ def update_credentials(payload: CredentialsIn, db: DB, user: CurrentUser):
     lock_credential_writes(db)
     config = require_credential_writer(db, user, updates)
     if "llm_provider" in updates:
-        provider = updates["llm_provider"] or ""
-        if (provider in HOSTED_PROVIDERS or not provider) and updates.get("ollama_enabled") is not True:
+        target_provider = updates["llm_provider"] or ""
+        if (target_provider in HOSTED_PROVIDERS or not target_provider) and updates.get("ollama_enabled") is not True:
             updates["ollama_enabled"] = False
-        if provider != config.llm_provider:
+        if target_provider != config.llm_provider:
             for key in ("llm_base_url", "llm_model", "llm_api_key"):
                 updates.setdefault(key, "")
+    elif updates.get("ollama_enabled") is True:
+        target_provider = "ollama"
+    else:
+        target_provider = config.llm_provider
     if "llm_base_url" in updates:
         base_url = updates["llm_base_url"] or ""
-        if base_url.rstrip("/") != config.llm_base_url.rstrip("/"):
+        preset = VISION_PRESETS.get(target_provider)
+        default_url = preset.base_url if preset and target_provider == config.llm_provider else ""
+        if (base_url or default_url).rstrip("/") != (config.llm_base_url or default_url).rstrip("/"):
             updates.setdefault("llm_api_key", "")
         if base_url:
-            provider = updates.get("llm_provider") or config.llm_provider
             try:
-                validate_llm_url(provider, base_url)
-                if provider not in VISION_PRESETS:
-                    resolve_llm_addresses(provider, httpx.URL(base_url))
+                validate_llm_url(target_provider, base_url)
+                if target_provider not in VISION_PRESETS:
+                    resolve_llm_addresses(target_provider, httpx.URL(base_url))
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from None
     save_settings(db, updates)
