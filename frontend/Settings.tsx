@@ -1,17 +1,17 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
-  api, ApiError, storeNames, type GoogleTasksConfig, type GoogleTasksOAuthStart, type GoogleTasksRemoteList,
+  api, ApiError, safeHttpsUrl, storeNames, type AiPreset, type GoogleTasksConfig, type GoogleTasksOAuthStart, type GoogleTasksRemoteList,
   type GoogleTasksRemoteListsResponse, type GoogleTasksSyncResult, type KeepConfig, type KeepLists,
-  type KeepRemoteList, type KeepRemoteListsResponse, type Provider,
+  type KeepRemoteList, type KeepRemoteListsResponse, type LlmProvider, type Provider,
   type ProviderCheck, type RuntimeConfig, type SecretFieldState, type SetupCredentials, type SetupCredentialsUpdate, type SetupProvider, type SetupStatus,
 } from './api';
 import { AzureStandardSync } from './AzureStandardSync';
 import { GmailReceiptSync } from './GmailReceiptSync';
 import { SetupGuide } from './SetupGuides';
 
-type ChecklistProvider = Exclude<SetupProvider, 'whole_foods'>;
+type ChecklistProvider = Exclude<SetupProvider, 'whole_foods' | 'ai_vision'>;
 const setupProviders: ChecklistProvider[] = ['google_tasks', 'keep', 'azure_standard', 'kroger', 'themealdb', 'ollama'];
-const setupNames: Record<SetupProvider, string> = { ...storeNames, google_tasks: 'Google Tasks', keep: 'Google Keep', themealdb: 'TheMealDB', ollama: 'Ollama' };
+const setupNames: Record<ChecklistProvider, string> = { ...storeNames, google_tasks: 'Google Tasks', keep: 'Google Keep', themealdb: 'TheMealDB', ollama: 'Ollama' };
 const setupHints: Record<ChecklistProvider, string> = {
   google_tasks: 'Enable Google Tasks and configure the OAuth Web client ID and secret on the server.',
   keep: 'Run ./setup.sh and configure Google Keep for this account. Google Sign-In does not grant access to Keep.',
@@ -29,7 +29,7 @@ const liveSetupHints: Record<ChecklistProvider, string> = {
   ollama: 'Enable Ollama and make sure its server is running and the model has finished downloading.',
 };
 type CredentialScope = SetupProvider | 'google';
-type CredentialKey = Exclude<keyof SetupCredentialsUpdate, `${SetupProvider}_enabled`>;
+type CredentialKey = Exclude<keyof SetupCredentialsUpdate, `${SetupProvider}_enabled` | `llm_${string}`>;
 type CredentialField = { name: CredentialKey; label: string; status: SecretFieldState; masked?: boolean };
 type CredentialSave = (changes: SetupCredentialsUpdate, onSaved?: () => void) => void;
 type CheckStatus = Pick<ProviderCheck, 'status' | 'latency_ms'> & { message?: string };
@@ -83,6 +83,122 @@ function tasksListOptions(lists: GoogleTasksRemoteList[]) {
 
 function SetupBadge({ status, children }: { status: CheckStatus['status']; children: string }) {
   return <span className="setup-badge" data-status={status}>{children}</span>;
+}
+
+const visionPresets: AiPreset[] = [
+  { id: 'gemini', label: 'Google Gemini (Free)', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    default_model: 'gemini-3.5-flash-lite', requires_api_key: true, docs_url: 'https://aistudio.google.com/apikey' },
+  { id: 'groq', label: 'Groq (Free Vision)', base_url: 'https://api.groq.com/openai/v1',
+    default_model: 'qwen/qwen3.8-27b', requires_api_key: true, docs_url: 'https://console.groq.com/keys' },
+  { id: 'openrouter', label: 'OpenRouter (Free Vision)', base_url: 'https://openrouter.ai/api/v1',
+    default_model: 'google/gemma-4-26b-a4b-it:free', requires_api_key: true, docs_url: 'https://openrouter.ai/keys' },
+];
+
+function validVisionBaseUrl(value: string) {
+  if (!/^https?:\/\/[^/?#]+/i.test(value) || /[\s\\?#]/.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return Boolean(url.hostname && !value.split('/')[2].includes('@') && url.port !== '0');
+  } catch { return false; }
+}
+
+function VisionProviderForm({ credentials, busy, save, test }: {
+  credentials: SetupCredentials; busy: boolean; save: CredentialSave; test: () => void;
+}) {
+  const savedProvider = credentials.llm_provider ?? '';
+  const savedDraft = { provider: savedProvider, baseUrl: credentials.llm_base_url ?? '', model: credentials.llm_model ?? '', key: '' };
+  const [draft, setDraft] = useState<typeof savedDraft>();
+  const [validation, setValidation] = useState('');
+  const { provider, baseUrl, model, key } = draft ?? savedDraft;
+  const switching = provider !== savedProvider;
+  const presets = credentials.ai_presets?.length ? credentials.ai_presets : visionPresets;
+  const preset = presets.find(({ id }) => id === provider);
+  const docs = safeHttpsUrl(preset?.docs_url);
+  const savedKey = !switching && credentials.llm_api_key?.configured ? credentials.llm_api_key : undefined;
+  const custom = provider === 'openai_compatible';
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const changes: SetupCredentialsUpdate = {};
+    if (switching) changes.llm_provider = provider;
+    if (provider) {
+      const url = baseUrl.trim();
+      const nextModel = model.trim();
+      if (custom && !url) {
+        setValidation('Enter the API base URL for your OpenAI-compatible provider.');
+        return;
+      }
+      if (url && !validVisionBaseUrl(url)) {
+        setValidation('Enter an HTTP or HTTPS API base URL without credentials, query, or fragment.');
+        return;
+      }
+      if (switching ? url : url !== savedDraft.baseUrl) changes.llm_base_url = url;
+      if (switching ? nextModel : nextModel !== savedDraft.model) changes.llm_model = nextModel;
+      if (key.trim()) changes.llm_api_key = key.trim();
+    }
+    if (provider === 'ollama') {
+      changes.llm_provider = 'ollama';
+      changes.ollama_enabled = true;
+    }
+    setValidation('');
+    if (Object.keys(changes).length) save(changes, () => setDraft(undefined));
+  }
+
+  return <form className="stack" onSubmit={submit} noValidate>
+    <label>Vision provider
+      <select value={provider} disabled={busy} onChange={(event) => {
+        const next = event.target.value as LlmProvider;
+        setDraft(next === savedProvider ? undefined : { provider: next, baseUrl: '', model: '', key: '' });
+        setValidation('');
+      }}>
+        {presets.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+        <option value="openai_compatible">OpenAI-compatible API</option>
+        <option value="ollama">Local Ollama (optional)</option>
+        <option value="">Off</option>
+      </select>
+    </label>
+    {provider === 'ollama' && <p className="muted">Local Ollama is optional and is not recommended on the free VM.</p>}
+    {docs && <div className="actions">
+      <a href={docs} target="_blank" rel="noopener noreferrer">Get free API key</a>
+    </div>}
+    {provider && <>
+      <label>API key
+        <input type="password" autoComplete="new-password" readOnly={busy} value={key} aria-describedby="vision-key-status"
+          onChange={(event) => setDraft({ provider, baseUrl, model, key: event.target.value })} />
+      </label>
+      <p className="muted" id="vision-key-status">
+        {savedKey ? <>Saved{savedKey.hint && <> · {savedKey.hint}</>}</> : 'No API key saved'}
+        {preset?.requires_api_key && !savedKey && ' · Required to connect'}
+      </p>
+      {savedKey && <div className="actions">
+        <button type="button" className="secondary" aria-disabled={busy} onClick={() => {
+          if (!busy) save({ llm_api_key: '' }, () => setDraft((current) => current && { ...current, key: '' }));
+        }}>Clear API key</button>
+      </div>}
+      <label>Model (optional)
+        <input value={model} readOnly={busy} placeholder={preset?.default_model}
+          onChange={(event) => setDraft({ provider, baseUrl, model: event.target.value, key })} />
+      </label>
+      <label>Base URL {custom ? '(required)' : '(optional)'}
+        <input type="url" value={baseUrl} readOnly={busy} required={custom}
+          placeholder={preset?.base_url ?? (custom ? 'https://example.com/v1' : undefined)}
+          aria-invalid={Boolean(validation)} aria-describedby={validation ? 'vision-url-error' : undefined}
+          onChange={(event) => {
+            setDraft({ provider, baseUrl: event.target.value, model, key });
+            setValidation('');
+          }} />
+      </label>
+      {validation && <p className="notice error" role="alert" id="vision-url-error">{validation}</p>}
+    </>}
+    <div className="actions">
+      <button type="submit" aria-disabled={busy}>Save AI settings</button>
+      <button type="button" className="secondary" aria-disabled={busy} onClick={() => {
+        if (!busy) test();
+      }}>Test Vision</button>
+    </div>
+    <p className="muted">Test Vision checks your saved settings.</p>
+  </form>;
 }
 
 function WholeFoodsStoreForm({ savedId, enabled, busy, save }: {
@@ -259,6 +375,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
   const [credentialFeedback, setCredentialFeedback] = useState<{ scope: CredentialScope; message: string; error?: boolean }>();
   const [checks, setChecks] = useState<Partial<Record<SetupProvider, CheckStatus>>>({});
   const [keepNeedsReconnect, setKeepNeedsReconnect] = useState(false);
+  const mounted = useRef(false);
   const running = useRef(false);
   const keepConfigVersion = useRef(0);
   const tasksConfigVersion = useRef(0);
@@ -266,6 +383,10 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
   const canLoadTasks = !tasksConfigError && tasks?.configured && tasks.connected;
   const canSyncTasks = canLoadTasks && Boolean(tasks.tasklist_id);
   const selectedTasksList = tasksLists?.find((list) => list.id === tasksSelection);
+  const visionTest = checks.ai_vision;
+  const visionStatus = visionTest ?? setup?.providers.ai_vision;
+  const visionLabel = visionStatus?.status === 'error' ? 'Needs attention' : visionStatus?.status === 'ok'
+    ? visionStatus.latency_ms === null ? 'Configured' : 'Connected' : 'Not configured';
   const wholeFoodsStatus = setup?.providers.whole_foods;
   const wholeFoodsCheck = checks.whole_foods ?? wholeFoodsStatus;
   const wholeFoodsSupported = wholeFoodsFeature !== undefined || wholeFoodsStatus !== undefined
@@ -283,6 +404,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
 
   useEffect(() => {
     let active = true;
+    mounted.current = true;
     const keepVersion = keepConfigVersion.current;
     const tasksVersion = tasksConfigVersion.current;
     api<{ provider: Provider }>('/settings/grocery-provider').then((value) => {
@@ -309,7 +431,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
     api<SetupCredentials>('/setup/credentials').then((value) => {
       if (active) setCredentials(value);
     }).catch((failure) => { if (active) setCredentialsError(settingsRequestFailure(failure)); });
-    return () => { active = false; };
+    return () => { active = false; mounted.current = false; };
   }, []);
 
   async function run(action: () => Promise<void>) {
@@ -319,19 +441,20 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
     setError('');
     setNotice('');
     try { await action(); }
-    catch { setError('Could not save your settings. Check that the PantryDB server is running and try again.'); }
-    finally { running.current = false; setBusy(false); }
+    catch { if (mounted.current) setError('Could not save your settings. Check that the PantryDB server is running and try again.'); }
+    finally { running.current = false; if (mounted.current) setBusy(false); }
   }
 
   async function loadSetup() {
     setSetupError('');
     try {
       const status = await api<SetupStatus>('/setup/status');
+      if (!mounted.current) return;
       setSetup(status);
       if (status.providers.keep.status === 'error') {
         setChecks((current) => ({ ...current, keep: status.providers.keep }));
       }
-    } catch (failure) { setSetupError(settingsRequestFailure(failure, setupUnavailable)); }
+    } catch (failure) { if (mounted.current) setSetupError(settingsRequestFailure(failure, setupUnavailable)); }
   }
 
   function refreshSetup() {
@@ -346,9 +469,10 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
       try {
         saved = await api<SetupCredentials>('/setup/credentials', 'PUT', changes);
       } catch (failure) {
+        if (!mounted.current) return;
         const status = failure instanceof ApiError ? failure.status : undefined;
         let message = requestFailure(failure);
-        if (scope === 'whole_foods') {
+        if (scope === 'whole_foods' || scope === 'ai_vision') {
           message = settingsRequestFailure(failure);
         } else if (scope === 'google_tasks') {
           message = tasksRequestFailure(failure);
@@ -361,10 +485,19 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
         setCredentialFeedback({ scope, message, error: true });
         return;
       }
+      if (!mounted.current) return;
       setCredentials(saved);
       onSaved?.();
       setCredentialFeedback({ scope, message: 'Settings saved.' });
-      if (scope !== 'google') {
+      if (scope === 'ai_vision' || scope === 'ollama') {
+        setChecks((current) => ({ ...current, ai_vision: undefined, ollama: undefined }));
+        const configured = saved.toggles.ai_vision;
+        if (configured !== undefined) {
+          setSetup((current) => current && { ...current, providers: { ...current.providers, ai_vision: {
+            provider: 'ai_vision', configured, status: configured ? 'ok' : 'not_configured', latency_ms: null, message: '',
+          } } });
+        }
+      } else if (scope !== 'google') {
         setChecks((current) => ({ ...current, [scope]: undefined }));
       }
       if (scope === 'keep') {
@@ -407,6 +540,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
       }
       try {
         const check = await api<ProviderCheck>('/setup/test/' + name, 'POST');
+        if (!mounted.current) return;
         setChecks((current) => ({ ...current, [name]: check }));
         if (name === 'keep') {
           setKeepNeedsReconnect((current) => {
@@ -415,7 +549,12 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
           });
         }
       } catch (failure) {
-        if (name === 'whole_foods') {
+        if (!mounted.current) return;
+        if (name === 'ai_vision') {
+          setChecks((current) => ({
+            ...current, ai_vision: { status: 'error', latency_ms: null, message: settingsRequestFailure(failure) },
+          }));
+        } else if (name === 'whole_foods') {
           setWholeFoodsTestError(settingsRequestFailure(failure));
         } else if (name === 'google_tasks') {
           setTasksFeedback({ message: tasksRequestFailure(failure), error: true });
@@ -591,9 +730,22 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
     {notice && <p className="notice" role="status">{notice}</p>}
     <GmailReceiptSync refreshLists={refreshLists} configVersion={gmailConfigVersion} />
     <section className="panel stack" aria-labelledby="ai-setup">
-      <h2 id="ai-setup" tabIndex={-1}>AI setup</h2>
-      <p className="muted">Photo scanning needs a vision-capable AI model. Configure it in your deployment’s <code>.env</code> file.
-        Check current free-tier availability and quotas with Gemini, Groq, or OpenRouter before setup.</p>
+      <div className="setup-row-heading">
+        <h2 id="ai-setup" tabIndex={-1}>AI / Vision Provider</h2>
+        {visionStatus && <SetupBadge status={visionStatus.status}>{visionLabel}</SetupBadge>}
+        {visionStatus?.latency_ms != null && <span className="muted">{visionStatus.latency_ms} ms</span>}
+      </div>
+      <p className="muted">Photo scanning needs a vision-capable model. Gemini, Groq, and OpenRouter offer free options;
+        check the provider’s current quotas before setup.</p>
+      {credentialsError ? <p className="muted" role="status">Could not load AI settings. {credentialsError}</p>
+        : !credentials ? <p role="status">Loading AI settings…</p>
+          : credentials.llm_provider === undefined ? <p className="muted">AI provider settings are not available on this server.</p>
+            : <VisionProviderForm credentials={credentials} busy={busy}
+              save={(changes, onSaved) => saveCredentials('ai_vision', changes, onSaved)}
+              test={() => testProvider('ai_vision')} />}
+      {feedback('ai_vision')}
+      {visionTest?.message && <p className={visionTest.status === 'ok' ? 'notice' : 'notice error'}
+        role={visionTest.status === 'ok' ? 'status' : 'alert'}>{visionTest.message}</p>}
       <div className="actions">
         <a href="https://github.com/danielrp90/PantryDB/blob/main/docs/deployment.md#pantry-photo-scanning">Read the photo scanning setup guide</a>
       </div>
