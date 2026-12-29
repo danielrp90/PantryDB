@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 from icalendar import Calendar
 import pytest
+import requests
 
 from app.integrations import (
     ExternalRecipe, IntegrationUnavailable, ItemRecommendation, KeepItem, KeepItemRef,
@@ -229,6 +230,53 @@ def test_suggestions_enable_llm_by_configuration_and_hide_provider_errors(signed
     response = signed_in.post("/api/suggestions/searches", json={"source": "kroger"})
     assert response.status_code == 503
     assert response.json() == {"detail": "Search suggestions are unavailable."}
+
+
+@pytest.mark.parametrize(("provider", "base_url", "expected_url"), [
+    ("groq", "", "https://api.groq.com/openai/v1"),
+    ("openai_compatible", "https://vision.example.test/v1/", "https://vision.example.test/v1"),
+])
+def test_item_recommendations_use_saved_hosted_provider(signed_in, monkeypatch, provider, base_url, expected_url):
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama:11434")
+    signed_in.put("/api/setup/credentials", json={"ollama_enabled": True}).raise_for_status()
+    signed_in.put("/api/setup/credentials", json={
+        "llm_provider": provider, "llm_base_url": base_url,
+        "llm_model": "configured-model", "llm_api_key": "suggestions-test-key",
+    }).raise_for_status()
+    post = Mock()
+    post.return_value.status_code = 200
+    post.return_value.json.return_value = {"choices": [{"message": {
+        "content": '{"recommendations":[{"item":"Beans","reason":"Pairs with rice."}]}',
+    }}]}
+    monkeypatch.setattr("app.llm_provider.requests.post", post)
+    signed_in.post("/api/pantry", json={"name": "Rice"}).raise_for_status()
+    response = signed_in.post("/api/suggestions/items", json={"source": "kroger", "candidates": ["Beans"]})
+    assert response.raise_for_status().json() == [
+        {"item": "Beans", "source": "kroger", "reason": "Pairs with rice."},
+    ]
+    args, kwargs = post.call_args
+    assert args == (f"{expected_url}/chat/completions",)
+    assert kwargs["headers"] == {"Authorization": "Bearer suggestions-test-key"}
+    assert kwargs["json"]["model"] == "configured-model"
+    assert json.loads(kwargs["json"]["messages"][1]["content"])["pantry_items"] == ["rice"]
+
+
+@pytest.mark.parametrize("settings", [
+    {"llm_provider": ""},
+    {"llm_provider": "gemini", "llm_api_key": ""},
+    {"llm_provider": "openai_compatible", "llm_base_url": ""},
+    {"llm_provider": "ollama", "ollama_enabled": True},
+])
+def test_item_recommendations_give_actionable_ai_error(signed_in, monkeypatch, settings):
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama:11434")
+    post = Mock(side_effect=requests.ConnectionError("http://ollama:11434"))
+    monkeypatch.setattr("app.llm_provider.requests.post", post)
+    signed_in.put("/api/setup/credentials", json=settings).raise_for_status()
+    response = signed_in.post("/api/suggestions/items", json={"candidates": ["Beans"]})
+    assert response.status_code == 503
+    assert "Settings → AI / Vision Provider" in response.json()["detail"]
+    assert "ollama:11434" not in response.text
+    assert post.call_count == (1 if settings["llm_provider"] == "ollama" else 0)
 
 
 @pytest.mark.parametrize(("suggestions", "expected_status", "expected_body"), [

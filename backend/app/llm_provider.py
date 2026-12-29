@@ -9,10 +9,63 @@ import math
 import os
 from pathlib import Path
 import re
+from urllib.parse import urlsplit
 
 import requests
 
 from .integrations import IntegrationUnavailable, ItemRecommendation, MealSuggestion
+
+
+@dataclass(frozen=True)
+class VisionPreset:
+    id: str
+    label: str
+    base_url: str
+    default_model: str
+    docs_url: str
+    requires_api_key: bool = True
+
+
+VISION_PRESETS = {
+    preset.id: preset for preset in (
+        VisionPreset(
+            "gemini", "Google Gemini (Free)", "https://generativelanguage.googleapis.com/v1beta/openai",
+            "gemini-3.5-flash-lite", "https://aistudio.google.com/apikey",
+        ),
+        VisionPreset(
+            "groq", "Groq (Free Vision)", "https://api.groq.com/openai/v1",
+            "qwen/qwen3.8-27b", "https://console.groq.com/keys",
+        ),
+        VisionPreset(
+            "openrouter", "OpenRouter (Free Vision)", "https://openrouter.ai/api/v1",
+            "google/gemma-4-26b-a4b-it:free", "https://openrouter.ai/keys",
+        ),
+    )
+}
+HOSTED_PROVIDERS = frozenset((*VISION_PRESETS, "openai_compatible"))
+KEY_REQUIRED_HOSTS = {"api.groq.com", "api.openai.com", "generativelanguage.googleapis.com", "openrouter.ai"}
+AI_SETUP_MESSAGE = "Configure a vision-capable AI provider in Settings → AI / Vision Provider."
+AI_CONNECTION_MESSAGE = "Could not reach the AI provider. Check Settings → AI / Vision Provider."
+
+
+def valid_llm_base_url(value: str) -> bool:
+    try:
+        url = urlsplit(value)
+        return bool(
+            url.scheme in {"http", "https"} and url.hostname and url.username is None
+            and (url.port is None or url.port > 0) and not url.query and not url.fragment
+            and not any(character.isspace() for character in value)
+        )
+    except ValueError:
+        return False
+
+
+def hosted_provider_configured(provider: str, base_url: str, api_key: str) -> bool:
+    if provider in VISION_PRESETS:
+        return bool(api_key) and (not base_url or valid_llm_base_url(base_url))
+    if provider == "openai_compatible" and valid_llm_base_url(base_url):
+        return bool(api_key) or urlsplit(base_url).hostname not in KEY_REQUIRED_HOSTS
+    return False
 
 
 @dataclass(frozen=True)
@@ -27,17 +80,25 @@ class LlmConfig:
         options = {
             "ollama": ("http://localhost:11434", "llama3.2"),
             "openai_compatible": ("https://api.groq.com/openai/v1", "llama-3.1-8b-instant"),
+            **{key: (preset.base_url, preset.default_model) for key, preset in VISION_PRESETS.items()},
         }
         if self.provider not in options:
-            raise ValueError("LLM_PROVIDER must be ollama or openai_compatible.")
+            raise ValueError(f"LLM_PROVIDER must be one of: {', '.join(options)}.")
         if not math.isfinite(self.timeout) or self.timeout <= 0:
             raise ValueError("LLM_TIMEOUT must be a positive, finite number.")
         default_url, default_model = options[self.provider]
         base_url = (self.base_url or default_url).rstrip("/")
         object.__setattr__(self, "base_url", base_url)
         object.__setattr__(self, "model", self.model or (
-            default_model if base_url == default_url else "llama3.2"
+            default_model if self.provider in VISION_PRESETS or base_url == default_url else "llama3.2"
         ))
+
+    @property
+    def headers(self) -> dict[str, str]:
+        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+        if self.provider == "openrouter":
+            headers["X-Title"] = "PantryDB"
+        return headers
 
     @classmethod
     def from_env(cls, config_file: str | Path | None = None, *, provider_override: str | None = None) -> "LlmConfig":
@@ -70,6 +131,14 @@ class LlmConfig:
 
 
 class LlmProviderError(IntegrationUnavailable):
+    pass
+
+
+class LlmSetupError(LlmProviderError):
+    pass
+
+
+class LlmConnectionError(LlmProviderError):
     pass
 
 
@@ -124,6 +193,10 @@ class LlmClient:
         return self._chat(f"{self.config.base_url}{endpoint}", payload, ollama=ollama)
 
     def chat_image_json(self, prompt: str, image: bytes, mime_type: str) -> dict:
+        url, payload = self.image_request(prompt, image, mime_type)
+        return self._parse_json(self._chat(url, payload, vision=True))
+
+    def image_request(self, prompt: str, image: bytes, mime_type: str) -> tuple[str, dict]:
         base_url = self.config.base_url
         if self.config.provider == "ollama" and not base_url.endswith("/v1"):
             base_url += "/v1"
@@ -135,17 +208,16 @@ class LlmClient:
                 {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64encode(image).decode()}"}},
             ]}],
         }
-        return self._parse_json(self._chat(f"{base_url}/chat/completions", payload, vision=True))
+        return f"{base_url}/chat/completions", payload
 
     def _chat(self, url: str, payload: dict, *, ollama: bool = False, vision: bool = False) -> str:
-        headers = {"Authorization": f"Bearer {self.config.api_key}"} if self.config.api_key else {}
         try:
             response = requests.post(
-                url, json=payload, headers=headers,
+                url, json=payload, headers=self.config.headers,
                 timeout=self.config.timeout, allow_redirects=False,
             )
         except requests.RequestException:
-            raise LlmProviderError("Could not reach the LLM provider.") from None
+            raise LlmConnectionError("Could not reach the LLM provider.") from None
         if not 200 <= response.status_code < 300:
             if vision and _vision_unsupported(response):
                 raise VisionUnsupportedError("The configured LLM does not support images.")
@@ -242,13 +314,17 @@ def _product_for_prompt(product: dict) -> dict:
 
 
 class LlmRecommender:
-    def __init__(self, client: LlmClient | None = None, *, provider: str | None = None):
+    def __init__(self, client: LlmClient | None = None, *, provider: str | None = None,
+                 configured: bool = True):
         self._provider = provider
+        self._configured = configured
         if client is not None:
             self.client = client
 
     @cached_property
     def client(self) -> LlmClient:
+        if not self._configured:
+            raise LlmSetupError(AI_SETUP_MESSAGE)
         try:
             config = LlmConfig.from_env(provider_override=self._provider) if self._provider else None
             return LlmClient(config)

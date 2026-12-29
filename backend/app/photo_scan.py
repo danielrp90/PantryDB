@@ -1,5 +1,4 @@
 from typing import Literal, TypeVar
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -9,17 +8,19 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
-from .app_settings import get_merged_config
+from .app_settings import MergedConfig, get_merged_config
 from .auth import CurrentUser
 from .db import DB
 from .integrations import Category, Name
 from .items import Quantity, Size
-from .llm_provider import LlmClient, LlmConfig, LlmProviderError, LlmResponseError, VisionUnsupportedError
+from .llm_provider import (
+    AI_CONNECTION_MESSAGE, AI_SETUP_MESSAGE, LlmClient, LlmConfig, LlmConnectionError,
+    LlmProviderError, LlmResponseError, VisionUnsupportedError, hosted_provider_configured,
+)
 
 router = APIRouter(prefix="/pantry", tags=["Pantry"])
 MAX_IMAGE_SIZE = 10 * 1024 * 1024
 MAX_BODY_SIZE = MAX_IMAGE_SIZE + 64 * 1024
-KEY_REQUIRED_HOSTS = {"api.groq.com", "api.openai.com", "generativelanguage.googleapis.com", "openrouter.ai"}
 ScanMode = Literal["pantry", "receipt"]
 ScanOutput = TypeVar("ScanOutput", bound=BaseModel)
 PANTRY_PROMPT = (
@@ -138,37 +139,36 @@ def scan_image(
         ) from None
     except (LlmResponseError, ValidationError):
         raise scan_error(502, "invalid_model_output", invalid_message) from None
+    except LlmConnectionError:
+        raise scan_error(502, "ai_provider_unavailable", AI_CONNECTION_MESSAGE) from None
     except LlmProviderError:
         raise scan_error(
             502, "ai_provider_unavailable", "Photo analysis failed. Check the AI provider, model, and API key.",
         ) from None
 
 
-def photo_provider(db: Session) -> str:
+def photo_provider(db: Session) -> MergedConfig:
     try:
-        return get_merged_config(db).llm_provider
+        return get_merged_config(db)
     finally:
         db.rollback()
 
 
-def photo_config(provider: str) -> LlmConfig:
-    unavailable = scan_error(
-        503, "ai_not_configured", "Configure a vision-capable AI provider and API key, or enable local Ollama.",
-    )
-    if not provider:
-        raise unavailable
+def photo_config(provider: MergedConfig | str) -> LlmConfig:
+    unavailable = scan_error(503, "ai_not_configured", AI_SETUP_MESSAGE)
     try:
-        config = LlmConfig.from_env(provider_override=provider)
+        if isinstance(provider, MergedConfig):
+            if provider.ai_vision_enabled:
+                return provider.llm_config()
+        elif provider:
+            config = LlmConfig.from_env(provider_override=provider)
+            if config.provider == "ollama" or hosted_provider_configured(
+                config.provider, config.base_url, (config.api_key or "").strip(),
+            ):
+                return config
     except ValueError:
         raise unavailable from None
-    if config.provider == "openai_compatible" and not (config.api_key or "").strip():
-        try:
-            host = urlsplit(config.base_url).hostname
-        except ValueError:
-            raise unavailable from None
-        if host in KEY_REQUIRED_HOSTS:
-            raise unavailable
-    return config
+    raise unavailable
 
 
 @router.post(

@@ -92,6 +92,9 @@ def test_photo_and_stream_size_caps(signed_in, gemini, size):
     ("openai_compatible", GEMINI),
     ("openai_compatible", "https://openrouter.ai/api/v1"),
     ("openai_compatible", "https://api.openai.com/v1"),
+    ("gemini", ""),
+    ("groq", ""),
+    ("openrouter", ""),
 ])
 def test_unconfigured_provider_or_key(signed_in, upstream, monkeypatch, provider, base_url):
     monkeypatch.setenv("LLM_PROVIDER", provider)
@@ -99,7 +102,38 @@ def test_unconfigured_provider_or_key(signed_in, upstream, monkeypatch, provider
     response = signed_in.post(SCAN, files=PHOTO)
     assert response.status_code == 503
     assert response.json()["detail"]["code"] == "ai_not_configured"
+    assert "Settings → AI / Vision Provider" in response.json()["detail"]["message"]
     upstream.assert_not_called()
+
+
+@pytest.mark.parametrize(("provider", "base_url", "model"), [
+    ("gemini", GEMINI.rstrip("/"), "gemini-3.5-flash-lite"),
+    ("groq", "https://api.groq.com/openai/v1", "qwen/qwen3.8-27b"),
+    ("openrouter", "https://openrouter.ai/api/v1", "google/gemma-4-26b-a4b-it:free"),
+])
+def test_gui_hosted_presets_override_ollama_and_stale_env(signed_in, upstream, monkeypatch, provider, base_url, model):
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama:11434")
+    monkeypatch.setenv("LLM_PROVIDER", "openai_compatible")
+    monkeypatch.setenv("LLM_BASE_URL", "https://old.example.test/v1")
+    monkeypatch.setenv("LLM_MODEL", "stale-model")
+    monkeypatch.setenv("LLM_API_KEY", "stale-key")
+    signed_in.put("/api/setup/credentials", json={"ollama_enabled": True}).raise_for_status()
+    signed_in.put("/api/setup/credentials", json={
+        "llm_provider": provider, "llm_api_key": "preset-test-key", "ollama_enabled": True,
+    }).raise_for_status()
+
+    assert signed_in.post(SCAN, files=PHOTO).raise_for_status().json() == {"items": [dict(CANDIDATE, quantity="2")]}
+    args, kwargs = upstream.call_args
+    assert args == (f"{base_url}/chat/completions",)
+    assert kwargs["json"]["model"] == model
+    assert kwargs["headers"] == {"Authorization": "Bearer preset-test-key"} | (
+        {"X-Title": "PantryDB"} if provider == "openrouter" else {}
+    )
+    image = kwargs["json"]["messages"][0]["content"][1]
+    assert image["type"] == "image_url"
+    media_type, encoded = image["image_url"]["url"].split(",", 1)
+    assert media_type == "data:image/png;base64"
+    assert b64decode(encoded) == PNG
 
 
 def test_keyless_openai_compatible_server(signed_in, upstream, monkeypatch):
@@ -172,7 +206,6 @@ def test_maximum_photo_stays_in_memory(signed_in, gemini, monkeypatch):
 
 
 def test_ollama_uses_gui_override_and_supports_empty_results(signed_in, upstream, monkeypatch):
-    monkeypatch.setenv("LLM_PROVIDER", "openai_compatible")
     monkeypatch.setenv("LLM_BASE_URL", GEMINI)
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama:11434/")
     monkeypatch.setenv("OLLAMA_MODEL", "gemma3:4b")

@@ -9,7 +9,7 @@ from .db import DB
 from .integrations import (
     IntegrationUnavailable, ItemRecommendation, LLMProvider, MealSuggestion, Name, get_llm_provider,
 )
-from .llm_provider import LlmRecommender
+from .llm_provider import AI_CONNECTION_MESSAGE, LlmClient, LlmConnectionError, LlmRecommender, LlmSetupError
 from .recipes import pantry_ids
 
 router = APIRouter(
@@ -20,8 +20,21 @@ SuggestionProvider = Annotated[LLMProvider, Depends(get_llm_provider)]
 
 
 def configured_llm_provider(db: DB) -> LLMProvider:
-    provider = get_merged_config(db).llm_provider
-    return LlmRecommender(provider=provider) if provider else get_llm_provider()
+    config = get_merged_config(db)
+    if config.ai_vision_enabled:
+        try:
+            return LlmRecommender(LlmClient(config.llm_config()))
+        except ValueError:
+            pass
+    return LlmRecommender(configured=False)
+
+
+def suggestion_error(exc: IntegrationUnavailable, message: str) -> HTTPException:
+    if isinstance(exc, LlmSetupError):
+        message = str(exc)
+    elif isinstance(exc, LlmConnectionError):
+        message = AI_CONNECTION_MESSAGE
+    return HTTPException(503, message)
 
 
 class Preferences(BaseModel):
@@ -41,7 +54,7 @@ def meal_suggestions(payload: Preferences, db: DB, user: CurrentUser, provider: 
     try:
         return provider.suggest_meals(sorted(pantry_ids(db, user.id)), preferences=payload.preferences)
     except IntegrationUnavailable as exc:
-        raise HTTPException(503, "Meal suggestions are unavailable.") from exc
+        raise suggestion_error(exc, "Meal suggestions are unavailable.") from None
 
 
 @router.post("/searches", response_model=list[str], summary="Suggest search terms for a grocery or recipe source")
@@ -51,7 +64,7 @@ def search_suggestions(payload: SearchPreferences, db: DB, user: CurrentUser, pr
             sorted(pantry_ids(db, user.id)), source=payload.source, preferences=payload.preferences,
         )
     except IntegrationUnavailable as exc:
-        raise HTTPException(503, "Search suggestions are unavailable.") from exc
+        raise suggestion_error(exc, "Search suggestions are unavailable.") from None
 
 
 @router.post("/items", response_model=list[ItemRecommendation], summary="Recommend products or recipes from supplied candidates")
@@ -61,4 +74,4 @@ def recommend_items(payload: RecommendationRequest, db: DB, user: CurrentUser, p
             sorted(pantry_ids(db, user.id)), payload.candidates, source=payload.source, preferences=payload.preferences,
         )
     except IntegrationUnavailable as exc:
-        raise HTTPException(503, "Item recommendations are unavailable.") from exc
+        raise suggestion_error(exc, "Item recommendations are unavailable.") from None

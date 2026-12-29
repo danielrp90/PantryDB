@@ -24,6 +24,7 @@ CONFIG = {
     "ollama": {"LLM_PROVIDER": "ollama"},
     "keep": {"KEEP_EMAIL": "private@example.test", "KEEP_MASTER_TOKEN": "private-master-token"},
     "google_tasks": {"GOOGLE_CLIENT_ID": "private-google-id", "GOOGLE_CLIENT_SECRET": "private-google-secret"},
+    "ai_vision": {"LLM_PROVIDER": "openrouter", "LLM_API_KEY": "private-ai-key"},
 }
 HTTP_PROVIDERS = tuple(provider for provider in PROVIDERS if provider != "keep")
 
@@ -288,6 +289,41 @@ def test_ollama_uses_configured_url_and_matches_model_tags(monkeypatch, mock_htt
     if status == "error":
         assert result.message == "The configured Ollama model is not installed."
     assert "private" not in result.model_dump_json()
+
+
+@pytest.mark.parametrize(("upstream_status", "expected_status", "message"), [
+    (200, "ok", "Provider check succeeded."),
+    (401, "error", "API key was rejected by the AI provider."),
+    (403, "error", "API key was rejected by the AI provider."),
+    (429, "error", "The AI provider rate limit was reached. Try again later."),
+])
+def test_ai_vision_connection_tests_saved_model(signed_in, mock_http, upstream_status, expected_status, message):
+    endpoint = "/api/setup/test/ai_vision"
+    assert signed_in.post(endpoint).raise_for_status().json()["status"] == "not_configured"
+    signed_in.put("/api/setup/credentials", json={
+        "llm_provider": "openrouter", "llm_api_key": "private-ai-key", "llm_model": "some-test-model",
+    }).raise_for_status()
+
+    def handle(request):
+        assert request.method == "POST"
+        assert str(request.url) == "https://openrouter.ai/api/v1/chat/completions"
+        assert request.headers["Authorization"] == "Bearer private-ai-key"
+        assert request.headers["X-Title"] == "PantryDB"
+        payload = json.loads(request.content)
+        assert payload["model"] == "some-test-model"
+        image = payload["messages"][0]["content"][1]["image_url"]["url"]
+        assert image.startswith("data:image/png;base64,iVBORw0KGgo")
+        assert 0 < request.extensions["timeout"]["read"] <= 5
+        return httpx.Response(upstream_status, json={"choices": [{"message": {"content": "White"}}]})
+
+    mock_http(handle)
+    response = signed_in.post(endpoint)
+    assert response.status_code == 200
+    result = response.json()
+    assert result["configured"] and result["provider"] == "ai_vision"
+    assert result["status"] == expected_status
+    assert result["message"] == message
+    assert "private-ai-key" not in response.text
 
 
 @pytest.mark.parametrize(("code", "expected"), [

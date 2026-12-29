@@ -43,7 +43,7 @@ SECRETS = {
 def clean_env(monkeypatch):
     for name in (*SECRETS, "google_client_id", "allowed_emails", "kroger_location_id",
                  "azure_standard_enabled", "themealdb_enabled", "kroger_enabled", "keep_enabled",
-                 "ollama_enabled", "llm_provider", "config_encryption_key",
+                 "ollama_enabled", "llm_provider", "llm_base_url", "llm_model", "llm_api_key", "config_encryption_key",
                  "google_client_secret", "google_tasks_enabled"):
         monkeypatch.delenv(name.upper(), raising=False)
 
@@ -489,7 +489,9 @@ def test_live_toggles_and_credentials_drive_probes_and_clients(signed_in, monkey
     payload = SECRETS | {"kroger_location_id": "db-location", "whole_foods_store_id": "10031"}
     payload |= {f"{key}_enabled": True for key in toggles}
     assert signed_in.put(CREDENTIALS, json=payload).status_code == 200
-    assert signed_in.get(CONFIG).json()["features"] == dict.fromkeys(toggles, True) | {"google_tasks": False}
+    assert signed_in.get(CONFIG).json()["features"] == dict.fromkeys((*toggles, "ai_vision"), True) | {
+        "google_tasks": False,
+    }
     for provider in toggles:
         assert signed_in.get("/api/setup/status").json()["providers"][provider]["status"] == "ok"
         assert signed_in.post(f"/api/setup/test/{provider}").json()["status"] == "ok"
@@ -504,8 +506,50 @@ def test_live_toggles_and_credentials_drive_probes_and_clients(signed_in, monkey
 
     seen.clear()
     assert signed_in.put(CREDENTIALS, json={f"{key}_enabled": False for key in toggles}).status_code == 200
-    assert signed_in.get(CONFIG).json()["features"] == dict.fromkeys((*toggles, "google_tasks"), False)
+    assert signed_in.get(CONFIG).json()["features"] == dict.fromkeys((*toggles, "google_tasks", "ai_vision"), False)
     assert signed_in.post("/api/setup/test/kroger").json()["status"] == "not_configured"
     assert signed_in.get("/api/recipes/search", params={"q": "oats"}).status_code == 200
-    assert signed_in.post("/api/suggestions/meals", json={}).json() == []
+    response = signed_in.post("/api/suggestions/meals", json={})
+    assert response.status_code == 503
+    assert "Settings → AI / Vision Provider" in response.json()["detail"]
     assert not seen
+
+
+def test_ai_vision_credentials_encrypted_masked_and_reset_on_switch(signed_in, monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "openai_compatible")
+    monkeypatch.setenv("LLM_BASE_URL", "https://legacy.example.test/v1")
+    monkeypatch.setenv("LLM_MODEL", "old-model")
+    monkeypatch.setenv("LLM_API_KEY", "test-env-secret")
+    signed_in.put(CREDENTIALS, json={"ollama_enabled": True}).raise_for_status()
+    key = "test-vision-secret-1234"
+    response = signed_in.put(CREDENTIALS, json={"llm_provider": "gemini", "llm_api_key": key})
+    data = response.raise_for_status().json()
+    assert data["llm_provider"] == "gemini"
+    assert data["llm_base_url"] == data["llm_model"] == ""
+    assert data["llm_api_key"] == {"configured": True, "hint": "••••1234"}
+    assert data["toggles"]["ai_vision"] and not data["toggles"]["ollama"]
+    assert [preset["id"] for preset in data["ai_presets"]] == ["gemini", "groq", "openrouter"]
+    assert all(preset["base_url"].startswith("https://") and preset["requires_api_key"] for preset in data["ai_presets"])
+    assert key not in response.text
+    assert signed_in.get(CREDENTIALS).json() == data
+    with contextmanager(app.dependency_overrides[get_db])() as session:
+        row = session.get(AppSetting, "llm_api_key")
+        assert row.is_secret and key not in row.value
+        assert decrypt_value(row.value) == key
+        assert session.get(AppSetting, "ollama_enabled").value == "false"
+
+    assert signed_in.put(CREDENTIALS, json={"llm_model": "tuned-model"}).json()["llm_api_key"] == data["llm_api_key"]
+    switched = signed_in.put(CREDENTIALS, json={"llm_provider": "groq"}).raise_for_status().json()
+    assert switched["llm_model"] == ""
+    assert switched["llm_api_key"] == {"configured": False, "hint": None}
+    assert not switched["toggles"]["ai_vision"]
+    cleared = signed_in.put(CREDENTIALS, json={"llm_provider": ""}).raise_for_status().json()
+    assert cleared["llm_provider"] == ""
+    assert not cleared["toggles"]["ollama"]
+
+
+@pytest.mark.parametrize("url", ["ftp://example.test", "https://", "https://name:password@example.test", "https://x/?x=1"])
+def test_invalid_ai_base_url_does_not_echo_input(signed_in, url):
+    response = signed_in.put(CREDENTIALS, json={"llm_base_url": url})
+    assert response.status_code == 422
+    assert url not in response.text
