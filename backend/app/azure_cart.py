@@ -140,17 +140,28 @@ def _read(client: Client, path: str, params: dict[str, str | int], deadline: flo
 
 
 def _open_order_id(client: Client, person_id: int, deadline: float) -> int | None:
-    orders = _extract_order_list(_read(
-        client, "/orders",
-        {"filter-person": person_id, "status": "open,placed", "limit": 250, "start": 0}, deadline,
-    ))
-    found = [
-        int(order_id) for order in orders
-        if (_text(order.get("status"), max_length=64) or "").lower() == "open"
-        and _text(order.get("customer"), max_length=64) in {None, str(person_id)}
-        and (order_id := _text(order.get("id"), max_length=18) or "").isdecimal()
-    ]
-    return max(found, default=None)
+    seen: set[str] = set()
+    start = 0
+    for _ in range(MAX_PAGES):
+        orders = _extract_order_list(_read(
+            client, "/orders",
+            {"filter-person": person_id, "status": "open,placed", "limit": 250, "start": start}, deadline,
+        ))
+        found = [
+            int(order_id) for order in orders
+            if (_text(order.get("status"), max_length=64) or "").lower() == "open"
+            and _text(order.get("customer"), max_length=64) in {None, str(person_id)}
+            and (order_id := _text(order.get("id"), max_length=18) or "").isdecimal()
+        ]
+        if found:
+            return max(found)
+        page = {_text(order.get("id"), max_length=18) or repr(order) for order in orders}
+        if page <= seen:
+            return None
+        seen |= page
+        start += len(orders)
+    # Creating an order without seeing every page could leave the account with a second open one.
+    raise ValueError("Azure Standard has too many orders to search.")
 
 
 def _create_order(client: Client, person_id: int, deadline: float) -> int:

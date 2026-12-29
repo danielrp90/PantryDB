@@ -436,3 +436,26 @@ def test_push_recognizes_nested_line_codes(connected, azure, nested):
 
     assert (body["pushed"], body["updated"]) == (0, 1)
     assert [write[:2] for write in azure.writes()] == [("PUT", "/order-line/11")]
+
+
+def test_push_finds_an_open_order_on_a_later_page(connected, azure):
+    azure.orders = [{"id": n, "customer": 4242, "status": "placed"} for n in range(1, 4)]
+    azure.orders.append({"id": 555, "customer": 4242, "status": "open"})
+    azure.order_page_cap = 2
+    add_item(connected, "oats", "CE655")
+
+    body = connected.post(PUSH).json()
+
+    assert (body["order_id"], body["order_created"]) == ("555", False)
+    assert [r.url.params["start"] for r in azure.requests if r.url.path == "/orders"] == ["0", "2"]
+    assert [write[1] for write in azure.writes()] == ["/order-lines"]
+
+
+def test_push_does_not_create_an_order_before_reading_every_page(connected, azure, monkeypatch):
+    monkeypatch.setattr(azure_cart, "MAX_PAGES", 2)
+    azure.orders = [{"id": n, "customer": 4242, "status": "placed"} for n in range(1, 6)]
+    azure.order_page_cap = 2
+    add_item(connected, "oats", "CE655")
+
+    assert connected.post(PUSH).status_code == 502
+    assert not azure.writes()
