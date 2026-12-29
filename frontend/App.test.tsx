@@ -3151,6 +3151,27 @@ describe('settings', () => {
       expect(await screen.findByRole('article', { name: 'From Azure Standard' })).toBeInTheDocument();
     });
 
+    it('refreshes the pantry when an Azure Standard import finishes after leaving Settings', async () => {
+      const sync = deferredReply();
+      const status = vi.fn(success(azureConnected));
+      let imported = false;
+      await openChecklist({
+        [statusRoute]: status,
+        [syncRoute]: sync.handler,
+        'GET /pantry': () => [200, imported ? [item(24, 'Imported after leaving Settings')] : []],
+      });
+      fireEvent.click(await panel().findByRole('button', { name: syncName }));
+      expect(sync.handler).toHaveBeenCalledTimes(1);
+      selectPage('Pantry');
+      expect(screen.queryByRole('region', { name: 'Azure Standard' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('article', { name: 'Imported after leaving Settings' })).not.toBeInTheDocument();
+
+      imported = true;
+      sync.respond([200, azureSyncResult]);
+      expect(await screen.findByRole('article', { name: 'Imported after leaving Settings' })).toBeVisible();
+      expect(status).toHaveBeenCalledTimes(1);
+    });
+
     it('reports a successful sync with no new items', async () => {
       const message = 'Checked 2 Azure Standard orders; no new items to import.';
       await openChecklist({

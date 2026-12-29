@@ -117,12 +117,13 @@ export function AzureStandardSync({ refreshLists, statusRefresh }: {
         }
         throw failure;
       }
-      if (!mounted.current) return;
-      setResult(synced);
-      setStatus((current) => current && { ...current, last_synced_at: synced.last_synced_at });
+      if (mounted.current) {
+        setResult(synced);
+        setStatus((current) => current && { ...current, last_synced_at: synced.last_synced_at });
+      }
       await Promise.all([
         refreshLists(),
-        getStatus().then(updateStatus),
+        mounted.current && getStatus().then(updateStatus),
       ]);
     });
   }
