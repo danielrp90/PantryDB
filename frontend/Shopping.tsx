@@ -86,9 +86,13 @@ export function Shopping({ items, summary, decisions, busy, onPurchase, onReview
   }
 
   const carts: Record<Provider, CartEntry[]> = { azure_standard: [], kroger: [], whole_foods: [] };
+  const pushedUrlByItemId = new Map(pushResult?.items.map(({ item_id, product_url }) => [item_id, product_url]));
   const unassigned: Item[] = [];
   for (const item of items) {
     const { provider, entry } = cartEntry(item, decisions);
+    if (provider === 'azure_standard' && item.product_url == null) {
+      entry.productUrl = safeHttpsUrl(pushedUrlByItemId.get(item.id));
+    }
     if (provider && Object.hasOwn(carts, provider)) carts[provider].push(entry);
     else unassigned.push(item);
   }

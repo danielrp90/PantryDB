@@ -2203,6 +2203,32 @@ describe('Shopping store carts', () => {
     expect(button).toHaveAttribute('aria-disabled', 'false');
   });
 
+  it('shows a recovered Azure Standard product link for the matching item after pushing', async () => {
+    const grocery = approvedAzureItems('Rice', 'Flour');
+    const message = 'Added 2, updated 0, skipped 0 in your Azure Standard cart.';
+    grocery.forEach((row) => { row.product_url = null; });
+    fakeApi({ grocery, routes: {
+      ['POST ' + pushPath]: success({
+        order_id: '123', order_created: false, cart_url: 'https://www.azurestandard.com/cart',
+        pushed: 2, updated: 0, skipped: 0, message,
+        items: grocery.map(({ id, name }) => ({
+          item_id: id, name, status: 'pushed', reason: null, message: null, sku: null,
+          cart_quantity: 2, previous_quantity: null, product_url: id === 1 ? azureProductUrl : 'http://example.org/unsafe',
+        })),
+      }),
+    } });
+    await openShopping();
+    const azure = azureCart();
+    const name = 'Open at Azure Standard: Rice';
+    expect(azure.queryByRole('link', { name })).not.toBeInTheDocument();
+    fireEvent.click(azure.getByRole('button', { name: pushLabel }));
+    const link = await azure.findByRole('link', { name });
+    expect(link).toHaveAttribute('href', azureProductUrl);
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(azure.queryByRole('link', { name: 'Open at Azure Standard: Flour' })).not.toBeInTheDocument();
+  });
+
   it('ignores an unsafe cart response URL and omits an empty results list', async () => {
     const message = 'Added 0, updated 0, skipped 0 in your Azure Standard cart.';
     fakeApi({ grocery: approvedAzureItems('Rice'), routes: {
