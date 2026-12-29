@@ -200,42 +200,73 @@ def test_reports_when_not_all_imported_items_were_removed(connected, google, kee
     assert "the checklist changed during import" in data["message"]
 
 
-@pytest.mark.parametrize(("title", "pruned"), [("ASSISTANT GROCERIES", True), ("Other list", False)])
-def test_import_prunes_only_removed_rows_from_the_configured_grocery_cursor(connected, keep_adapter, title, pruned):
+@pytest.mark.parametrize(("title", "source_role", "mode"), [
+    ("ASSISTANT GROCERIES", "grocery", "partial"),
+    ("Assistant groceries", "grocery", "timeout"),
+    ("HOME PANTRY", "pantry", "move"),
+    ("Other list", "pantry", "move"),
+    ("Home pantry", "pantry", "copy"),
+    ("Assistant groceries", "grocery", "tasks_error"),
+])
+def test_import_prunes_source_cursor_before_attempting_removal(
+    connected, google, keep_adapter, observed_db_sessions, title, source_role, mode,
+):
     read, remove = keep_adapter
     read.return_value = [KeepChecklistItem(id="rice", text="Rice"), KeepChecklistItem(id="milk", text="Milk")]
-    remove.side_effect = None
-    remove.return_value = ["rice"]
     rice = {"name": "Rice", "checked": False, "local_ids": [1]}
     milk = {"name": "Milk", "checked": False, "local_ids": [2]}
     beans = {"name": "Beans", "checked": False, "local_ids": [3]}
-    pantry = {"note_id": "pantry", "rows": {"pantry-row": {"name": "Pasta", "checked": False}}}
+    titles = {"grocery": "Assistant groceries", "pantry": "Home pantry"}
+    other_role = "pantry" if source_role == "grocery" else "grocery"
+    other = {"note_id": other_role, "rows": {"other-row": {"name": "Pasta", "checked": False}}}
+    source = {"note_id": source_role, "rows": {"rice": rice, "milk": milk, "beans": beans}}
     snapshot = {
-        "keep_lists": {
-            "grocery": {"note_id": "grocery", "rows": {"rice": rice, "milk": milk, "beans": beans}},
-            "pantry": pantry,
-        },
+        "keep_lists": {source_role: source, other_role: other},
         "unrelated": {"saved": True},
     }
     with session() as db:
         user_id = db.scalar(select(User.id).where(User.email == EMAIL))
-        db.add(SyncState(user_id=user_id, lists={"grocery": "Assistant groceries"}, snapshot=snapshot, mains=[]))
+        db.add(SyncState(user_id=user_id, lists=titles, snapshot=snapshot, mains=[]))
         db.commit()
 
-    connected.post(IMPORT, json={"keep_list_title": title}).raise_for_status()
+    def read_cursor():
+        with session() as db:
+            return db.get(SyncState, user_id).snapshot
 
-    with session() as db:
-        cursor = db.get(SyncState, user_id).snapshot
-    expected_rows = {"milk": milk, "beans": beans}
-    if not pruned:
-        expected_rows["rice"] = rice
-    assert cursor == {
-        **snapshot,
-        "keep_lists": {
-            "grocery": {"note_id": "grocery", "rows": expected_rows},
-            "pantry": pantry,
-        },
-    }
+    expected = snapshot
+    if mode not in {"copy", "tasks_error"} and title.casefold() == titles[source_role].casefold():
+        expected = {
+            **snapshot,
+            "keep_lists": {source_role: {**source, "rows": {"beans": beans}}, other_role: other},
+        }
+
+    before_removal = []
+
+    def remove_items(*_):
+        before_removal.append((observed_db_sessions[-1].in_transaction(), read_cursor()))
+        if mode == "timeout":
+            raise subprocess.TimeoutExpired("keep worker", keep_worker.SYNC_TIMEOUT)
+        return ["rice"] if mode == "partial" else ["rice", "milk"]
+
+    remove.side_effect = remove_items
+    if mode == "tasks_error":
+        google.fail = lambda request: request.method == "POST" and request.url.host == "tasks.googleapis.com"
+    response = connected.post(IMPORT, json={
+        "keep_list_title": title, "remove_from_keep": mode != "copy",
+    })
+
+    if mode == "tasks_error":
+        assert response.status_code == 502
+    else:
+        result = response.raise_for_status().json()
+        assert result["transferred"] == ["Rice", "Milk"]
+        assert result["removed_from_keep"] is (mode == "move")
+    assert read_cursor() == expected
+    if mode in {"copy", "tasks_error"}:
+        remove.assert_not_called()
+    else:
+        remove.assert_called_once_with(EMAIL, TOKEN, title, read.return_value)
+        assert before_removal == [(False, expected)]
 
 
 def test_import_and_tasks_sync_share_exclusivity(connected, google, keep_adapter):

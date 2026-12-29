@@ -529,27 +529,26 @@ def read_lists(db: DB, user: CurrentUser):
         raise HTTPException(502, "Could not load Google Tasks lists. Try again or reconnect Google Tasks.") from None
 
 
-def prune_keep_grocery_cursor(db: DB, user_id: int, list_title: str, removed_ids: list[str]) -> None:
+def prune_keep_source_cursor(db: DB, user_id: int, list_title: str, attempted_ids: set[str]) -> None:
     with db.begin():
         db.execute(select(User.id).where(User.id == user_id).with_for_update(key_share=True)).scalar_one()
         state = db.get(SyncState, user_id)
         if state is None:
             return
-        grocery_title = state.lists.get("grocery") or KeepListTitles().grocery
-        if list_title.strip().casefold() != grocery_title.strip().casefold():
-            return
+        title = list_title.strip().casefold()
+        defaults = KeepListTitles()
         lists = state.snapshot.get("keep_lists", {})
-        grocery = lists.get("grocery", {})
-        rows = grocery.get("rows", {})
-        removed = set(removed_ids)
-        if removed.intersection(rows):
-            state.snapshot = {
-                **state.snapshot,
-                "keep_lists": {
-                    **lists,
-                    "grocery": {**grocery, "rows": {key: row for key, row in rows.items() if key not in removed}},
-                },
-            }
+        updated = {}
+        for role in ("grocery", "pantry"):
+            configured_title = state.lists.get(role) or getattr(defaults, role)
+            if configured_title.strip().casefold() != title:
+                continue
+            source = lists.get(role, {})
+            rows = source.get("rows", {})
+            if attempted_ids.intersection(rows):
+                updated[role] = {**source, "rows": {key: row for key, row in rows.items() if key not in attempted_ids}}
+        if updated:
+            state.snapshot = {**state.snapshot, "keep_lists": {**lists, **updated}}
 
 
 @router.post("/import-keep", response_model=KeepToTasksOut, summary="Import unchecked Google Keep items",
@@ -608,6 +607,7 @@ def import_keep(payload: KeepToTasksIn, db: DB, user: CurrentUser, adapter: Keep
             raise HTTPException(502, "Google Tasks import failed. Try again or reconnect Google Tasks.") from None
 
         if payload.remove_from_keep:
+            prune_keep_source_cursor(db, user_id, list_title, {item.id for item in items})
             try:
                 removed = adapter.remove_list_items(email, list_title, items)
             except IntegrationUnavailable:
@@ -616,8 +616,6 @@ def import_keep(payload: KeepToTasksIn, db: DB, user: CurrentUser, adapter: Keep
                     "Retry the import to remove them without adding duplicate open tasks."
                 )
             else:
-                if removed:
-                    prune_keep_grocery_cursor(db, user_id, list_title, removed)
                 result.removed_from_keep = len(removed) == len(items)
                 if not result.removed_from_keep:
                     result.message = (
