@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { api, ApiError, errorMessage, type MealPlan, type MealSuggestion, type Recipe, type RecipeInput } from './api';
+import { api, errorMessage, type MealPlan, type MealSuggestion, type Recipe, type RecipeInput } from './api';
 import { httpsRecipeUrl, RecipeUrlImport } from './RecipeImport';
 import { RecipePhotoScanner } from './RecipePhotoScanner';
 import { ShopMissing } from './ShopMissing';
+import { suggestionUnavailableMessage } from './suggestionFeedback';
 
 type RefreshLists = () => Promise<void>;
 type Added = { added: string[] };
@@ -20,7 +21,7 @@ function useAction() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
-  async function run(action: () => Promise<void>, unavailable?: string) {
+  async function run(action: () => Promise<void>, suggestionFallback?: string) {
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
@@ -28,7 +29,8 @@ function useAction() {
     setNotice('');
     try { await action(); }
     catch (failure) {
-      if (unavailable && failure instanceof ApiError && failure.status === 503) setNotice(unavailable);
+      const unavailable = suggestionFallback && suggestionUnavailableMessage(failure, suggestionFallback);
+      if (unavailable) setNotice(unavailable);
       else setError(errorMessage(failure));
     } finally {
       inFlight.current = false;
@@ -132,7 +134,7 @@ export function Recipes({ refreshLists, isActive, onOpenAiSettings }: {
       } finally {
         setSuggesting(undefined);
       }
-    }, `The local model is unavailable. You can still ${fallback}.`);
+    }, fallback);
   }
 
   async function save(recipe: RecipeInput, external?: Recipe) {

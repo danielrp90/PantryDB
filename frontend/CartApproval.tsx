@@ -3,6 +3,7 @@ import {
   api, ApiError, errorMessage, money, safeHttpsUrl, storeNames, unitMoney,
   type Item, type Product, type Recommendation,
 } from './api';
+import { suggestionUnavailableMessage } from './suggestionFeedback';
 
 export type Decision =
   | { status: 'review' | 'skipped' }
@@ -111,9 +112,8 @@ export function CartApproval({ items, decisions, setDecision, busy, reviewItem, 
       finishRanking({ ...emptyMatch, products, recommendations, notice: recommendations.length
         ? '' : 'No AI recommendations. You can still select a store match.' });
     } catch (failure) {
-      finishRanking({ ...emptyMatch, products, notice: failure instanceof ApiError && failure.status === 503
-        ? 'The local model is unavailable. You can still select a store match.'
-        : `Recommendations could not load. ${errorMessage(failure)}` });
+      finishRanking({ ...emptyMatch, products, notice: suggestionUnavailableMessage(failure, 'select a store match')
+        ?? `Recommendations could not load. ${errorMessage(failure)}` });
     }
   }
 

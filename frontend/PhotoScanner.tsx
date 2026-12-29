@@ -152,7 +152,7 @@ export function PhotoScanner({ isActive, onSaved, onOpenSettings }: {
         {notice && <p className="notice" role="status" ref={noticeRef} tabIndex={-1}>{notice}</p>}
         {error && <div className="notice error">
           <div role="alert"><p>{error.message}</p>
-            {error.aiSetup && <p>In Settings, learn how to configure a vision model. Gemini, Groq, and OpenRouter offer free tiers.</p>}
+            {error.aiSetup && <p>Configure a free hosted vision provider (Gemini, Groq, or OpenRouter) in Settings → AI / Vision Provider.</p>}
           </div>
           {error.aiSetup && <div className="actions">
             <button className="secondary" onClick={onOpenSettings}>Open AI Settings</button>

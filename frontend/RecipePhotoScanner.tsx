@@ -101,7 +101,7 @@ export function RecipePhotoScanner({ isActive, onSave, onOpenAiSettings }: {
           </form>
           {error && <div className="notice error">
             <div role="alert"><p>{error.message}</p>
-              {error.aiSetup && <p>In Settings, learn how to configure a vision model. Gemini, Groq, and OpenRouter offer free tiers.</p>}
+              {error.aiSetup && <p>Configure a free hosted vision provider (Gemini, Groq, or OpenRouter) in Settings → AI / Vision Provider.</p>}
             </div>
             {error.aiSetup && <div className="actions">
               <button className="secondary" onClick={onOpenAiSettings}>Open AI Settings</button>

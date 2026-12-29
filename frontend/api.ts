@@ -6,8 +6,18 @@ export type StoreName = Provider | 'walmart';
 export const allStoreNames: Record<StoreName, string> = { ...storeNames, walmart: 'Walmart' };
 
 export type User = { id: number; name: string; email: string };
-export type SetupProvider = Provider | 'themealdb' | 'ollama' | 'keep' | 'google_tasks';
-type ProviderFields<T> = Record<Exclude<SetupProvider, 'whole_foods'>, T> & { whole_foods?: T };
+export type SetupProvider = Provider | 'themealdb' | 'ollama' | 'keep' | 'google_tasks' | 'ai_vision';
+type OptionalSetupProvider = 'whole_foods' | 'ai_vision';
+type ProviderFields<T> = Record<Exclude<SetupProvider, OptionalSetupProvider>, T> & Partial<Record<OptionalSetupProvider, T>>;
+export type LlmProvider = '' | 'gemini' | 'groq' | 'openrouter' | 'openai_compatible' | 'ollama';
+export type AiPreset = {
+  id: string;
+  label: string;
+  base_url: string;
+  default_model: string;
+  requires_api_key: boolean;
+  docs_url: string;
+};
 export type RuntimeConfig = {
   google_client_id: string;
   bootstrap_available?: boolean;
@@ -31,6 +41,11 @@ export type SetupCredentials = Pick<RuntimeConfig, 'google_client_id' | 'allowed
   kroger_client_secret: SecretFieldState;
   keep_email: SecretFieldState;
   keep_master_token: SecretFieldState;
+  llm_provider?: LlmProvider;
+  llm_base_url?: string;
+  llm_model?: string;
+  llm_api_key?: SecretFieldState;
+  ai_presets?: AiPreset[];
   toggles: ProviderFields<boolean>;
 };
 export type SetupCredentialsUpdate = Partial<{
@@ -43,7 +58,11 @@ export type SetupCredentialsUpdate = Partial<{
   whole_foods_store_id: string;
   keep_email: string;
   keep_master_token: string;
-} & Record<`${SetupProvider}_enabled`, boolean>>;
+  llm_provider: LlmProvider;
+  llm_base_url: string;
+  llm_model: string;
+  llm_api_key: string;
+} & Record<`${Exclude<SetupProvider, 'ai_vision'>}_enabled`, boolean>>;
 export type ProviderCheck = {
   provider: SetupProvider;
   configured: boolean;

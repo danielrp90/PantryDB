@@ -83,6 +83,8 @@ type Reply = [status: number, data?: unknown];
 type Handler = (body: unknown) => Reply | Promise<Reply>;
 const success = (value: unknown): Handler => () => [200, value];
 const unavailable: Handler = () => [503, { detail: 'Not configured' }];
+const aiSetupHint = 'Configure a vision-capable AI provider in Settings → AI / Vision Provider.';
+const aiNotConfigured: Handler = () => [503, { detail: aiSetupHint }];
 const requestBody = ({ body }: RequestInit) => body instanceof FormData ? body : body ? JSON.parse(String(body)) : undefined;
 
 function deferredReply() {
@@ -377,10 +379,13 @@ describe('pantry photo scanner', () => {
     expect(alert).toHaveTextContent(message);
     if (status === 503) {
       expect(alert).toHaveTextContent(/Gemini.*Groq.*OpenRouter/);
+      expect(alert).toHaveTextContent('Settings → AI / Vision Provider');
       click('Open AI Settings');
-      expect(await screen.findByRole('heading', { name: 'AI setup' })).toHaveFocus();
-      expect(screen.getByRole('link', { name: 'Read the photo scanning setup guide' }))
-        .toHaveAttribute('href', expect.stringContaining('#pantry-photo-scanning'));
+      expect(await screen.findByRole('heading', { name: 'AI / Vision Provider' })).toHaveFocus();
+      const guide = screen.getByRole('link', { name: 'Read the photo scanning setup guide' });
+      expect(guide).toHaveAttribute('href', expect.stringContaining('#pantry-photo-scanning'));
+      expect(guide).toHaveAttribute('target', '_blank');
+      expect(guide).toHaveAttribute('rel', 'noopener noreferrer');
     } else {
       expect(scanner.queryByRole('button', { name: 'Open AI Settings' })).not.toBeInTheDocument();
     }
@@ -1090,7 +1095,11 @@ describe('cart decisions', () => {
     },
   );
 
-  it.each([['unavailable', unavailable, /local model is unavailable/], ['empty', success([]), /No AI recommendations/]] as const)(
+  it.each([
+    ['unavailable', aiNotConfigured, `${aiSetupHint} You can still select a store match.`],
+    ['unavailable without detail', () => [503, {}], 'AI suggestions are unavailable. Configure a provider in Settings → AI / Vision Provider. You can still select a store match.'],
+    ['empty', success([]), /No AI recommendations/],
+  ] satisfies [string, Handler, string | RegExp][])(
     'allows choosing a store match when recommendations are %s', async (_kind, handler, message) => {
       fakeApi({ grocery: [item(1, 'Rice')], routes: {
         'POST /products/search': success([product('short', 'Short Grain Rice', '2.00')]),
@@ -1845,8 +1854,9 @@ describe('recipes and meal planner', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(api.request('/recipes', 'POST')).toBeUndefined();
     if (code === 'ai_not_configured') {
+      expect(scanner.getByRole('alert')).toHaveTextContent('Settings → AI / Vision Provider');
       fireEvent.click(scanner.getByRole('button', { name: 'Open AI Settings' }));
-      expect(await screen.findByRole('heading', { name: 'AI setup' })).toHaveFocus();
+      expect(await screen.findByRole('heading', { name: 'AI / Vision Provider' })).toHaveFocus();
     } else {
       expect(scanner.queryByRole('button', { name: 'Open AI Settings' })).not.toBeInTheDocument();
     }
@@ -1926,7 +1936,7 @@ describe('recipes and meal planner', () => {
     ['meals', 'Suggest meals', [200, [{ name: 'Pea Soup', ingredients: [], reason: null }]], 'Pea Soup'],
     ['searches', 'Suggest search terms', [200, ['rice bowl']], 'rice bowl'],
     ['meals', 'Suggest meals', [200, []], /No meal suggestions were returned/],
-    ['searches', 'Suggest search terms', [503, { detail: 'Unavailable' }], /The local model is unavailable/],
+    ['searches', 'Suggest search terms', [503, { detail: aiSetupHint }], `${aiSetupHint} You can still search by typing a term.`],
   ] satisfies [string, string, Reply, string | RegExp][])(
     'keeps the %s response when it completes on another tab: %s (%j)',
     async (kind, trigger, response, result) => {
@@ -1951,7 +1961,7 @@ describe('recipes and meal planner', () => {
 
   it.each([
     ['meals', 'Suggest meals', /Generating meal suggestions/, [200, [{ name: 'Pea Soup', ingredients: [], reason: null }]], 'Pea Soup'],
-    ['searches', 'Suggest search terms', /Generating search suggestions/, [503, { detail: 'Unavailable' }], /local model is unavailable/],
+    ['searches', 'Suggest search terms', /Generating search suggestions/, [503, { detail: 'Search suggestions are unavailable.' }], 'Search suggestions are unavailable. You can still search by typing a term.'],
   ] satisfies [string, string, RegExp, Reply, string | RegExp][])(
     'explains slow %s suggestions, prevents duplicates, and clears progress when the request settles',
     async (kind, trigger, message, reply, result) => {
@@ -2074,7 +2084,7 @@ describe('recipes and meal planner', () => {
   it('keeps recipe tools usable when suggestions are unavailable or empty', async () => {
     fakeApi({ routes: {
       'GET /recipes': success([]),
-      'POST /suggestions/meals': unavailable,
+      'POST /suggestions/meals': aiNotConfigured,
       'POST /suggestions/searches': success([]),
       'GET /recipes/search?q=beans': success({ recipes: [], warning: null }),
     } });
@@ -2082,7 +2092,7 @@ describe('recipes and meal planner', () => {
     await screen.findByRole('heading', { name: 'Cart Decisions' });
     selectPage('Recipes');
     click('Suggest meals');
-    expect(await screen.findByText(/local model is unavailable/)).toBeInTheDocument();
+    expect(await screen.findByText(`${aiSetupHint} You can still search or create a recipe.`)).toBeInTheDocument();
     click('Suggest search terms');
     expect(await screen.findByText(/No search suggestions/)).toBeInTheDocument();
     field('Search recipes', 'beans');
@@ -2513,6 +2523,254 @@ describe('Walmart cart from groceries', () => {
     click('Open Walmart Cart');
     expect(await panel().findByRole('alert')).toHaveTextContent('The Walmart cart link is not a valid HTTPS URL');
     expect(panel().queryByRole('link', { name: 'Continue to Walmart' })).not.toBeInTheDocument();
+  });
+});
+
+describe('AI / Vision Provider settings', () => {
+  const credentials: SetupCredentials = { ...credentialStatus, llm_provider: '', llm_base_url: '', llm_model: '', llm_api_key: notSaved };
+  const savedKey = { configured: true, hint: '••••1234' };
+  const savedGemini: SetupCredentials = { ...credentials, llm_provider: 'gemini', llm_api_key: savedKey };
+  const status = (state: ProviderCheck['status']) => ({
+    ...setupStatus, providers: { ...setupStatus.providers, ai_vision: integrationCheck('ai_vision', state) },
+  });
+
+  async function openVision(saved = credentials, routes: Record<string, Handler> = {}) {
+    const api = fakeApi({ routes: {
+      'GET /settings/grocery-provider': success({ provider: 'azure_standard' }),
+      'GET /sync/keep/config': success(keepConfig),
+      'GET /setup/credentials': success(saved),
+      'GET /setup/status': success(status(saved.llm_provider ? 'ok' : 'not_configured')),
+      ...routes,
+    } });
+    render(<App />);
+    await screen.findByRole('navigation');
+    selectPage('Settings');
+    const panel = within(screen.getByRole('region', { name: 'AI / Vision Provider' }));
+    const select = await panel.findByLabelText('Vision provider');
+    const choose = (value: string) => fireEvent.change(select, { target: { value } });
+    const save = panel.getByRole('button', { name: 'Save AI settings' });
+    const test = panel.getByRole('button', { name: 'Test Vision' });
+    return { api, panel, select, choose, save, test };
+  }
+
+  it('lists the fallback presets first and exposes only a safe HTTPS key link', async () => {
+    const { panel, choose, select } = await openVision();
+    expect(select).toHaveValue('');
+    expect(panel.getByText('Not configured')).toBeInTheDocument();
+    expect(panel.getAllByRole('option').map((option) => option.textContent)).toEqual([
+      'Google Gemini (Free)', 'Groq (Free Vision)', 'OpenRouter (Free Vision)', 'OpenAI-compatible API', 'Local Ollama (optional)', 'Off',
+    ]);
+    expect(panel.queryByLabelText('API key')).not.toBeInTheDocument();
+    choose('gemini');
+    const docs = panel.getByRole('link', { name: 'Get free API key' });
+    expect(docs).toHaveAttribute('href', 'https://aistudio.google.com/apikey');
+    expect(docs).toHaveAttribute('target', '_blank');
+    expect(docs).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(panel.getByLabelText('Model (optional)')).toHaveAttribute('placeholder', 'gemini-3.5-flash-lite');
+    expect(panel.queryByLabelText(/Base URL/)).not.toBeInTheDocument();
+  });
+
+  it('uses backend-provided presets without linking to an unsafe docs URL', async () => {
+    const { panel } = await openVision({ ...savedGemini, ai_presets: [{
+      id: 'gemini', label: 'Server Gemini', base_url: 'https://vision.example.com/v1', default_model: 'vision-model',
+      requires_api_key: true, docs_url: 'javascript:void(0)',
+    }] });
+    expect(panel.getByRole('option', { name: 'Server Gemini' })).toBeInTheDocument();
+    expect(panel.getByLabelText('Model (optional)')).toHaveAttribute('placeholder', 'vision-model');
+    expect(panel.queryByRole('link', { name: 'Get free API key' })).not.toBeInTheDocument();
+  });
+
+  it('saves a hosted preset and keeps the API key write-only', async () => {
+    const update = deferredReply();
+    const { panel, choose, save } = await openVision(credentials, { 'PUT /setup/credentials': update.handler });
+    choose('gemini');
+    const key = panel.getByLabelText('API key');
+    expect(key).toHaveAttribute('type', 'password');
+    expect(key).toHaveAttribute('autocomplete', 'new-password');
+    expect(panel.getByText(/No API key saved/)).toBeInTheDocument();
+    field('API key', ' fake-test-key ', panel);
+    save.focus();
+    fireEvent.click(save);
+    fireEvent.click(save);
+    expect(update.handler).toHaveBeenCalledExactlyOnceWith({ llm_provider: 'gemini', llm_api_key: 'fake-test-key' });
+    expect(save).toHaveAttribute('aria-disabled', 'true');
+    expect(save).toHaveFocus();
+    update.respond([200, savedGemini]);
+    expect(await panel.findByText('Settings saved.')).toBeInTheDocument();
+    expect(panel.getByText('Saved · ••••1234')).toBeInTheDocument();
+    expect(key).toHaveValue('');
+  });
+
+  it('omits unchanged overrides and the saved key, and clears the key only on explicit request', async () => {
+    const saved = { ...savedGemini, llm_base_url: 'https://generativelanguage.googleapis.com/v1beta/openai' };
+    const update = vi.fn<Handler>()
+      .mockImplementationOnce(success({ ...saved, llm_model: 'custom-model' }))
+      .mockImplementationOnce(success({ ...saved, llm_model: 'custom-model', llm_api_key: notSaved }));
+    const { panel, save } = await openVision(saved, { 'PUT /setup/credentials': update });
+    fireEvent.click(save);
+    expect(update).not.toHaveBeenCalled();
+    field('Model (optional)', ' custom-model ', panel);
+    fireEvent.click(save);
+    await waitFor(() => expect(save).toHaveAttribute('aria-disabled', 'false'));
+    expect(update).toHaveBeenNthCalledWith(1, { llm_model: 'custom-model' });
+    fireEvent.click(panel.getByRole('button', { name: 'Clear API key' }));
+    expect(await panel.findByText(/No API key saved/)).toBeInTheDocument();
+    expect(update).toHaveBeenNthCalledWith(2, { llm_api_key: '' });
+    expect(panel.queryByRole('button', { name: 'Clear API key' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['groq', { llm_provider: 'groq' }],
+    ['openrouter', { llm_provider: 'openrouter' }],
+    ['ollama', { llm_provider: 'ollama', ollama_enabled: true }],
+    ['', { llm_provider: '' }],
+  ])('switches to provider %j without carrying old credentials forward', async (provider, expected) => {
+    const saved: SetupCredentials = {
+      ...savedGemini, llm_provider: 'openai_compatible', llm_model: 'old-model', llm_base_url: 'https://old.example.com/v1',
+    };
+    const { api, panel, choose, save } = await openVision(saved, {
+      'PUT /setup/credentials': success({ ...credentials, llm_provider: provider }),
+    });
+    choose(provider);
+    if (provider) {
+      expect(panel.getByLabelText('Model (optional)')).toHaveValue('');
+      expect(panel.getByLabelText('API key')).toHaveValue('');
+    }
+    if (provider === 'ollama') {
+      expect(panel.getByLabelText('Base URL (optional)')).toHaveValue('');
+      expect(panel.getByText(/not recommended on the free VM/)).toBeInTheDocument();
+    } else {
+      expect(panel.queryByLabelText(/Base URL/)).not.toBeInTheDocument();
+    }
+    fireEvent.click(save);
+    expect(await panel.findByText('Settings saved.')).toBeInTheDocument();
+    expect(api.request('/setup/credentials', 'PUT')?.body).toEqual(expected);
+  });
+
+  it('does not write credentials when saving unchanged enabled Ollama settings', async () => {
+    const saved: SetupCredentials = { ...credentials, llm_provider: 'ollama', toggles: { ...credentials.toggles, ollama: true } };
+    const { api, save, select } = await openVision(saved);
+    expect(select).toHaveValue('ollama');
+    fireEvent.click(save);
+    expect(api.request('/setup/credentials', 'PUT')).toBeUndefined();
+  });
+
+  it('requires an HTTPS OpenAI-compatible base URL without requiring a key', async () => {
+    const { api, panel, choose, save } = await openVision(credentials, { 'PUT /setup/credentials': success(credentials) });
+    choose('openai_compatible');
+    fireEvent.click(save);
+    expect(panel.getByRole('alert')).toHaveTextContent('Enter the API base URL');
+    for (const invalid of ['http://vision.example.com/v1', 'ftp://vision.example.com', 'https://user@vision.example.com/v1', 'https://vision.example.com/v1?x=y']) {
+      field('Base URL (required)', invalid, panel);
+      fireEvent.click(save);
+      expect(panel.getByRole('alert')).toHaveTextContent('Enter an HTTPS API base URL');
+      expect(api.request('/setup/credentials', 'PUT')).toBeUndefined();
+    }
+    field('Base URL (required)', 'https://vision.example.com/v1', panel);
+    fireEvent.click(save);
+    expect(await panel.findByText('Settings saved.')).toBeInTheDocument();
+    expect(api.request('/setup/credentials', 'PUT')?.body).toEqual({
+      llm_provider: 'openai_compatible', llm_base_url: 'https://vision.example.com/v1',
+    });
+  });
+
+  it('accepts an HTTP base URL for local Ollama', async () => {
+    const url = 'http://localhost:11434';
+    const saved: SetupCredentials = {
+      ...credentials, llm_provider: 'ollama', llm_base_url: url, toggles: { ...credentials.toggles, ollama: true },
+    };
+    const { api, panel, choose, save } = await openVision(credentials, { 'PUT /setup/credentials': success(saved) });
+    choose('ollama');
+    field('Base URL (optional)', url, panel);
+    fireEvent.click(save);
+    expect(await panel.findByText('Settings saved.')).toBeInTheDocument();
+    expect(api.request('/setup/credentials', 'PUT')?.body).toEqual({
+      llm_provider: 'ollama', ollama_enabled: true, llm_base_url: url,
+    });
+  });
+
+  it.each([
+    ['openai_compatible', 'Base URL (required)'],
+    ['ollama', 'Base URL (optional)'],
+  ] as const)('warns that changing the %s URL without a new key clears the saved key', async (provider, label) => {
+    const saved: SetupCredentials = {
+      ...savedGemini, llm_provider: provider, llm_base_url: 'https://vision.example.com/v1',
+      toggles: { ...credentials.toggles, ollama: provider === 'ollama' },
+    };
+    const newUrl = 'https://new.example.com/v1';
+    const { api, panel, save } = await openVision(saved, {
+      'PUT /setup/credentials': success({ ...saved, llm_base_url: newUrl, llm_api_key: notSaved }),
+    });
+    const warning = /Changing the Base URL clears the saved API key/;
+    expect(panel.queryByText(warning)).not.toBeInTheDocument();
+    field(label, 'https://vision.example.com/v1/', panel);
+    expect(panel.queryByText(warning)).not.toBeInTheDocument();
+    field(label, newUrl, panel);
+    expect(panel.getByText(warning)).toHaveAttribute('role', 'status');
+    field('API key', 'fake-new-key', panel);
+    expect(panel.queryByText(warning)).not.toBeInTheDocument();
+    field('API key', '', panel);
+    expect(panel.getByText(warning)).toBeInTheDocument();
+    fireEvent.click(save);
+    expect(await panel.findByText('No API key saved')).toBeInTheDocument();
+    expect(panel.queryByText(warning)).not.toBeInTheDocument();
+    expect(api.request('/setup/credentials', 'PUT')?.body).toEqual({ llm_base_url: newUrl });
+  });
+
+  it('tests saved settings, reports latency and handles an unsuccessful probe result', async () => {
+    const probe = deferredReply();
+    const request = vi.fn<Handler>().mockImplementationOnce(probe.handler)
+      .mockImplementationOnce(success({ ...integrationCheck('ai_vision', 'error', 55), message: 'Provider rejected the API key.' }))
+      .mockImplementationOnce(success({ ...integrationCheck('ai_vision', 'not_configured'), message: 'Provider is not configured.' }));
+    const { panel, choose, test } = await openVision(savedGemini, { 'POST /setup/test/ai_vision': request });
+    expect(panel.getByText('Configured')).toBeInTheDocument();
+    test.focus();
+    fireEvent.click(test);
+    fireEvent.click(test);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(test).toHaveAttribute('aria-disabled', 'true');
+    expect(test).toHaveFocus();
+    probe.respond([200, { ...integrationCheck('ai_vision', 'ok', 28), message: 'Vision provider responded.' }]);
+    expect(await panel.findByText('Vision provider responded.')).toHaveAttribute('role', 'status');
+    expect(panel.getByText('Connected')).toBeInTheDocument();
+    expect(panel.getByText('28 ms')).toBeInTheDocument();
+    choose('groq');
+    expect(panel.getByText('Configured')).toBeInTheDocument();
+    expect(panel.queryByText('Vision provider responded.')).not.toBeInTheDocument();
+    expect(panel.queryByText('28 ms')).not.toBeInTheDocument();
+    fireEvent.click(test);
+    expect(await panel.findByRole('alert')).toHaveTextContent('Provider rejected the API key.');
+    expect(panel.getByText('Needs attention')).toBeInTheDocument();
+    expect(panel.getByText('55 ms')).toBeInTheDocument();
+    fireEvent.click(test);
+    await waitFor(() => expect(panel.getByRole('alert')).toHaveTextContent('Provider is not configured.'));
+    expect(panel.getByText('Not configured')).toBeInTheDocument();
+    expect(panel.queryByText('55 ms')).not.toBeInTheDocument();
+  });
+
+  it.each([401, 403, 409, 422, 502, 503])('surfaces backend HTTP %s detail for both save and test', async (code) => {
+    const details = (operation: string): Handler => () => [code, { detail: operation + ' needs attention.' }];
+    const { panel, save, test, choose } = await openVision(credentials, {
+      'PUT /setup/credentials': details('Save'), 'POST /setup/test/ai_vision': details('Test'),
+    });
+    choose('gemini');
+    fireEvent.click(save);
+    expect(await panel.findByText('Save needs attention.')).toHaveAttribute('role', 'alert');
+    fireEvent.click(test);
+    expect(await panel.findByText('Test needs attention.')).toHaveAttribute('role', 'alert');
+  });
+
+  it('does not refresh setup after a pending AI save finishes on another page', async () => {
+    const update = deferredReply();
+    const fetchStatus = vi.fn(success(status('not_configured')));
+    const { choose, save } = await openVision(credentials, {
+      'GET /setup/status': fetchStatus, 'PUT /setup/credentials': update.handler,
+    });
+    choose('gemini');
+    fireEvent.click(save);
+    selectPage('Grocery');
+    await act(async () => update.respond([200, savedGemini]));
+    expect(fetchStatus).toHaveBeenCalledTimes(1);
   });
 });
 

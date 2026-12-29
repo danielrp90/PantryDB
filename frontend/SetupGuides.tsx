@@ -66,7 +66,7 @@ export function GoogleSetupSteps({ liveSetup }: { liveSetup?: ReactNode }) {
   </ol>;
 }
 
-type GuidedProvider = Exclude<SetupProvider, 'whole_foods'> | 'google';
+type GuidedProvider = Exclude<SetupProvider, 'whole_foods' | 'ai_vision'> | 'google';
 
 const providerSteps: Record<Exclude<GuidedProvider, 'google_tasks' | 'google'>, ReactNode> = {
   keep: <>
