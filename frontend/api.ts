@@ -253,6 +253,13 @@ export function safeHttpsUrl(url?: string | null): string | null {
   }
 }
 
+export function safeAzureUrl(url?: string | null): string | null {
+  const safeUrl = safeHttpsUrl(url);
+  if (!safeUrl) return null;
+  const { hostname } = new URL(safeUrl);
+  return hostname === 'azurestandard.com' || hostname === 'www.azurestandard.com' ? safeUrl : null;
+}
+
 const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 const unitCurrency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 6 });
 export const money = (value: Decimal) => currency.format(Number(value));

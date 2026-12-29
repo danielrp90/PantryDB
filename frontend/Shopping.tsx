@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { api, ApiError, errorMessage, money, safeHttpsUrl, storeNames, type AzureCartPushResult, type GrocerySummary, type Item, type Provider } from './api';
+import { api, ApiError, errorMessage, money, safeAzureUrl, safeHttpsUrl, storeNames, type AzureCartPushResult, type GrocerySummary, type Item, type Provider } from './api';
 import { decisionFor, type Decisions } from './CartApproval';
 import { WalmartCartAction } from './WalmartCartAction';
 
@@ -22,7 +22,7 @@ function cartEntry(item: Item, decisions: Decisions) {
   const provider = match?.provider ?? (wholeFoodsUrl ? 'whole_foods' : undefined);
   return { provider, entry: {
     item, description: match?.description,
-    productUrl: provider === 'azure_standard' ? productUrl
+    productUrl: provider === 'azure_standard' ? safeAzureUrl(productUrl)
       : provider === 'whole_foods' ? wholeFoodsUrl : null,
   } };
 }
@@ -42,6 +42,7 @@ export function Shopping({ items, summary, decisions, busy, onPurchase, onReview
   const purchasing = useRef(false);
   const [purchaseError, setPurchaseError] = useState('');
   const pushInFlight = useRef(false);
+  const pushRequestId = useRef(0);
   const [pushing, setPushing] = useState(false);
   const [pushError, setPushError] = useState('');
   const [pushResult, setPushResult] = useState<AzureCartPushResult>();
@@ -64,6 +65,7 @@ export function Shopping({ items, summary, decisions, busy, onPurchase, onReview
   async function pushCart(entries: CartEntry[]) {
     if (!entries.length || pushInFlight.current) return;
     pushInFlight.current = true;
+    const requestId = ++pushRequestId.current;
     setPushing(true);
     setPushError('');
     setPushResult(undefined);
@@ -71,17 +73,19 @@ export function Shopping({ items, summary, decisions, busy, onPurchase, onReview
       const result = await api<AzureCartPushResult>('/sync/azure-standard/cart/push', 'POST', {
         item_ids: entries.map(({ item }) => item.id),
       });
-      if (mounted.current) setPushResult(result);
+      if (mounted.current && requestId === pushRequestId.current) setPushResult(result);
     } catch (failure) {
-      if (mounted.current) {
+      if (mounted.current && requestId === pushRequestId.current) {
         const detail = errorMessage(failure);
         const hint = failure instanceof ApiError && failure.status === 409 && !/already running|Settings\s*(?:->|→)\s*Azure Standard/i.test(detail)
           ? ' Sign in again in Settings → Azure Standard.' : '';
         setPushError(detail + hint);
       }
     } finally {
-      pushInFlight.current = false;
-      if (mounted.current) setPushing(false);
+      if (requestId === pushRequestId.current) {
+        pushInFlight.current = false;
+        if (mounted.current) setPushing(false);
+      }
     }
   }
 
@@ -91,11 +95,20 @@ export function Shopping({ items, summary, decisions, busy, onPurchase, onReview
   for (const item of items) {
     const { provider, entry } = cartEntry(item, decisions);
     if (provider === 'azure_standard' && item.product_url == null) {
-      entry.productUrl = safeHttpsUrl(pushedUrlByItemId.get(item.id));
+      entry.productUrl = safeAzureUrl(pushedUrlByItemId.get(item.id));
     }
     if (provider && Object.hasOwn(carts, provider)) carts[provider].push(entry);
     else unassigned.push(item);
   }
+
+  const azureSignature = JSON.stringify(carts.azure_standard.map(({ item: { id, name, quantity, product_id } }) => [id, name, quantity, product_id]));
+  useLayoutEffect(() => {
+    pushRequestId.current++;
+    pushInFlight.current = false;
+    setPushing(false);
+    setPushError('');
+    setPushResult(undefined);
+  }, [azureSignature]);
 
   return <div className="shopping">
     <div className="page-heading">
@@ -112,7 +125,7 @@ export function Shopping({ items, summary, decisions, busy, onPurchase, onReview
         const entries = carts[provider];
         const name = storeNames[provider];
         const isAzure = provider === 'azure_standard';
-        const pushedCartUrl = isAzure ? safeHttpsUrl(pushResult?.cart_url) : null;
+        const pushedCartUrl = isAzure ? safeAzureUrl(pushResult?.cart_url) : null;
         const storeUrl = pushedCartUrl ?? safeHttpsUrl(url);
         const subtotal = entries.reduce((sum, { item }) => sum + Number(item.price ?? 0) * Number(item.quantity), 0);
         return <section key={provider} className="panel store-cart-card" aria-labelledby={`shop-${provider}`}>

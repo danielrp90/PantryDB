@@ -24,8 +24,9 @@ type AzureSyncResult = {
 
 const getStatus = () => api<AzureStatus>(base + '/status?check_catalog=true');
 
-export function AzureStandardSync({ refreshLists, statusRefresh }: {
+export function AzureStandardSync({ refreshLists, statusRefresh, onAccountChange }: {
   refreshLists: () => Promise<void>; statusRefresh: number;
+  onAccountChange: (status: 'signed_in' | 'not_signed_in') => void;
 }) {
   const [status, setStatus] = useState<AzureStatus>();
   const [error, setError] = useState('');
@@ -34,6 +35,7 @@ export function AzureStandardSync({ refreshLists, statusRefresh }: {
   const [pending, setPending] = useState('');
   const busy = useRef(false);
   const mounted = useRef(false);
+  const statusRequestId = useRef(0);
   const panel = useRef<HTMLElement>(null);
   const previousFocus = useRef<Element | null>(null);
   const syncButton = useRef<HTMLButtonElement>(null);
@@ -49,17 +51,25 @@ export function AzureStandardSync({ refreshLists, statusRefresh }: {
 
   useLayoutEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; };
+    return () => {
+      mounted.current = false;
+      statusRequestId.current++;
+    };
   }, []);
 
+  const loadStatus = useCallback(async (onError = (failure: unknown) => setError(errorMessage(failure))) => {
+    const requestId = ++statusRequestId.current;
+    try {
+      const value = await getStatus();
+      if (mounted.current && requestId === statusRequestId.current) updateStatus(value);
+    } catch (failure) {
+      if (mounted.current && requestId === statusRequestId.current) onError(failure);
+    }
+  }, [updateStatus]);
+
   useEffect(() => {
-    let active = true;
-    getStatus().then(
-      (value) => { if (active) updateStatus(value); },
-      (failure: unknown) => { if (active) setError(errorMessage(failure)); },
-    );
-    return () => { active = false; };
-  }, [statusRefresh, updateStatus]);
+    void loadStatus();
+  }, [statusRefresh, loadStatus]);
 
   useLayoutEffect(() => {
     const previous = previousFocus.current;
@@ -90,17 +100,23 @@ export function AzureStandardSync({ refreshLists, statusRefresh }: {
     event.preventDefault();
     const form = event.currentTarget;
     void run('Signing in to Azure Standard…', async () => {
+      statusRequestId.current++;
       const fields = new FormData(form);
       const username = String(fields.get('username')).trim();
       const password = String(fields.get('password'));
       if (passwordInput.current) passwordInput.current.value = '';
-      updateStatus(await api<AzureStatus>(base + '/login', 'POST', { username, password }));
-      if (mounted.current) setNotice('Azure Standard connected.');
+      const connected = await api<AzureStatus>(base + '/login', 'POST', { username, password });
+      if (!mounted.current) return;
+      statusRequestId.current++;
+      updateStatus({ ...connected, account_status: 'signed_in' });
+      onAccountChange('signed_in');
+      setNotice('Azure Standard connected.');
     });
   }
 
   function syncOrders() {
     void run('Syncing Azure Standard orders…', async () => {
+      statusRequestId.current++;
       let synced: AzureSyncResult;
       try {
         synced = await api<AzureSyncResult>(base + '/orders/sync', 'POST');
@@ -108,11 +124,9 @@ export function AzureStandardSync({ refreshLists, statusRefresh }: {
         if (!mounted.current) return;
         if (failure instanceof ApiError && failure.status === 409) {
           setError(failure.message);
-          try {
-            updateStatus(await getStatus());
-          } catch (statusFailure) {
-            if (mounted.current) setError(failure.message + ' Could not refresh Azure Standard status: ' + errorMessage(statusFailure));
-          }
+          await loadStatus((statusFailure) => {
+            setError(failure.message + ' Could not refresh Azure Standard status: ' + errorMessage(statusFailure));
+          });
           return;
         }
         throw failure;
@@ -123,7 +137,7 @@ export function AzureStandardSync({ refreshLists, statusRefresh }: {
       }
       await Promise.all([
         refreshLists(),
-        mounted.current && getStatus().then(updateStatus),
+        mounted.current && loadStatus(),
       ]);
     });
   }
@@ -131,13 +145,16 @@ export function AzureStandardSync({ refreshLists, statusRefresh }: {
   function disconnect() {
     if (!status) return;
     void run('Disconnecting Azure Standard…', async () => {
+      statusRequestId.current++;
       await api<void>(base + '/connection', 'DELETE');
       if (!mounted.current) return;
+      statusRequestId.current++;
       updateStatus({
         ...status, connected: false, session_expired: false, account_hint: null, last_synced_at: null, account_status: 'not_signed_in',
       });
+      onAccountChange('not_signed_in');
       setNotice('Azure Standard disconnected.');
-      updateStatus(await getStatus());
+      await loadStatus();
     });
   }
 
@@ -155,7 +172,7 @@ export function AzureStandardSync({ refreshLists, statusRefresh }: {
     {!status && !error && !loading && <p role="status">Loading Azure Standard status…</p>}
     {!status && (error || pending) && <div className="actions">
       <button type="button" className="secondary" aria-disabled={loading}
-        onClick={() => void run('Loading Azure Standard status…', async () => updateStatus(await getStatus()))}>
+        onClick={() => void run('Loading Azure Standard status…', () => loadStatus())}>
         Retry Azure Standard status
       </button>
     </div>}

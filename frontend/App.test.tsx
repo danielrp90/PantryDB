@@ -3,6 +3,7 @@ import type { EventEmitter } from 'node:events';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { App } from './App';
+import { Shopping } from './Shopping';
 import type { AzureCartPushItem, BootstrapResponse, GmailReceiptStatus, GmailReceiptSyncResult, GoogleTasksConfig, Item, ItemInput, ListName, MealPlan, Product, ProviderCheck, Recipe, RecipeMissingToCartResult, RecipePreview, RuntimeConfig, SetupCredentials, SetupProvider, SetupStatus, WalmartGroceryCartResult } from './api';
 
 const user = { id: 9, name: 'Demo User', email: 'user@example.com' };
@@ -17,6 +18,8 @@ const product = (id: string, description: string, price: string): Product => ({
 });
 const wholeFoodsUrl = 'https://www.amazon.com/gp/product/B012345678?fpw=alm&almBrandId=VUZHIFdob2xlIEZvb2Rz';
 const azureProductUrl = 'https://www.azurestandard.com/shop/product/grains/rice/123';
+const azureSpoofedProductUrl = 'https://azurestandard.com.evil.example/shop/product/x/1';
+const azureSpoofedCartUrl = 'https://azurestandard.com@evil.example/cart';
 const runtimeConfig: RuntimeConfig = {
   google_client_id: '', dev_auth_enabled: true, secure_cookies: false, allowed_emails_configured: false,
   default_grocery_provider: 'azure_standard', features: { azure_standard: false, kroger: false, themealdb: false, ollama: false, keep: false, google_tasks: false },
@@ -938,6 +941,8 @@ describe('cart decisions', () => {
       'POST /products/search': success([
         { ...product('short', 'Short Grain Rice', '4.99'), product_url: azureProductUrl },
         { ...product('long', 'Long Grain Rice', '5.25'), product_url: 'http://example.org/unsafe' },
+        { ...product('spoof', 'Spoofed Rice', '4.00'), product_url: azureSpoofedProductUrl },
+        { ...product('userinfo', 'Spoofed Bulk Rice', '4.50'), product_url: azureSpoofedCartUrl },
       ]),
       'POST /suggestions/items': success([]),
     } });
@@ -2129,6 +2134,12 @@ describe('Shopping store carts', () => {
   const azureCart = () => within(screen.getByRole('region', { name: 'Azure Standard Cart' }));
   const pushLabel = 'Push to Azure Standard Cart';
   const pushPath = azureBase + '/cart/push';
+  const pushedCartUrl = 'https://azurestandard.com/cart?order=123';
+  const pushMessage = 'Added 1, updated 0, skipped 0 in your Azure Standard cart.';
+  const pushResult = {
+    order_id: '123', order_created: false, cart_url: pushedCartUrl, message: pushMessage, pushed: 1, updated: 0, skipped: 0,
+    items: [{ item_id: 1, name: 'Rice', status: 'pushed', product_url: azureProductUrl }],
+  };
 
   function approvedAzureItems(...names: string[]) {
     const grocery = names.map((name, index) => item(index + 1, name, {
@@ -2240,6 +2251,85 @@ describe('Shopping store carts', () => {
     expect(await azure.findByText(message)).toBeVisible();
     expect(azure.getByRole('link', { name: 'Open Azure Standard Cart' })).toHaveAttribute('href', 'https://www.azurestandard.com/cart');
     expect(azure.queryByRole('list')).not.toBeInTheDocument();
+  });
+
+  it('rejects spoofed Azure Standard grocery, recovered product and cart links', async () => {
+    const grocery = approvedAzureItems('Rice', 'Flour');
+    grocery[0].product_url = null;
+    grocery[1].product_url = azureSpoofedProductUrl;
+    fakeApi({ grocery, routes: {
+      ['POST ' + pushPath]: success({
+        ...pushResult, cart_url: azureSpoofedCartUrl,
+        items: [{ ...pushResult.items[0], product_url: azureSpoofedProductUrl }],
+      }),
+    } });
+    await openShopping();
+    const azure = azureCart();
+    expect(azure.queryByRole('link', { name: 'Open at Azure Standard: Flour' })).not.toBeInTheDocument();
+    fireEvent.click(azure.getByRole('button', { name: pushLabel }));
+    expect(await azure.findByText(pushMessage)).toBeVisible();
+    expect(azure.queryByRole('link', { name: 'Open at Azure Standard: Rice' })).not.toBeInTheDocument();
+    expect(azure.getByRole('link', { name: 'Open Azure Standard Cart' })).toHaveAttribute('href', 'https://www.azurestandard.com/cart');
+  });
+
+  it('clears a finished Azure push and its links after marking another Azure item purchased', async () => {
+    const grocery = approvedAzureItems('Rice', 'Flour');
+    grocery[0].product_url = null;
+    fakeApi({ grocery, routes: { ['POST ' + pushPath]: success(pushResult) } });
+    await openShopping();
+    const azure = azureCart();
+    const cartLink = azure.getByRole('link', { name: 'Open Azure Standard Cart' });
+    fireEvent.click(azure.getByRole('button', { name: pushLabel }));
+    expect(await azure.findByText(pushMessage)).toBeVisible();
+    expect(await azure.findByRole('link', { name: 'Open at Azure Standard: Rice' })).toBeVisible();
+    expect(cartLink).toHaveAttribute('href', pushedCartUrl);
+
+    fireEvent.click(azure.getByRole('button', { name: /mark purchased.*: Flour/i }));
+    await waitFor(() => expect(azure.queryByRole('article', { name: 'Flour' })).not.toBeInTheDocument());
+    expect(azure.queryByText(pushMessage)).not.toBeInTheDocument();
+    expect(azure.queryByRole('link', { name: 'Open at Azure Standard: Rice' })).not.toBeInTheDocument();
+    expect(cartLink).toHaveAttribute('href', 'https://www.azurestandard.com/cart');
+  });
+
+  it.each([200, 502])('drops a stale Azure push HTTP %i after the Azure cart changes', async (httpStatus) => {
+    const pending = deferredReply();
+    const current = deferredReply();
+    const push = vi.fn<Handler>().mockImplementationOnce(pending.handler).mockImplementationOnce(current.handler);
+    fakeApi({ grocery: approvedAzureItems('Rice', 'Flour'), routes: { ['POST ' + pushPath]: push } });
+    await openShopping();
+    const azure = azureCart();
+    const button = azure.getByRole('button', { name: pushLabel });
+    fireEvent.click(button);
+    fireEvent.click(azure.getByRole('button', { name: /mark purchased.*: Flour/i }));
+    await waitFor(() => expect(azure.queryByRole('article', { name: 'Flour' })).not.toBeInTheDocument());
+    expect(button).toHaveAttribute('aria-disabled', 'false');
+    fireEvent.click(button);
+    expect(push).toHaveBeenNthCalledWith(2, { item_ids: [1] });
+    await act(async () => pending.respond(httpStatus === 200 ? [200, pushResult] : [502, { detail: 'Stale cart error' }]));
+    expect(azure.queryByText(pushMessage)).not.toBeInTheDocument();
+    expect(azure.queryByRole('alert')).not.toBeInTheDocument();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    current.respond([200, pushResult]);
+    expect(await azure.findByText(pushMessage)).toBeVisible();
+  });
+
+  it('clears a push error when an approved Azure item quantity is edited', async () => {
+    const rice = item(1, 'Rice', { product_id: 11 });
+    const detail = 'Could not reach Azure Standard. Try again later.';
+    fakeApi({ routes: { ['POST ' + pushPath]: () => [502, { detail }] } });
+    const props = {
+      summary: { estimated_total: 0, unpriced_items: 1, categories: {} },
+      decisions: { 1: { status: 'approved', simpleId: 'rice', productId: 11,
+        match: { provider: 'azure_standard', description: 'Rice pack' } } } as const,
+      busy: false, onPurchase: async () => true, onReviewItem: vi.fn(),
+    };
+    const shopping = render(<Shopping {...props} items={[rice]} />);
+    const azure = azureCart();
+    fireEvent.click(azure.getByRole('button', { name: pushLabel }));
+    expect(await azure.findByRole('alert')).toHaveTextContent(detail);
+    shopping.rerender(<Shopping {...props} items={[{ ...rice, quantity: 3 }]} />);
+    expect(azure.getByText(/Qty 3/)).toBeVisible();
+    expect(azure.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it.each([
@@ -3115,6 +3205,77 @@ describe('settings', () => {
       expect(await panel().findByRole('button', { name: loginName })).toBeVisible();
       expect(panel().getByText('Azure Standard account: Session expired')).toBeVisible();
       expect(api.request('/setup/test/azure_standard', 'POST')).toBeDefined();
+    });
+
+    it.each(['login', 'disconnect'])('ignores a status GET started before Azure Standard %s', async (action) => {
+      const stale = deferredReply();
+      const initial = action === 'login' ? azureDisconnected : azureConnected;
+      const intended = action === 'login' ? azureConnected : azureDisconnected;
+      const status = vi.fn<Handler>().mockImplementationOnce(success(initial))
+        .mockImplementationOnce(stale.handler).mockImplementation(success(intended));
+      const { checklist } = await openChecklist({
+        [statusRoute]: status,
+        [loginRoute]: success(azureConnected),
+        ['DELETE ' + azureBase + '/connection']: () => [204],
+        'POST /setup/test/azure_standard': success(integrationCheck('azure_standard', 'ok', 30)),
+      });
+      const button = action === 'login' ? await fillLogin() : await panel().findByRole('button', { name: disconnectName });
+      const azure = within(await checklist.findByRole('article', { name: 'Azure Standard' }));
+      fireEvent.click(azure.getByRole('button', { name: 'Test connection' }));
+      await waitFor(() => expect(stale.handler).toHaveBeenCalledTimes(1));
+      fireEvent.click(button);
+      const expectedButton = action === 'login' ? syncName : loginName;
+      expect(await panel().findByRole('button', { name: expectedButton })).toBeVisible();
+
+      await act(async () => stale.respond([200, initial]));
+      expect(panel().getByRole('button', { name: expectedButton })).toBeVisible();
+      expect(panel().getByText('Azure Standard account: ' + (action === 'login' ? 'Signed in' : 'Not signed in'))).toBeVisible();
+    });
+
+    it('keeps the checklist account current after signing in and disconnecting', async () => {
+      const stale = deferredReply();
+      const priorMessage = 'No account was signed in during the probe.';
+      const catalog = integrationCheck('azure_standard', 'ok', 30);
+      const signedOutCheck = { ...catalog, account_status: 'not_signed_in', account_message: priorMessage };
+      const probe = vi.fn<Handler>().mockImplementationOnce(success(signedOutCheck))
+        .mockImplementationOnce(stale.handler).mockImplementation(success({
+          ...catalog, account_status: 'signed_in', account_message: 'Account verified.',
+        }));
+      let serverStatus: typeof azureDisconnected | typeof azureConnected = azureDisconnected;
+      const { checklist } = await openChecklist({
+        [statusRoute]: () => [200, serverStatus],
+        [loginRoute]: () => {
+          serverStatus = azureConnected;
+          return [200, serverStatus];
+        },
+        ['DELETE ' + azureBase + '/connection']: () => {
+          serverStatus = azureDisconnected;
+          return [204];
+        },
+        'POST /setup/test/azure_standard': probe,
+      });
+      const signIn = await fillLogin();
+      const azure = within(await checklist.findByRole('article', { name: 'Azure Standard' }));
+      const testConnection = azure.getByRole('button', { name: 'Test connection' });
+      fireEvent.click(testConnection);
+      expect(await azure.findByText(priorMessage)).toBeVisible();
+      await waitFor(() => expect(testConnection).toBeEnabled());
+      fireEvent.click(testConnection);
+      expect(stale.handler).toHaveBeenCalledTimes(1);
+      fireEvent.click(signIn);
+      expect(await azure.findByText('Azure Standard account: Signed in')).toBeVisible();
+      expect(azure.queryByText(priorMessage)).not.toBeInTheDocument();
+      await act(async () => stale.respond([200, signedOutCheck]));
+      expect(azure.getByText('Azure Standard account: Signed in')).toBeVisible();
+      expect(azure.queryByText(priorMessage)).not.toBeInTheDocument();
+
+      await waitFor(() => expect(testConnection).toBeEnabled());
+      fireEvent.click(testConnection);
+      expect(await azure.findByText('Azure Standard account (last live check): Signed in')).toBeVisible();
+      fireEvent.click(panel().getByRole('button', { name: disconnectName }));
+      expect(await azure.findByText('Azure Standard account: Not signed in')).toBeVisible();
+      expect(azure.queryByText('Account verified.')).not.toBeInTheDocument();
+      expect(azure.getByText('Catalog reachable')).toBeVisible();
     });
 
     it('starts disconnected and clears the password immediately on submit, then renders the returned connection', async () => {

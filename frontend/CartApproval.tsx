@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
-  api, ApiError, errorMessage, money, safeHttpsUrl, storeNames, unitMoney,
+  api, ApiError, errorMessage, money, safeAzureUrl, safeHttpsUrl, storeNames, unitMoney,
   type Item, type Product, type Recommendation,
 } from './api';
 import { suggestionUnavailableMessage } from './suggestionFeedback';
@@ -208,7 +208,8 @@ function DecisionCard({ item, result, busy, onFind, onApprove, onSkip, onRemove 
       <div className="products">{products.map((product) => {
         const recommendation = result.recommendations[rank(product)];
         const wholeFoods = product.provider === 'whole_foods';
-        const productUrl = wholeFoods || product.provider === 'azure_standard' ? safeHttpsUrl(product.product_url) : null;
+        const productUrl = product.provider === 'azure_standard' ? safeAzureUrl(product.product_url)
+          : wholeFoods ? safeHttpsUrl(product.product_url) : null;
         const store = storeNames[product.provider];
         return <div className="product-card" key={keyFor(product)}>
           <label className="product">
