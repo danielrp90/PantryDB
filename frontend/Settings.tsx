@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
-  api, ApiError, safeHttpsUrl, storeNames, type AiPreset, type GoogleTasksConfig, type GoogleTasksOAuthStart, type GoogleTasksRemoteList,
+  api, ApiError, safeHttpsUrl, storeNames, type AiPreset, type GoogleTasksConfig, type GoogleTasksImportKeepInput,
+  type GoogleTasksImportKeepResult, type GoogleTasksOAuthStart, type GoogleTasksRemoteList,
   type GoogleTasksRemoteListsResponse, type GoogleTasksSyncResult, type KeepConfig, type KeepLists,
   type KeepRemoteList, type KeepRemoteListsResponse, type LlmProvider, type Provider,
   type ProviderCheck, type RuntimeConfig, type SecretFieldState, type SetupCredentials, type SetupCredentialsUpdate, type SetupProvider, type SetupStatus,
@@ -43,8 +44,9 @@ type KeepListDiscovery =
   | { status: 'loading'; lists: KeepRemoteList[] }
   | { status: 'loaded'; lists: KeepRemoteList[] }
   | { status: 'error'; message: string };
-type TasksAction = 'connect' | 'disconnect' | 'load' | 'save' | 'sync' | 'retry';
+type TasksAction = 'connect' | 'disconnect' | 'load' | 'save' | 'sync' | 'retry' | 'import_keep';
 type TasksFeedback = { message: string; error?: boolean };
+type KeepTransferFeedback = { status: 'error'; message: string } | (GoogleTasksImportKeepResult & { removeRequested: boolean });
 
 function requestFailure(failure: unknown) {
   return failure instanceof ApiError && failure.status === 401
@@ -373,6 +375,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
   const [tasksConfigError, setTasksConfigError] = useState('');
   const [gmailConfigVersion, setGmailConfigVersion] = useState(0);
   const [tasksFeedback, setTasksFeedback] = useState<TasksFeedback>();
+  const [keepTransferFeedback, setKeepTransferFeedback] = useState<KeepTransferFeedback>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -394,6 +397,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
   const mounted = useRef(false);
   const running = useRef(false);
   const keepConfigVersion = useRef(0);
+  const keepTransferVersion = useRef(0);
   const tasksConfigVersion = useRef(0);
   const tasksHeading = useRef<HTMLHeadingElement>(null);
   const canLoadTasks = !tasksConfigError && tasks?.configured && tasks.connected;
@@ -610,25 +614,26 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
     tasksConfigVersion.current += 1;
     try {
       const config = await api<GoogleTasksConfig>('/sync/tasks/config');
+      if (!mounted.current) return;
       onLoaded?.();
       setTasks(config);
       setTasksConfigError('');
     } catch (failure) {
-      setTasksConfigError(tasksRequestFailure(failure));
+      if (mounted.current) setTasksConfigError(tasksRequestFailure(failure));
     }
   }
 
   function runTasks(action: TasksAction, work: () => Promise<void>) {
-    if (busy || tasksAction) return;
+    if (busy || tasksAction || running.current) return;
     setTasksAction(action);
     void run(async () => {
-      setTasksFeedback(undefined);
+      if (action !== 'import_keep') setTasksFeedback(undefined);
       try {
         await work();
       } catch (failure) {
-        setTasksFeedback({ message: tasksRequestFailure(failure), error: true });
+        if (mounted.current) setTasksFeedback({ message: tasksRequestFailure(failure), error: true });
       } finally {
-        setTasksAction(undefined);
+        if (mounted.current) setTasksAction(undefined);
       }
     });
   }
@@ -636,6 +641,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
   function connectTasks() {
     runTasks('connect', async () => {
       const { auth_url } = await api<GoogleTasksOAuthStart>('/sync/tasks/oauth/start');
+      if (!mounted.current) return;
       let destination: URL | undefined;
       try { destination = new URL(auth_url); }
       catch { destination = undefined; }
@@ -657,7 +663,9 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
 
   function disconnectTasks(button: HTMLButtonElement) {
     runTasks('disconnect', async () => {
+      invalidateKeepTransfer();
       await api('/sync/tasks/connection', 'DELETE');
+      if (!mounted.current) return;
       focusTasksHeadingIfActive(button);
       setTasks((current) => current && { ...current, connected: false, tasklist_id: null, tasklist_title: null, last_synced_at: null });
       setTasksLists(undefined);
@@ -671,6 +679,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
   function loadTasksLists() {
     runTasks('load', async () => {
       const { lists } = await api<GoogleTasksRemoteListsResponse>('/sync/tasks/lists');
+      if (!mounted.current) return;
       setTasksLists(lists);
       setTasksSelection((current) => lists.some((list) => list.id === current)
         ? current : lists.find((list) => list.id === tasks?.tasklist_id)?.id ?? '');
@@ -684,7 +693,9 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
       const value = await api<GoogleTasksConfig>('/sync/tasks/config', 'PUT', {
         tasklist_id: selectedTasksList.id, tasklist_title: selectedTasksList.title,
       });
+      if (!mounted.current) return;
       setTasks(value);
+      invalidateKeepTransfer();
       setTasksFeedback({ message: 'Google Tasks grocery list saved.' });
     });
   }
@@ -692,10 +703,40 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
   function syncTasks() {
     runTasks('sync', async () => {
       const result = await api<GoogleTasksSyncResult>('/sync/tasks/run', 'POST');
+      if (!mounted.current) return;
       const synced = result.status === 'synced';
       setTasks((current) => current && { ...current, last_synced_at: result.last_synced_at });
       setTasksFeedback({ message: result.message, error: !synced });
       await Promise.all([synced && refreshLists(), loadTasksConfig()]);
+    });
+  }
+
+  function invalidateKeepTransfer() {
+    keepTransferVersion.current += 1;
+    setKeepTransferFeedback(undefined);
+  }
+
+  function transferKeepToTasks(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const title = String(form.get('keep_list_title') ?? '').trim();
+    const removeRequested = form.has('remove_from_keep');
+    const input: GoogleTasksImportKeepInput = {
+      ...(title ? { keep_list_title: title } : {}),
+      remove_from_keep: removeRequested,
+    };
+    runTasks('import_keep', async () => {
+      const version = ++keepTransferVersion.current;
+      setKeepTransferFeedback(undefined);
+      try {
+        const result = await api<GoogleTasksImportKeepResult>('/sync/tasks/import-keep', 'POST', input);
+        if (mounted.current && version === keepTransferVersion.current) setKeepTransferFeedback({ ...result, removeRequested });
+      } catch (failure) {
+        if (mounted.current && version === keepTransferVersion.current) setKeepTransferFeedback({
+          status: 'error',
+          message: integrationRequestFailure(failure, [401, 403, 404, 409, 422, 502, 503]),
+        });
+      }
     });
   }
 
@@ -744,9 +785,12 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
     const lists = Object.fromEntries(['pantry', 'grocery', 'mains'].map((name) => [name, String(fields.get(name)).trim()])) as KeepLists;
     void run(async () => {
       try {
-        setKeep(await api<KeepConfig>('/sync/keep/config', 'PUT', lists));
+        const value = await api<KeepConfig>('/sync/keep/config', 'PUT', lists);
+        if (!mounted.current) return;
+        setKeep(value);
+        invalidateKeepTransfer();
       } catch (failure) {
-        setError(integrationRequestFailure(failure, [403, 422]));
+        if (mounted.current) setError(integrationRequestFailure(failure, [403, 422]));
         return;
       }
       setNotice('Google Keep list titles saved.');
@@ -821,6 +865,40 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
           {canSyncTasks && <div className="actions"><button aria-label="Sync now — Google Tasks"
             aria-disabled={busy} onClick={syncTasks}>Sync now</button></div>}
           {tasksAction === 'sync' && !tasksFeedback && <p className="muted" role="status">Syncing Google Tasks…</p>}
+          {canSyncTasks && keep && <section className="stack keep-transfer" aria-labelledby="keep-transfer-heading">
+            <h3 id="keep-transfer-heading">Transfer from Google Keep</h3>
+            {keep.configured ? <>
+              <p className="muted" id="keep-transfer-description">
+                Only unchecked items are transferred. If removal is enabled, items already in Google Tasks are also removed from Google Keep.
+              </p>
+              <form className="stack" onSubmit={transferKeepToTasks}>
+                <label>Keep checklist title (optional)
+                  <input name="keep_list_title" maxLength={200} placeholder={keep.lists.grocery || 'Grocery List'} onChange={invalidateKeepTransfer} />
+                </label>
+                <label className="keep-transfer-remove">
+                  <input name="remove_from_keep" type="checkbox" defaultChecked aria-describedby="keep-transfer-description" onChange={invalidateKeepTransfer} />
+                  Remove transferred items from Google Keep
+                </label>
+                <div className="actions"><button type="submit" aria-disabled={busy}>
+                  {tasksAction === 'import_keep' ? 'Transferring from Keep…' : 'Transfer Keep list to Tasks'}
+                </button></div>
+              </form>
+              {tasksAction === 'import_keep' && <p className="muted" role="status">Transferring items from Google Keep to Google Tasks…</p>}
+              {keepTransferFeedback && (keepTransferFeedback.status === 'transferred' ? <>
+                <p className="notice" role="status">{keepTransferFeedback.message}</p>
+                {keepTransferFeedback.transferred.length > 0 && <p>
+                  Transferred ({keepTransferFeedback.transferred.length}): {keepTransferFeedback.transferred.join(', ')}
+                </p>}
+                {keepTransferFeedback.skipped.length > 0 && <p>
+                  Already in Tasks ({keepTransferFeedback.skipped.length}): {keepTransferFeedback.skipped.join(', ')}
+                </p>}
+                {!keepTransferFeedback.removed_from_keep && (keepTransferFeedback.transferred.length > 0 || keepTransferFeedback.skipped.length > 0)
+                  && <p className="muted">Some or all of these items remain in Google Keep.
+                    {keepTransferFeedback.removeRequested && ' Review the checklist in Google Keep before retrying the transfer to the same Google Tasks list.'}
+                  </p>}
+              </> : <p className="notice error" role="alert">{keepTransferFeedback.message}</p>)}
+            </> : <p className="muted">Configure Google Keep in the Setup Checklist below before transferring.</p>}
+          </section>}
         </> : <div className="actions"><button disabled={!tasks.configured} aria-disabled={busy} onClick={connectTasks}>Connect Google Tasks</button></div>}
       </>}
     </section>

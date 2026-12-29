@@ -181,6 +181,17 @@ export type GoogleTasksOAuthStart = { auth_url: string; redirect_uri: string };
 export type GoogleTasksRemoteList = { id: string; title: string };
 export type GoogleTasksRemoteListsResponse = { lists: GoogleTasksRemoteList[] };
 export type GoogleTasksSyncResult = { status: 'synced' | 'not_configured'; message: string; last_synced_at: string | null };
+export type GoogleTasksImportKeepInput = { keep_list_title?: string | null; remove_from_keep?: boolean };
+export type GoogleTasksImportKeepResult = {
+  status: 'transferred' | 'not_configured';
+  message: string;
+  keep_list_title: string;
+  tasklist_id: string | null;
+  tasklist_title: string | null;
+  transferred: string[];
+  skipped: string[];
+  removed_from_keep: boolean;
+};
 
 export type GmailReceiptStatus = {
   configured: boolean;
