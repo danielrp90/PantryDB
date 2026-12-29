@@ -9,7 +9,10 @@ from time import monotonic, sleep
 
 from pydantic import TypeAdapter
 
-from .integrations import GKeepSyncClient, IntegrationUnavailable, KeepChecklist, KeepLists, KeepSyncSnapshot
+from .integrations import (
+    GKeepSyncClient, IntegrationUnavailable, KeepChecklist, KeepChecklistItem, KeepListNotFound, KeepLists,
+    KeepSyncSnapshot,
+)
 
 EXCHANGE_TIMEOUT = 15.0
 SYNC_TIMEOUT = 20.0
@@ -20,6 +23,8 @@ _WORKER_ENV = (
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
 )
 _CHECKLISTS = TypeAdapter(list[KeepChecklist])
+_LIST_ITEMS = TypeAdapter(list[KeepChecklistItem] | None)
+_CHECK_COUNT = TypeAdapter(int | None)
 
 
 def _run_worker(payload: dict, *, timeout: float = SYNC_TIMEOUT) -> bytes:
@@ -62,6 +67,25 @@ def run_keep_checklists(email: str, master_token: str) -> list[KeepChecklist]:
     return _CHECKLISTS.validate_json(_run_worker({
         "action": "checklists", "email": email, "master_token": master_token,
     }))
+
+
+def run_keep_list_items(email: str, master_token: str, list_title: str) -> list[KeepChecklistItem]:
+    items = _LIST_ITEMS.validate_json(_run_worker({
+        "action": "read_list", "email": email, "master_token": master_token, "list_title": list_title,
+    }))
+    if items is None:
+        raise KeepListNotFound("Google Keep checklist not found.")
+    return items
+
+
+def run_keep_check_items(email: str, master_token: str, list_title: str, item_ids: list[str]) -> int:
+    count = _CHECK_COUNT.validate_json(_run_worker({
+        "action": "check_items", "email": email, "master_token": master_token, "list_title": list_title,
+        "item_ids": item_ids,
+    }))
+    if count is None:
+        raise KeepListNotFound("Google Keep checklist not found.")
+    return count
 
 
 def _is_rate_limited(response, oauth_request: bool) -> bool:
@@ -107,9 +131,21 @@ def main():
         return
     # Both libraries create their own Sessions. Limit them only in this isolated worker.
     requests.Session.request = _bounded_request(requests.Session.request, monotonic() + SYNC_TIMEOUT, gpsoauth.AUTH_URL)
-    if payload.get("action") == "checklists":
+    action = payload.get("action")
+    if action == "checklists":
         checklists = GKeepSyncClient._checklists(payload["email"], payload["master_token"])
         sys.stdout.write(_CHECKLISTS.dump_json(checklists).decode())
+        return
+    if action in {"read_list", "check_items"}:
+        args = payload["email"], payload["master_token"], payload["list_title"]
+        try:
+            if action == "read_list":
+                output = _LIST_ITEMS.dump_json(GKeepSyncClient._read_list_items(*args))
+            else:
+                output = _CHECK_COUNT.dump_json(GKeepSyncClient._check_list_items(*args, payload["item_ids"]))
+        except KeepListNotFound:
+            output = b"null"
+        sys.stdout.write(output.decode())
         return
     snapshot = GKeepSyncClient._sync(
         payload["email"], payload["master_token"],

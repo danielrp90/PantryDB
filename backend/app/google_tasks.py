@@ -18,10 +18,10 @@ from sqlalchemy import select
 from .app_settings import MergedConfig, decrypt_value, encrypt_value, get_merged_config
 from .auth import CurrentUser
 from .db import DB, settings
-from .integrations import IntegrationUnavailable
+from .integrations import IntegrationUnavailable, KeepListNotFound, KeepListTitles, Name
 from .items import transfer
-from .keep import get_local_items
-from .models import GoogleTasksConnection, GroceryItem, PantryItem, User
+from .keep import KeepAdapter, get_local_items
+from .models import GoogleTasksConnection, GroceryItem, PantryItem, SyncState, User
 from .normalization import normalize
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -385,6 +385,22 @@ class TasksRunOut(BaseModel):
     last_synced_at: datetime | None = None
 
 
+class KeepToTasksIn(BaseModel):
+    keep_list_title: Name | None = None
+    remove_from_keep: bool = True
+
+
+class KeepToTasksOut(BaseModel):
+    status: Literal["transferred", "not_configured"]
+    message: str
+    keep_list_title: str
+    tasklist_id: str | None = None
+    tasklist_title: str | None = None
+    transferred: list[str] = Field(default_factory=list)
+    skipped: list[str] = Field(default_factory=list)
+    removed_from_keep: bool = False
+
+
 def redirect_uri(request: ApiRequest) -> str:
     url = request.url_for("tasks_oauth_callback")
     return str(url.replace(scheme="https") if settings.secure_cookies else url)
@@ -511,6 +527,75 @@ def read_lists(db: DB, user: CurrentUser):
             return TasklistsOut(lists=[Tasklist(id=entry["id"], title=entry["title"]) for entry in api.lists()])
     except IntegrationUnavailable:
         raise HTTPException(502, "Could not load Google Tasks lists. Try again or reconnect Google Tasks.") from None
+
+
+@router.post("/import-keep", response_model=KeepToTasksOut, summary="Import unchecked Google Keep items",
+             responses={404: {"description": "Google Keep checklist not found"},
+                        409: {"description": "No list selected or sync already running"},
+                        502: {"description": "Google Keep or Google Tasks request failed"}})
+def import_keep(payload: KeepToTasksIn, db: DB, user: CurrentUser, adapter: KeepAdapter) -> KeepToTasksOut:
+    user_id, email = user.id, user.email
+    with exclusive_sync(user_id):
+        config = get_merged_config(db)
+        connection = db.get(GoogleTasksConnection, user_id)
+        state = db.get(SyncState, user_id)
+        list_title = payload.keep_list_title or (state.lists.get("grocery") if state else None)
+        list_title = list_title or KeepListTitles().grocery
+        refresh_token = stored_token(connection)
+        tasklist_id = connection.tasklist_id if connection else None
+        tasklist_title = connection.tasklist_title if connection else None
+        db.rollback()
+
+        details = {"keep_list_title": list_title, "tasklist_id": tasklist_id, "tasklist_title": tasklist_title}
+        if not config.is_provider_configured("google_tasks") or not refresh_token:
+            return KeepToTasksOut(status="not_configured", message="Google Tasks is not connected for this account.",
+                                  **details)
+        if not adapter.is_configured(email):
+            return KeepToTasksOut(status="not_configured", message="Google Keep is not configured for this account.",
+                                  **details)
+        if not tasklist_id:
+            raise HTTPException(409, "Choose a Google Tasks list in Settings before importing.")
+
+        try:
+            items = adapter.read_list_items(email, list_title)
+        except KeepListNotFound:
+            raise HTTPException(404, "Google Keep checklist not found.") from None
+        except IntegrationUnavailable:
+            raise HTTPException(502, "Could not load Google Keep checklist items. Try again or check Settings.") from None
+        if not items:
+            return KeepToTasksOut(status="transferred", message="No unchecked items to import from Google Keep.",
+                                  **details)
+
+        result = KeepToTasksOut(status="transferred", message="Google Keep import completed.", **details)
+        checked_ids = []
+        try:
+            with tasks_api(config, refresh_token) as api:
+                active = {
+                    normalize(task["title"]) for task in api.tasks(tasklist_id)
+                    if not task.get("deleted") and task.get("status") != "completed"
+                }
+                for item in items:
+                    key = normalize(item.text)
+                    if key in active:
+                        result.skipped.append(item.text)
+                    else:
+                        api.insert(tasklist_id, item.text)
+                        active.add(key)
+                        result.transferred.append(item.text)
+                    checked_ids.append(item.id)
+        except IntegrationUnavailable:
+            raise HTTPException(502, "Google Tasks import failed. Try again or reconnect Google Tasks.") from None
+
+        if payload.remove_from_keep and checked_ids:
+            try:
+                adapter.check_list_items(email, list_title, checked_ids)
+                result.removed_from_keep = True
+            except IntegrationUnavailable:
+                result.message = (
+                    "Items are in Google Tasks, but could not be checked off in Google Keep. "
+                    "Retry the import to check them off without adding duplicate open tasks."
+                )
+        return result
 
 
 @router.post("/run", response_model=TasksRunOut, summary="Sync the selected Google Tasks list",

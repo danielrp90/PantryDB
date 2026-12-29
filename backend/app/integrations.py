@@ -21,6 +21,7 @@ from pydantic import (
 from .normalization import normalize
 
 if TYPE_CHECKING:
+    from gkeepapi import Keep
     from gkeepapi.node import List, ListItem, TopLevelNode
 
     from .app_settings import MergedConfig
@@ -57,6 +58,10 @@ Category = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1,
 
 class IntegrationUnavailable(Exception):
     """The adapter could not complete the request; do not expose upstream details."""
+
+
+class KeepListNotFound(IntegrationUnavailable):
+    """The requested Google Keep checklist does not exist."""
 
 
 class ProductMatch(BaseModel):
@@ -135,6 +140,11 @@ class KeepChecklist(BaseModel):
     title: Name
 
 
+class KeepChecklistItem(BaseModel):
+    id: str
+    text: str
+
+
 class KeepSyncResult(BaseModel):
     status: Literal["not_configured", "synced"]
     message: str
@@ -180,6 +190,10 @@ class KeepSyncClient(Protocol):
     def is_configured(self, user_email: str) -> bool: ...
 
     def checklists(self, user_email: str) -> list[KeepChecklist]: ...
+
+    def read_list_items(self, user_email: str, list_title: str) -> list[KeepChecklistItem]: ...
+
+    def check_list_items(self, user_email: str, list_title: str, item_ids: list[str]) -> int: ...
 
     def sync(
         self, user_email: str, lists: KeepLists, snapshot: KeepSyncSnapshot,
@@ -269,6 +283,30 @@ class GKeepSyncClient:
         except Exception:
             raise IntegrationUnavailable("Google Keep lists could not be loaded.") from None
 
+    def read_list_items(self, user_email: str, list_title: str) -> list[KeepChecklistItem]:
+        if not self.is_configured(user_email):
+            raise IntegrationUnavailable("Google Keep is not configured.")
+        try:
+            from .keep_worker import run_keep_list_items
+
+            return run_keep_list_items(self.config.keep_email, self.config.keep_master_token, list_title)
+        except KeepListNotFound:
+            raise
+        except Exception:
+            raise IntegrationUnavailable("Google Keep checklist items could not be loaded.") from None
+
+    def check_list_items(self, user_email: str, list_title: str, item_ids: list[str]) -> int:
+        if not self.is_configured(user_email):
+            raise IntegrationUnavailable("Google Keep is not configured.")
+        try:
+            from .keep_worker import run_keep_check_items
+
+            return run_keep_check_items(self.config.keep_email, self.config.keep_master_token, list_title, item_ids)
+        except KeepListNotFound:
+            raise
+        except Exception:
+            raise IntegrationUnavailable("Google Keep checklist items could not be checked off.") from None
+
     def sync(
         self, user_email: str, lists: KeepLists, snapshot: KeepSyncSnapshot,
     ) -> KeepSyncResult:
@@ -301,6 +339,50 @@ class GKeepSyncClient:
             (entry for entry in found if counts[entry.title.casefold()] == 1),
             key=lambda entry: entry.title.casefold(),
         )
+
+    @staticmethod
+    def _open_list(email: str, master_token: str, list_title: str) -> tuple[Keep, List]:
+        import gkeepapi
+
+        keep = gkeepapi.Keep()
+        keep.authenticate(email, master_token)
+        title = list_title.strip().casefold()
+        matches = [
+            note for note in keep.all()
+            if isinstance(note, gkeepapi.node.List)
+            and not (note.trashed or note.deleted or note.archived)
+            and note.title.strip().casefold() == title
+        ]
+        if not matches:
+            raise KeepListNotFound("Google Keep checklist not found.")
+        if len(matches) > 1:
+            raise IntegrationUnavailable("More than one Google Keep list has a configured title.")
+        return keep, matches[0]
+
+    @classmethod
+    def _read_list_items(cls, email: str, master_token: str, list_title: str) -> list[KeepChecklistItem]:
+        _, note = cls._open_list(email, master_token, list_title)
+        return [
+            KeepChecklistItem(id=item.id, text=text)
+            for item in note.items
+            if not (item.checked or item.trashed or item.deleted)
+            and 0 < len(text := item.text.strip()) <= 200
+        ]
+
+    @classmethod
+    def _check_list_items(cls, email: str, master_token: str, list_title: str, item_ids: list[str]) -> int:
+        if not item_ids:
+            return 0
+        keep, note = cls._open_list(email, master_token, list_title)
+        ids = set(item_ids)
+        checked = 0
+        for item in note.items:
+            if item.id in ids and not (item.checked or item.trashed or item.deleted):
+                item.checked = True
+                checked += 1
+        if checked:
+            keep.sync()
+        return checked
 
     @classmethod
     def _sync(cls, email: str, master_token: str, lists: KeepLists, snapshot: KeepSyncSnapshot) -> KeepSyncSnapshot:
