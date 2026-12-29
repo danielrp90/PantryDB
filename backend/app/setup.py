@@ -18,7 +18,7 @@ from .db import DB, database_available, settings
 from .integrations import IntegrationUnavailable, ProviderName
 from .keep_worker import run_keep_exchange
 from .llm_provider import HOSTED_PROVIDERS, VISION_PRESETS, valid_llm_base_url
-from .models import AppSetting, User
+from .models import User
 
 router = APIRouter(tags=["Setup"])
 PROVIDERS = get_args(SetupProviderName)
@@ -326,9 +326,6 @@ def update_credentials(payload: CredentialsIn, db: DB, user: CurrentUser):
         if (provider in HOSTED_PROVIDERS or not provider) and updates.get("ollama_enabled") is not True:
             updates["ollama_enabled"] = False
         provider_changed = provider != config.llm_provider
-    elif updates.get("ollama_enabled") is True and config.llm_provider != "ollama":
-        stored_provider = db.scalar(select(AppSetting.value).where(AppSetting.key == "llm_provider"))
-        provider_changed = (stored_provider or "").strip().lower() not in HOSTED_PROVIDERS
     if provider_changed:
         for key in ("llm_base_url", "llm_model", "llm_api_key"):
             updates.setdefault(key, "")

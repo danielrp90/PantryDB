@@ -160,9 +160,10 @@ def get_merged_config(db: Session | None = None, *, allow_unavailable: bool = Fa
     legacy_ollama = "ollama_enabled" in rows and "llm_provider" not in rows
     if legacy_ollama or llm_provider not in HOSTED_PROVIDERS:
         llm_provider = "ollama" if ollama_enabled else ("" if llm_provider == "ollama" else llm_provider)
+    use_stored_llm_values = not (legacy_ollama and ollama_enabled and env_provider != "ollama")
 
     def llm_value(key: str) -> str:
-        stored = rows.get(f"llm_{key}")
+        stored = rows.get(f"llm_{key}") if use_stored_llm_values else None
         if stored or (key == "api_key" and stored is not None):
             return stored.strip()
         if llm_provider == "ollama" and key != "api_key":

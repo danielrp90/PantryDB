@@ -523,7 +523,9 @@ def test_saved_legacy_ollama_toggle_takes_precedence_over_hosted_env(signed_in, 
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama:11434")
     monkeypatch.delenv("OLLAMA_MODEL", raising=False)
 
-    assert signed_in.get(CREDENTIALS).raise_for_status().json()["llm_provider"] == "gemini"
+    initial = signed_in.get(CREDENTIALS).raise_for_status().json()
+    assert initial["llm_provider"] == "gemini"
+    assert initial["llm_api_key"]["configured"]
     data = signed_in.put(CREDENTIALS, json={"ollama_enabled": True}).raise_for_status().json()
     assert data["llm_provider"] == "ollama"
     assert data["llm_base_url"] == "http://ollama:11434"
@@ -531,13 +533,19 @@ def test_saved_legacy_ollama_toggle_takes_precedence_over_hosted_env(signed_in, 
     assert data["llm_api_key"] == {"configured": False, "hint": None}
     assert data["toggles"]["ollama"] and data["toggles"]["ai_vision"]
 
+    restored = signed_in.put(CREDENTIALS, json={"ollama_enabled": False}).raise_for_status().json()
+    assert restored["llm_provider"] == "gemini"
+    assert restored["llm_api_key"] == initial["llm_api_key"]
+    with contextmanager(app.dependency_overrides[get_db])() as session:
+        assert session.get(AppSetting, "llm_api_key") is None
+
     data = signed_in.put(CREDENTIALS, json={"llm_provider": "gemini", "llm_api_key": "test-saved-key",
                                             "ollama_enabled": True}).raise_for_status().json()
     assert data["llm_provider"] == "gemini"
     assert data["toggles"]["ollama"] and data["toggles"]["ai_vision"]
 
 
-def test_legacy_ollama_toggle_clears_overrides_only_when_provider_changes(signed_in, monkeypatch):
+def test_legacy_ollama_toggle_ignores_but_preserves_saved_hosted_overrides(signed_in, monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "gemini")
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama:11434")
     monkeypatch.setenv("OLLAMA_MODEL", "gemma3:4b")
@@ -557,14 +565,32 @@ def test_legacy_ollama_toggle_clears_overrides_only_when_provider_changes(signed
     assert status["llm_base_url"] == "http://ollama:11434"
     assert status["llm_model"] == "gemma3:4b"
     assert status["llm_api_key"] == {"configured": False, "hint": None}
-    with contextmanager(app.dependency_overrides[get_db])() as session:
-        assert all(session.get(AppSetting, key).value == "" for key in overrides)
+    restored = signed_in.put(CREDENTIALS, json={"ollama_enabled": False}).raise_for_status().json()
+    assert restored["llm_provider"] == "gemini"
+    assert restored["llm_base_url"] == overrides["llm_base_url"]
+    assert restored["llm_model"] == overrides["llm_model"]
+    assert restored["llm_api_key"]["configured"]
 
     status = signed_in.put(CREDENTIALS, json={"llm_provider": "gemini", **overrides}).raise_for_status().json()
     assert status["llm_provider"] == "gemini"
     reenabled = signed_in.put(CREDENTIALS, json={"ollama_enabled": True}).raise_for_status().json()
     assert reenabled["llm_provider"] == "gemini"
     assert all(reenabled[key] == status[key] for key in overrides)
+
+
+def test_toggling_saved_ollama_preserves_custom_credentials(signed_in):
+    custom = {
+        "llm_provider": "ollama", "ollama_enabled": True,
+        "llm_base_url": "http://ollama.custom.test:11434", "llm_model": "custom-model",
+        "llm_api_key": "test-local-key",
+    }
+    configured = signed_in.put(CREDENTIALS, json=custom).raise_for_status().json()
+    assert configured["llm_api_key"]["configured"]
+    disabled = signed_in.put(CREDENTIALS, json={"ollama_enabled": False}).raise_for_status().json()
+    assert disabled["llm_provider"] == ""
+    restored = signed_in.put(CREDENTIALS, json={"ollama_enabled": True}).raise_for_status().json()
+    assert restored["llm_provider"] == "ollama"
+    assert all(restored[key] == configured[key] for key in ("llm_base_url", "llm_model", "llm_api_key"))
 
 
 def test_ai_vision_credentials_encrypted_masked_and_reset_on_switch(signed_in, monkeypatch):
