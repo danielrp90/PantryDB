@@ -24,7 +24,7 @@ _WORKER_ENV = (
 )
 _CHECKLISTS = TypeAdapter(list[KeepChecklist])
 _LIST_ITEMS = TypeAdapter(list[KeepChecklistItem] | None)
-_CHECK_COUNT = TypeAdapter(int | None)
+_REMOVED_COUNT = TypeAdapter(int | None)
 
 
 def _run_worker(payload: dict, *, timeout: float = SYNC_TIMEOUT) -> bytes:
@@ -78,9 +78,9 @@ def run_keep_list_items(email: str, master_token: str, list_title: str) -> list[
     return items
 
 
-def run_keep_check_items(email: str, master_token: str, list_title: str, item_ids: list[str]) -> int:
-    count = _CHECK_COUNT.validate_json(_run_worker({
-        "action": "check_items", "email": email, "master_token": master_token, "list_title": list_title,
+def run_keep_remove_items(email: str, master_token: str, list_title: str, item_ids: list[str]) -> int:
+    count = _REMOVED_COUNT.validate_json(_run_worker({
+        "action": "remove_items", "email": email, "master_token": master_token, "list_title": list_title,
         "item_ids": item_ids,
     }))
     if count is None:
@@ -136,13 +136,13 @@ def main():
         checklists = GKeepSyncClient._checklists(payload["email"], payload["master_token"])
         sys.stdout.write(_CHECKLISTS.dump_json(checklists).decode())
         return
-    if action in {"read_list", "check_items"}:
+    if action in {"read_list", "remove_items"}:
         args = payload["email"], payload["master_token"], payload["list_title"]
         try:
             if action == "read_list":
                 output = _LIST_ITEMS.dump_json(GKeepSyncClient._read_list_items(*args))
             else:
-                output = _CHECK_COUNT.dump_json(GKeepSyncClient._check_list_items(*args, payload["item_ids"]))
+                output = _REMOVED_COUNT.dump_json(GKeepSyncClient._remove_list_items(*args, payload["item_ids"]))
         except KeepListNotFound:
             output = b"null"
         sys.stdout.write(output.decode())

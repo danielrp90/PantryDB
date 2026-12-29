@@ -22,16 +22,16 @@ def keep_adapter(monkeypatch):
     monkeypatch.setenv("KEEP_MASTER_TOKEN", TOKEN)
     monkeypatch.setenv("KEEP_ENABLED", "true")
     read = Mock(return_value=[])
-    check = Mock(return_value=1)
+    remove = Mock(return_value=1)
     monkeypatch.setattr(keep_worker, "run_keep_list_items", read)
-    monkeypatch.setattr(keep_worker, "run_keep_check_items", check)
-    return read, check
+    monkeypatch.setattr(keep_worker, "run_keep_remove_items", remove)
+    return read, remove
 
 
 def test_moves_unchecked_items_without_duplicating_open_tasks(
     connected, google, keep_adapter, observed_db_sessions,
 ):
-    read, check = keep_adapter
+    read, remove = keep_adapter
     google.add("open", "Green   Beans")
     google.add("done", "Rice", status="completed")
     google.add("deleted", "Milk", deleted=True)
@@ -49,13 +49,13 @@ def test_moves_unchecked_items_without_duplicating_open_tasks(
         assert_no_transaction()
         return items
 
-    def check_items(*_):
+    def remove_items(*_):
         assert_no_transaction()
         assert google.titles() == ["Green   Beans", "Milk", "Rice"]
         return len(items)
 
     read.side_effect = read_items
-    check.side_effect = check_items
+    remove.side_effect = remove_items
     google.during_fetch = assert_no_transaction
     response = connected.post(IMPORT, json={"keep_list_title": "  My Grocery List  "})
     assert response.status_code == 200, response.text
@@ -70,11 +70,11 @@ def test_moves_unchecked_items_without_duplicating_open_tasks(
         "removed_from_keep": True,
     }
     read.assert_called_once_with(EMAIL, TOKEN, "My Grocery List")
-    check.assert_called_once_with(EMAIL, TOKEN, "My Grocery List", [item.id for item in items])
+    remove.assert_called_once_with(EMAIL, TOKEN, "My Grocery List", [item.id for item in items])
 
 
-def test_copies_without_checking_keep(connected, google, keep_adapter):
-    read, check = keep_adapter
+def test_copies_without_removing_keep(connected, google, keep_adapter):
+    read, remove = keep_adapter
     connected.put("/api/sync/keep/config", json={
         "pantry": "Pantry List", "grocery": "Assistant groceries", "mains": "MealPlannerMains",
     }).raise_for_status()
@@ -84,11 +84,11 @@ def test_copies_without_checking_keep(connected, google, keep_adapter):
     assert data["transferred"] == google.titles() == ["Rice"]
     assert data["removed_from_keep"] is False
     read.assert_called_once_with(EMAIL, TOKEN, "Assistant groceries")
-    check.assert_not_called()
+    remove.assert_not_called()
 
 
 def test_empty_default_checklist_does_not_contact_tasks(connected, google, keep_adapter):
-    read, check = keep_adapter
+    read, remove = keep_adapter
     google.requests.clear()
     data = connected.post(IMPORT, json={}).raise_for_status().json()
     assert data["status"] == "transferred"
@@ -98,44 +98,44 @@ def test_empty_default_checklist_does_not_contact_tasks(connected, google, keep_
     assert data["removed_from_keep"] is False
     assert google.requests == []
     read.assert_called_once_with(EMAIL, TOKEN, "Grocery List")
-    check.assert_not_called()
+    remove.assert_not_called()
 
 
 def test_not_configured_when_tasks_are_not_connected(user, keep_adapter):
-    read, check = keep_adapter
+    read, remove = keep_adapter
     data = user.post(IMPORT, json={}).raise_for_status().json()
     assert data["status"] == "not_configured"
     assert data["message"] == "Google Tasks is not connected for this account."
     read.assert_not_called()
-    check.assert_not_called()
+    remove.assert_not_called()
 
 
 def test_not_configured_when_keep_belongs_to_another_account(connected, keep_adapter, monkeypatch):
-    read, check = keep_adapter
+    read, remove = keep_adapter
     monkeypatch.setenv("KEEP_EMAIL", "other@example.test")
     data = connected.post(IMPORT, json={}).raise_for_status().json()
     assert data["status"] == "not_configured"
     assert data["message"] == "Google Keep is not configured for this account."
     read.assert_not_called()
-    check.assert_not_called()
+    remove.assert_not_called()
 
 
 def test_requires_selected_tasks_list(user, keep_adapter):
-    read, check = keep_adapter
+    read, remove = keep_adapter
     assert callback(user, state=start_state(user), code="auth-code").status_code == 303
     response = user.post(IMPORT, json={})
     assert response.status_code == 409
     assert response.json()["detail"] == "Choose a Google Tasks list in Settings before importing."
     read.assert_not_called()
-    check.assert_not_called()
+    remove.assert_not_called()
 
 
 @pytest.mark.parametrize("title", ["", " \t ", "a" * 201])
 def test_rejects_invalid_checklist_title(connected, keep_adapter, title):
-    read, check = keep_adapter
+    read, remove = keep_adapter
     assert connected.post(IMPORT, json={"keep_list_title": title}).status_code == 422
     read.assert_not_called()
-    check.assert_not_called()
+    remove.assert_not_called()
 
 
 @pytest.mark.parametrize(("error", "status", "detail"), [
@@ -143,38 +143,38 @@ def test_rejects_invalid_checklist_title(connected, keep_adapter, title):
     (IntegrationUnavailable, 502, "Could not load Google Keep checklist items. Try again or check Settings."),
 ])
 def test_reports_keep_read_error(connected, google, keep_adapter, error, status, detail):
-    read, check = keep_adapter
+    read, remove = keep_adapter
     read.side_effect = error("private upstream detail")
     google.requests.clear()
     response = connected.post(IMPORT, json={})
     assert response.status_code == status
     assert response.json() == {"detail": detail}
     assert google.requests == []
-    check.assert_not_called()
+    remove.assert_not_called()
 
 
 def test_tasks_failure_leaves_keep_untouched(connected, google, keep_adapter):
-    read, check = keep_adapter
+    read, remove = keep_adapter
     read.return_value = [KeepChecklistItem(id="rice", text="Rice")]
     google.fail = lambda request: request.method == "POST" and request.url.host == "tasks.googleapis.com"
     response = connected.post(IMPORT, json={})
     assert response.status_code == 502
     assert response.json()["detail"].startswith("Google Tasks import failed.")
-    check.assert_not_called()
+    remove.assert_not_called()
 
 
-def test_keep_check_failure_can_be_retried_without_duplicate_tasks(connected, google, keep_adapter):
-    read, check = keep_adapter
+def test_keep_removal_failure_can_be_retried_without_duplicate_tasks(connected, google, keep_adapter):
+    read, remove = keep_adapter
     read.return_value = [KeepChecklistItem(id="rice", text="Rice")]
-    check.side_effect = RuntimeError("private upstream detail")
+    remove.side_effect = RuntimeError("private upstream detail")
     data = connected.post(IMPORT, json={}).raise_for_status().json()
     assert data["status"] == "transferred"
     assert data["transferred"] == ["Rice"]
     assert data["removed_from_keep"] is False
-    assert "could not be checked off in Google Keep" in data["message"]
+    assert "could not be removed from Google Keep" in data["message"]
     assert "private upstream detail" not in data["message"]
 
-    check.side_effect = None
+    remove.side_effect = None
     retry = connected.post(IMPORT, json={}).raise_for_status().json()
     assert retry["transferred"] == []
     assert retry["skipped"] == ["Rice"]
@@ -230,7 +230,7 @@ def test_read_checklist_only_returns_eligible_items(keep_note):
     keep.sync.assert_not_called()
 
 
-def test_checklist_updates_only_requested_unchecked_items(keep_note):
+def test_checklist_removes_only_requested_unchecked_items(keep_note):
     keep, note = keep_note
     rice = note.add("Rice")
     milk = note.add("Milk")
@@ -239,12 +239,34 @@ def test_checklist_updates_only_requested_unchecked_items(keep_note):
     trashed.trash()
     ids = [rice.id, rice.id, done.id, trashed.id, "missing"]
 
-    assert GKeepSyncClient._check_list_items(EMAIL, TOKEN, "Grocery List", ids) == 1
-    assert rice.checked and done.checked
+    assert GKeepSyncClient._remove_list_items(EMAIL, TOKEN, "Grocery List", ids) == 1
+    assert rice.deleted and not rice.checked
+    assert done.checked and not done.deleted
+    assert not milk.deleted and not trashed.deleted
+    assert rice not in note.items
     assert not milk.checked and not trashed.checked
-    assert GKeepSyncClient._check_list_items(EMAIL, TOKEN, "Grocery List", ids) == 0
-    assert GKeepSyncClient._check_list_items(EMAIL, TOKEN, "Grocery List", []) == 0
+    assert GKeepSyncClient._remove_list_items(EMAIL, TOKEN, "Grocery List", ids) == 0
+    assert GKeepSyncClient._remove_list_items(EMAIL, TOKEN, "Grocery List", []) == 0
     keep.sync.assert_called_once_with()
+
+
+def test_removal_sync_sends_unchecked_tombstone(monkeypatch):
+    keep = gkeepapi.Keep()
+    note = keep.createList("Grocery List")
+    rice = note.add("Rice")
+    for node in keep._findDirtyNodes():
+        node.save()
+    changes = Mock(return_value={"toVersion": "test", "truncated": False})
+    monkeypatch.setattr(keep._keep_api, "changes", changes)
+    monkeypatch.setattr(keep, "authenticate", Mock())
+    monkeypatch.setattr(gkeepapi, "Keep", Mock(return_value=keep))
+
+    assert GKeepSyncClient._remove_list_items(EMAIL, TOKEN, "Grocery List", [rice.id]) == 1
+
+    changes.assert_called_once()
+    sent = next(node for node in changes.call_args.kwargs["nodes"] if node["id"] == rice.id)
+    assert sent["timestamps"]["deleted"] != "1970-01-01T00:00:00.000Z"
+    assert sent["checked"] is False
 
 
 def test_ambiguous_keep_title_is_unavailable(keep_note):
@@ -256,7 +278,7 @@ def test_ambiguous_keep_title_is_unavailable(keep_note):
         GKeepSyncClient._read_list_items(EMAIL, TOKEN, "Grocery List")
 
 
-def test_worker_round_trips_read_check_and_missing_list(keep_note, monkeypatch, capsys):
+def test_worker_round_trips_read_remove_and_missing_list(keep_note, monkeypatch, capsys):
     keep, note = keep_note
     rice = note.add("Rice")
 
@@ -274,10 +296,10 @@ def test_worker_round_trips_read_check_and_missing_list(keep_note, monkeypatch, 
     assert keep_worker.run_keep_list_items(EMAIL, TOKEN, "Grocery List") == [
         KeepChecklistItem(id=rice.id, text="Rice"),
     ]
-    assert keep_worker.run_keep_check_items(EMAIL, TOKEN, "Grocery List", [rice.id]) == 1
+    assert keep_worker.run_keep_remove_items(EMAIL, TOKEN, "Grocery List", [rice.id]) == 1
     assert keep_worker.run_keep_list_items(EMAIL, TOKEN, "Grocery List") == []
     with pytest.raises(KeepListNotFound):
         keep_worker.run_keep_list_items(EMAIL, TOKEN, "Missing")
     with pytest.raises(KeepListNotFound):
-        keep_worker.run_keep_check_items(EMAIL, TOKEN, "Missing", [rice.id])
+        keep_worker.run_keep_remove_items(EMAIL, TOKEN, "Missing", [rice.id])
     keep.sync.assert_called_once_with()

@@ -193,7 +193,7 @@ class KeepSyncClient(Protocol):
 
     def read_list_items(self, user_email: str, list_title: str) -> list[KeepChecklistItem]: ...
 
-    def check_list_items(self, user_email: str, list_title: str, item_ids: list[str]) -> int: ...
+    def remove_list_items(self, user_email: str, list_title: str, item_ids: list[str]) -> int: ...
 
     def sync(
         self, user_email: str, lists: KeepLists, snapshot: KeepSyncSnapshot,
@@ -295,17 +295,17 @@ class GKeepSyncClient:
         except Exception:
             raise IntegrationUnavailable("Google Keep checklist items could not be loaded.") from None
 
-    def check_list_items(self, user_email: str, list_title: str, item_ids: list[str]) -> int:
+    def remove_list_items(self, user_email: str, list_title: str, item_ids: list[str]) -> int:
         if not self.is_configured(user_email):
             raise IntegrationUnavailable("Google Keep is not configured.")
         try:
-            from .keep_worker import run_keep_check_items
+            from .keep_worker import run_keep_remove_items
 
-            return run_keep_check_items(self.config.keep_email, self.config.keep_master_token, list_title, item_ids)
+            return run_keep_remove_items(self.config.keep_email, self.config.keep_master_token, list_title, item_ids)
         except KeepListNotFound:
             raise
         except Exception:
-            raise IntegrationUnavailable("Google Keep checklist items could not be checked off.") from None
+            raise IntegrationUnavailable("Google Keep checklist items could not be removed.") from None
 
     def sync(
         self, user_email: str, lists: KeepLists, snapshot: KeepSyncSnapshot,
@@ -370,19 +370,19 @@ class GKeepSyncClient:
         ]
 
     @classmethod
-    def _check_list_items(cls, email: str, master_token: str, list_title: str, item_ids: list[str]) -> int:
+    def _remove_list_items(cls, email: str, master_token: str, list_title: str, item_ids: list[str]) -> int:
         if not item_ids:
             return 0
         keep, note = cls._open_list(email, master_token, list_title)
         ids = set(item_ids)
-        checked = 0
+        removed = 0
         for item in note.items:
             if item.id in ids and not (item.checked or item.trashed or item.deleted):
-                item.checked = True
-                checked += 1
-        if checked:
+                item.delete()
+                removed += 1
+        if removed:
             keep.sync()
-        return checked
+        return removed
 
     @classmethod
     def _sync(cls, email: str, master_token: str, lists: KeepLists, snapshot: KeepSyncSnapshot) -> KeepSyncSnapshot:
