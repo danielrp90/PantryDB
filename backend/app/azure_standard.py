@@ -30,12 +30,13 @@ API_URL = "https://api.azurestandard.com"
 TIMEOUT = 10.0
 SYNC_DEADLINE_SECONDS = 90.0
 PAGE_SIZE = 100
+ORDER_LINE_PAGE_SIZE = 250
 MAX_PAGES = 20
 MAX_ORDER_LINE_FETCHES = 200
 MAX_QUANTITY = Decimal("999999999.999")
 MAX_PRICE = Decimal("9999999999.99")
 FULFILLED_ORDER_STATUSES = frozenset({
-    "shipped", "delivered", "completed", "complete", "fulfilled",
+    "shipped", "delivered", "delivered-to-drop", "delivered-to-home", "completed", "complete", "fulfilled",
     "invoiced", "closed", "picked_up", "picked up", "received",
 })
 FULFILLED_LINE_STATUSES = FULFILLED_ORDER_STATUSES
@@ -499,11 +500,8 @@ def parse_order_lines(order_id: str, lines: list[dict]) -> tuple[list[ParsedOrde
         if quantity is None or quantity <= 0:
             continue
 
-        product = _mapping(
-            line.get("packaged-product")
-            or line.get("packaged_product")
-            or line.get("product")
-        )
+        packaged_product = line.get("packaged-product")
+        product = _mapping(packaged_product) or _mapping(line.get("packaged_product") or line.get("product"))
         packaging = _mapping(line.get("packaging") or product.get("packaging"))
 
         provider_product_id = None
@@ -513,6 +511,7 @@ def parse_order_lines(order_id: str, lines: list[dict]) -> tuple[list[ParsedOrde
             line.get("product_code"),
             line.get("packaged-product-code"),
             line.get("sku"),
+            packaged_product if isinstance(packaged_product, str) else None,
             product.get("code"),
             packaging.get("code"),
         ):
@@ -667,35 +666,45 @@ def fetch_order_history(
                     if raw_lines is None:
                         if oid in known:
                             continue
-                        if line_fetches >= MAX_ORDER_LINE_FETCHES:
-                            truncated = True
-                            if order_offset >= start_offset and first_unprocessed_resumed_offset is None:
-                                first_unprocessed_resumed_offset = order_offset
-                            continue
-                        req_timeout = _remaining_timeout(deadline)
-                        if req_timeout is None:
-                            truncated = True
-                            if order_offset >= start_offset and first_unprocessed_resumed_offset is None:
-                                first_unprocessed_resumed_offset = order_offset
-                            continue
-                        line_fetches += 1
-                        try:
-                            line_response = _get_with_deadline(
-                                client, "/order-lines", params={"filter-order": oid}, deadline=deadline,
-                            )
-                        except TimeoutException:
-                            if req_timeout < TIMEOUT or time.monotonic() >= deadline:
+                        raw_lines = []
+                        previous_page: list[dict] | None = None
+                        line_start = 0
+                        while True:
+                            req_timeout = _remaining_timeout(deadline)
+                            if req_timeout is None or line_fetches >= MAX_ORDER_LINE_FETCHES:
+                                line_fetch_missing = True
                                 truncated = True
                                 if order_offset >= start_offset and first_unprocessed_resumed_offset is None:
                                     first_unprocessed_resumed_offset = order_offset
-                                continue
-                            raise
-                        _reconcile_set_cookies(client, line_response)
-                        if line_response.status_code == 404:
-                            raw_lines = []
-                            line_fetch_missing = True
-                        else:
-                            raw_lines = _extract_line_list(_check_auth_response(line_response))
+                                break
+                            line_fetches += 1
+                            try:
+                                line_response = _get_with_deadline(
+                                    client, "/order-lines",
+                                    params={"order": oid, "limit": ORDER_LINE_PAGE_SIZE, "start": line_start},
+                                    deadline=deadline,
+                                )
+                            except TimeoutException:
+                                if req_timeout >= TIMEOUT and time.monotonic() < deadline:
+                                    raise
+                                line_fetch_missing = True
+                                truncated = True
+                                if order_offset >= start_offset and first_unprocessed_resumed_offset is None:
+                                    first_unprocessed_resumed_offset = order_offset
+                                break
+                            _reconcile_set_cookies(client, line_response)
+                            if line_response.status_code == 404:
+                                line_fetch_missing = True
+                                break
+                            page = _extract_line_list(_check_auth_response(line_response))
+                            if not page:
+                                break
+                            if page == previous_page:
+                                line_fetch_missing = True
+                                break
+                            raw_lines.extend(page)
+                            previous_page = page
+                            line_start += len(page)
                     order_lines, has_unfulfilled = parse_order_lines(oid, raw_lines)
                     parsed_lines.extend(order_lines)
                     if not has_unfulfilled and not line_fetch_missing:
@@ -707,7 +716,7 @@ def fetch_order_history(
                     truncated = True
                     next_history_offset = current_offset if current_offset > 0 else next_history_offset
                     break
-                params: dict[str, str | int] = {"limit": PAGE_SIZE, "offset": current_offset}
+                params: dict[str, str | int] = {"limit": PAGE_SIZE, "start": current_offset}
                 if person_id:
                     params["filter-person"] = person_id
                 try:
@@ -738,13 +747,13 @@ def fetch_order_history(
                 if page_orders:
                     _process_order_batch(page_orders)
 
-                if len(batch) < PAGE_SIZE or new_in_page == 0:
+                if new_in_page == 0:
                     reached_end = True
                     break
                 if first_unprocessed_resumed_offset is not None:
                     truncated = True
                     break
-                current_offset += PAGE_SIZE
+                current_offset += len(batch)
             else:
                 truncated = True
                 next_history_offset = current_offset
@@ -756,7 +765,7 @@ def fetch_order_history(
                 if req_timeout is None:
                     truncated = True
                 else:
-                    head_params: dict[str, str | int] = {"limit": PAGE_SIZE, "offset": 0}
+                    head_params: dict[str, str | int] = {"limit": PAGE_SIZE, "start": 0}
                     if person_id:
                         head_params["filter-person"] = person_id
                     try:
