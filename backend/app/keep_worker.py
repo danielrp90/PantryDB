@@ -25,7 +25,7 @@ _WORKER_ENV = (
 _CHECKLISTS = TypeAdapter(list[KeepChecklist])
 _LIST_ITEMS = TypeAdapter(list[KeepChecklistItem])
 _READ_ITEMS = TypeAdapter(list[KeepChecklistItem] | None)
-_REMOVED_COUNT = TypeAdapter(int | None)
+_REMOVED_IDS = TypeAdapter(list[str] | None)
 
 
 def _run_worker(payload: dict, *, timeout: float = SYNC_TIMEOUT) -> bytes:
@@ -79,14 +79,14 @@ def run_keep_list_items(email: str, master_token: str, list_title: str) -> list[
     return items
 
 
-def run_keep_remove_items(email: str, master_token: str, list_title: str, items: list[KeepChecklistItem]) -> int:
-    count = _REMOVED_COUNT.validate_json(_run_worker({
+def run_keep_remove_items(email: str, master_token: str, list_title: str, items: list[KeepChecklistItem]) -> list[str]:
+    removed = _REMOVED_IDS.validate_json(_run_worker({
         "action": "remove_items", "email": email, "master_token": master_token, "list_title": list_title,
         "items": _LIST_ITEMS.dump_python(items, mode="json"),
     }))
-    if count is None:
+    if removed is None:
         raise KeepListNotFound("Google Keep checklist not found.")
-    return count
+    return removed
 
 
 def _is_rate_limited(response, oauth_request: bool) -> bool:
@@ -144,7 +144,7 @@ def main():
                 output = _READ_ITEMS.dump_json(GKeepSyncClient._read_list_items(*args))
             else:
                 items = _LIST_ITEMS.validate_python(payload["items"])
-                output = _REMOVED_COUNT.dump_json(GKeepSyncClient._remove_list_items(*args, items))
+                output = _REMOVED_IDS.dump_json(GKeepSyncClient._remove_list_items(*args, items))
         except KeepListNotFound:
             output = b"null"
         sys.stdout.write(output.decode())

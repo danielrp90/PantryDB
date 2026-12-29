@@ -529,6 +529,29 @@ def read_lists(db: DB, user: CurrentUser):
         raise HTTPException(502, "Could not load Google Tasks lists. Try again or reconnect Google Tasks.") from None
 
 
+def prune_keep_grocery_cursor(db: DB, user_id: int, list_title: str, removed_ids: list[str]) -> None:
+    with db.begin():
+        db.execute(select(User.id).where(User.id == user_id).with_for_update(key_share=True)).scalar_one()
+        state = db.get(SyncState, user_id)
+        if state is None:
+            return
+        grocery_title = state.lists.get("grocery") or KeepListTitles().grocery
+        if list_title.strip().casefold() != grocery_title.strip().casefold():
+            return
+        lists = state.snapshot.get("keep_lists", {})
+        grocery = lists.get("grocery", {})
+        rows = grocery.get("rows", {})
+        removed = set(removed_ids)
+        if removed.intersection(rows):
+            state.snapshot = {
+                **state.snapshot,
+                "keep_lists": {
+                    **lists,
+                    "grocery": {**grocery, "rows": {key: row for key, row in rows.items() if key not in removed}},
+                },
+            }
+
+
 @router.post("/import-keep", response_model=KeepToTasksOut, summary="Import unchecked Google Keep items",
              responses={404: {"description": "Google Keep checklist not found"},
                         409: {"description": "No list selected or sync already running"},
@@ -587,17 +610,20 @@ def import_keep(payload: KeepToTasksIn, db: DB, user: CurrentUser, adapter: Keep
         if payload.remove_from_keep:
             try:
                 removed = adapter.remove_list_items(email, list_title, items)
-                result.removed_from_keep = removed == len(items)
-                if not result.removed_from_keep:
-                    result.message = (
-                        "Items are in Google Tasks, but not all could be removed from Google Keep "
-                        "because the checklist changed during import."
-                    )
             except IntegrationUnavailable:
                 result.message = (
                     "Items are in Google Tasks, but could not be removed from Google Keep. "
                     "Retry the import to remove them without adding duplicate open tasks."
                 )
+            else:
+                if removed:
+                    prune_keep_grocery_cursor(db, user_id, list_title, removed)
+                result.removed_from_keep = len(removed) == len(items)
+                if not result.removed_from_keep:
+                    result.message = (
+                        "Items are in Google Tasks, but not all could be removed from Google Keep "
+                        "because the checklist changed during import."
+                    )
         return result
 
 

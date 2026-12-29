@@ -193,7 +193,7 @@ class KeepSyncClient(Protocol):
 
     def read_list_items(self, user_email: str, list_title: str) -> list[KeepChecklistItem]: ...
 
-    def remove_list_items(self, user_email: str, list_title: str, items: list[KeepChecklistItem]) -> int: ...
+    def remove_list_items(self, user_email: str, list_title: str, items: list[KeepChecklistItem]) -> list[str]: ...
 
     def sync(
         self, user_email: str, lists: KeepLists, snapshot: KeepSyncSnapshot,
@@ -295,7 +295,7 @@ class GKeepSyncClient:
         except Exception:
             raise IntegrationUnavailable("Google Keep checklist items could not be loaded.") from None
 
-    def remove_list_items(self, user_email: str, list_title: str, items: list[KeepChecklistItem]) -> int:
+    def remove_list_items(self, user_email: str, list_title: str, items: list[KeepChecklistItem]) -> list[str]:
         if not self.is_configured(user_email):
             raise IntegrationUnavailable("Google Keep is not configured.")
         try:
@@ -370,16 +370,18 @@ class GKeepSyncClient:
         ]
 
     @classmethod
-    def _remove_list_items(cls, email: str, master_token: str, list_title: str, items: list[KeepChecklistItem]) -> int:
+    def _remove_list_items(
+        cls, email: str, master_token: str, list_title: str, items: list[KeepChecklistItem],
+    ) -> list[str]:
         if not items:
-            return 0
+            return []
         keep, note = cls._open_list(email, master_token, list_title)
         expected_text = {item.id: item.text for item in items}
-        removed = 0
+        removed = []
         for item in note.items:
             if expected_text.get(item.id) == item.text.strip() and not (item.checked or item.trashed or item.deleted):
                 item.delete()
-                removed += 1
+                removed.append(item.id)
         if removed:
             keep.sync()
         return removed
