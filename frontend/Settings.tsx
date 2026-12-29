@@ -5,7 +5,7 @@ import {
   type KeepRemoteList, type KeepRemoteListsResponse, type LlmProvider, type Provider,
   type ProviderCheck, type RuntimeConfig, type SecretFieldState, type SetupCredentials, type SetupCredentialsUpdate, type SetupProvider, type SetupStatus,
 } from './api';
-import { AzureStandardSync } from './AzureStandardSync';
+import { AzureStandardSync, azureAccountLabels } from './AzureStandardSync';
 import { GmailReceiptSync } from './GmailReceiptSync';
 import { SetupGuide } from './SetupGuides';
 
@@ -32,7 +32,7 @@ type CredentialScope = SetupProvider | 'google';
 type CredentialKey = Exclude<keyof SetupCredentialsUpdate, `${SetupProvider}_enabled` | `llm_${string}`>;
 type CredentialField = { name: CredentialKey; label: string; status: SecretFieldState; masked?: boolean };
 type CredentialSave = (changes: SetupCredentialsUpdate, onSaved?: () => void) => void;
-type CheckStatus = Pick<ProviderCheck, 'status' | 'latency_ms'> & { message?: string };
+type CheckStatus = Pick<ProviderCheck, 'status' | 'latency_ms' | 'account_status' | 'account_message'> & { message?: string };
 const setupUnavailable = 'Check that the PantryDB server is running and try again.';
 const keepSyncUnavailable = 'Keep sync is not enabled on the server for this account.';
 const keepListLabels: Record<keyof KeepLists, string> = {
@@ -386,6 +386,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
   const [credentialsError, setCredentialsError] = useState('');
   const [credentialFeedback, setCredentialFeedback] = useState<{ scope: CredentialScope; message: string; error?: boolean }>();
   const [checks, setChecks] = useState<Partial<Record<SetupProvider, CheckStatus>>>({});
+  const [azureStatusRefresh, setAzureStatusRefresh] = useState(0);
   const [keepNeedsReconnect, setKeepNeedsReconnect] = useState(false);
   const mounted = useRef(false);
   const running = useRef(false);
@@ -512,6 +513,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
       } else if (scope !== 'google') {
         setChecks((current) => ({ ...current, [scope]: undefined }));
       }
+      if (scope === 'azure_standard') setAzureStatusRefresh((current) => current + 1);
       if (scope === 'keep') {
         keepConfigVersion.current += 1;
         setKeepListDiscovery(undefined);
@@ -554,6 +556,9 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
         const check = await api<ProviderCheck>('/setup/test/' + name, 'POST');
         if (!mounted.current) return;
         setChecks((current) => ({ ...current, [name]: check }));
+        if (name === 'azure_standard') {
+          setAzureStatusRefresh((current) => current + 1);
+        }
         if (name === 'keep') {
           setKeepNeedsReconnect((current) => {
             if (check.status === 'ok' && check.latency_ms !== null) return false;
@@ -807,7 +812,7 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
         </> : <div className="actions"><button disabled={!tasks.configured} aria-disabled={busy} onClick={connectTasks}>Connect Google Tasks</button></div>}
       </>}
     </section>
-    <AzureStandardSync refreshLists={refreshLists} />
+    <AzureStandardSync refreshLists={refreshLists} statusRefresh={azureStatusRefresh} />
     <section className="panel stack" aria-labelledby="setup-heading">
       <h2 id="setup-heading">Setup Checklist</h2>
       {credentialsError && <p className="muted" role="status">Live credential editing is unavailable. You can still use the setup guides and test connections.</p>}
@@ -841,7 +846,10 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
         {setupProviders.map((name) => {
           const check = checks[name] ?? setup.providers[name];
           if (!check) return null;
+          const isAzure = name === 'azure_standard';
+          const liveAzureCheck = isAzure && checks.azure_standard;
           const label = check.status === 'error' ? 'Needs attention' : check.status === 'not_configured' ? 'Not configured'
+            : isAzure && liveAzureCheck ? 'Catalog reachable'
             : check.latency_ms === null ? 'Configured' : 'Connected';
           const fields = credentials ? providerFields(name, credentials) : [];
           return <article className="setup-row" key={name} aria-labelledby={'setup-' + name}>
@@ -850,8 +858,15 @@ export function Settings({ refreshLists }: { refreshLists: () => Promise<void> }
                 <SetupBadge status={check.status}>{label}</SetupBadge>
                 {check.latency_ms !== null && <span className="muted">{check.latency_ms} ms</span>}
               </div>
-              <p className="muted">{check.status !== 'ok' ? (credentials ? liveSetupHints : setupHints)[name]
+              <p className="muted">{isAzure
+                ? liveAzureCheck ? `Public catalog: ${check.message ?? (credentials ? liveSetupHints : setupHints).azure_standard}`
+                  : 'This row tests public catalog access separately from your Azure Standard account.'
+                : check.status !== 'ok' ? (credentials ? liveSetupHints : setupHints)[name]
                 : check.latency_ms === null ? 'Settings are present; no connection timing was reported.' : 'The connection test passed.'}</p>
+              {liveAzureCheck && check.account_status && <div role="status">
+                <p>Azure Standard account (last live check): {azureAccountLabels[check.account_status]}</p>
+                {check.account_message && <p className="muted">{check.account_message}</p>}
+              </div>}
               {name === 'keep' && keep && !keep.configured && <p className="muted">{keepSyncUnavailable}</p>}
               <SetupGuide provider={name} redirectUri={name === 'google_tasks' ? tasks?.redirect_uri : undefined} />
               {credentials && <>

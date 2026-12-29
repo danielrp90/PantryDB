@@ -69,6 +69,40 @@ export type ProviderCheck = {
   status: 'ok' | 'not_configured' | 'error';
   message: string;
   latency_ms: number | null;
+  account_status?: AzureAccountStatus;
+  account_message?: string | null;
+};
+type AzureAccountStatus = 'signed_in' | 'session_expired' | 'not_signed_in' | 'unverified';
+export type AzureStatus = {
+  connected: boolean;
+  session_expired: boolean;
+  account_hint: string | null;
+  last_synced_at: string | null;
+  imported_orders_count: number;
+  imported_lines_count: number;
+  catalog_status?: 'reachable' | 'unreachable' | 'disabled';
+  account_status?: Exclude<AzureAccountStatus, 'unverified'>;
+};
+export type AzureCartPushItem = {
+  item_id: number;
+  name: string | null;
+  status: 'pushed' | 'updated' | 'skipped';
+  reason: string | null;
+  message: string | null;
+  sku: string | null;
+  cart_quantity: number | null;
+  previous_quantity: number | null;
+  product_url: string | null;
+};
+export type AzureCartPushResult = {
+  order_id: string | null;
+  order_created: boolean;
+  cart_url: string;
+  pushed: number;
+  updated: number;
+  skipped: number;
+  message: string;
+  items: AzureCartPushItem[];
 };
 export type SetupStatus = {
   ready: boolean;

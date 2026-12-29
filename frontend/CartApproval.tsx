@@ -208,7 +208,8 @@ function DecisionCard({ item, result, busy, onFind, onApprove, onSkip, onRemove 
       <div className="products">{products.map((product) => {
         const recommendation = result.recommendations[rank(product)];
         const wholeFoods = product.provider === 'whole_foods';
-        const productUrl = wholeFoods ? safeHttpsUrl(product.product_url) : null;
+        const productUrl = wholeFoods || product.provider === 'azure_standard' ? safeHttpsUrl(product.product_url) : null;
+        const store = storeNames[product.provider];
         return <div className="product-card" key={keyFor(product)}>
           <label className="product">
             <input type="radio" name={`product-${item.id}`} checked={selection === keyFor(product)}
@@ -230,8 +231,8 @@ function DecisionCard({ item, result, busy, onFind, onApprove, onSkip, onRemove 
             </span>
           </label>
           {productUrl && <a className="catalog-link product-link" href={productUrl}
-            target="_blank" rel="noopener noreferrer" aria-label={`Open at Whole Foods: ${product.description} (match for ${item.name})`}>
-            Open at Whole Foods
+            target="_blank" rel="noopener noreferrer" aria-label={`Open at ${store}: ${product.description} (match for ${item.name})`}>
+            Open at {store}
           </a>}
         </div>;
       })}</div>

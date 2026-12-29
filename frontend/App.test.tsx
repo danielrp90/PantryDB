@@ -3,7 +3,7 @@ import type { EventEmitter } from 'node:events';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { App } from './App';
-import type { BootstrapResponse, GmailReceiptStatus, GmailReceiptSyncResult, GoogleTasksConfig, Item, ItemInput, ListName, MealPlan, Product, ProviderCheck, Recipe, RecipeMissingToCartResult, RecipePreview, RuntimeConfig, SetupCredentials, SetupProvider, SetupStatus, WalmartGroceryCartResult } from './api';
+import type { AzureCartPushItem, BootstrapResponse, GmailReceiptStatus, GmailReceiptSyncResult, GoogleTasksConfig, Item, ItemInput, ListName, MealPlan, Product, ProviderCheck, Recipe, RecipeMissingToCartResult, RecipePreview, RuntimeConfig, SetupCredentials, SetupProvider, SetupStatus, WalmartGroceryCartResult } from './api';
 
 const user = { id: 9, name: 'Demo User', email: 'user@example.com' };
 const item = (id: number, name: string, fields: Partial<Item> = {}): Item => ({
@@ -16,6 +16,7 @@ const product = (id: string, description: string, price: string): Product => ({
   size: '16 oz', unit_price: '0.125', size_unit: 'oz', stock_status: 'IN_STOCK',
 });
 const wholeFoodsUrl = 'https://www.amazon.com/gp/product/B012345678?fpw=alm&almBrandId=VUZHIFdob2xlIEZvb2Rz';
+const azureProductUrl = 'https://www.azurestandard.com/shop/product/grains/rice/123';
 const runtimeConfig: RuntimeConfig = {
   google_client_id: '', dev_auth_enabled: true, secure_cookies: false, allowed_emails_configured: false,
   default_grocery_provider: 'azure_standard', features: { azure_standard: false, kroger: false, themealdb: false, ollama: false, keep: false, google_tasks: false },
@@ -53,6 +54,7 @@ const gmailSyncResult: GmailReceiptSyncResult = {
 };
 const walmartCartPath = '/integrations/walmart/cart-link/from-grocery';
 const azureBase = '/sync/azure-standard';
+const azureStatusPath = azureBase + '/status?check_catalog=true';
 const azureDisconnected = {
   connected: false, session_expired: false, account_hint: null, last_synced_at: null,
   imported_orders_count: 0, imported_lines_count: 0,
@@ -109,7 +111,7 @@ function fakeApi(options: { signedIn?: boolean; grocery?: Item[]; pantry?: Item[
     if (path === '/config') return reply(200, runtimeConfig);
     if (path === '/sync/tasks/config' && method === 'GET') return reply(200, tasksConfig);
     if (path === gmailBase + '/status' && method === 'GET') return reply(200, gmailDisconnected);
-    if (path === azureBase + '/status' && method === 'GET') return reply(200, azureDisconnected);
+    if (path === azureStatusPath && method === 'GET') return reply(200, azureDisconnected);
     if (path === '/auth/dev-login') { signedIn = true; return reply(200, user); }
     if (path === '/auth/logout') { signedIn = false; return reply(204); }
     if (path === '/grocery/summary') {
@@ -929,6 +931,25 @@ describe('cart decisions', () => {
     expect(progress).not.toBeInTheDocument();
     expect(find).toHaveAttribute('aria-disabled', 'false');
     expect(reviewAll).toHaveAttribute('aria-disabled', 'false');
+  });
+
+  it('links to safe Azure Standard product matches only', async () => {
+    fakeApi({ grocery: [item(1, 'Rice')], routes: {
+      'POST /products/search': success([
+        { ...product('short', 'Short Grain Rice', '4.99'), product_url: azureProductUrl },
+        { ...product('long', 'Long Grain Rice', '5.25'), product_url: 'http://example.org/unsafe' },
+      ]),
+      'POST /suggestions/items': success([]),
+    } });
+    render(<App />);
+    await screen.findByRole('article', { name: 'Rice' });
+    click('Find Store Matches for Rice');
+    const choices = within(await screen.findByRole('group', { name: 'Choose a store product' }));
+    const link = choices.getByRole('link', { name: 'Open at Azure Standard: Short Grain Rice (match for Rice)' });
+    expect(link).toHaveAttribute('href', azureProductUrl);
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(choices.getAllByRole('link')).toHaveLength(1);
   });
 
   it('shows Whole Foods brand, price tiers and safe links without selecting the product', async () => {
@@ -2105,6 +2126,19 @@ describe('recipes and meal planner', () => {
 describe('Shopping store carts', () => {
   const approval = (simpleId: string, productId: number, provider: Product['provider'], description: string) =>
     ({ status: 'approved', simpleId, productId, match: { provider, description } });
+  const azureCart = () => within(screen.getByRole('region', { name: 'Azure Standard Cart' }));
+  const pushLabel = 'Push to Azure Standard Cart';
+  const pushPath = azureBase + '/cart/push';
+
+  function approvedAzureItems(...names: string[]) {
+    const grocery = names.map((name, index) => item(index + 1, name, {
+      product_id: index + 11, product_url: index ? 'http://example.org/unsafe' : azureProductUrl,
+    }));
+    localStorage.setItem('pantrydb.cart-decisions.9', JSON.stringify(Object.fromEntries(
+      grocery.map((row) => [row.id, approval(row.simple_id, row.product_id!, 'azure_standard', row.name + ' pack')]),
+    )));
+    return grocery;
+  }
 
   async function openShopping() {
     render(<App />);
@@ -2123,6 +2157,80 @@ describe('Shopping store carts', () => {
     expect(total.getByText('$0.00')).toBeVisible();
     expect(total.getByText('0 items on your grocery list')).toBeVisible();
     expect(screen.queryByRole('region', { name: 'Unassigned / Manual' })).not.toBeInTheDocument();
+    expect(azureCart().queryByRole('button', { name: pushLabel })).not.toBeInTheDocument();
+  });
+
+  it('pushes only approved Azure Standard items and reports successes and skipped items', async () => {
+    const grocery = [...approvedAzureItems('Rice', 'Flour', 'Oats', 'Beans'), item(5, 'Manual item')];
+    const push = deferredReply();
+    const mock = fakeApi({ grocery, routes: { ['POST ' + pushPath]: push.handler } });
+    await openShopping();
+    const azure = azureCart();
+    const productLink = azure.getByRole('link', { name: 'Open at Azure Standard: Rice' });
+    expect(productLink).toHaveAttribute('href', azureProductUrl);
+    expect(productLink).toHaveAttribute('target', '_blank');
+    expect(productLink).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(azure.queryByRole('link', { name: 'Open at Azure Standard: Flour' })).not.toBeInTheDocument();
+    expect(screen.getByText('Push approved Azure Standard items to your signed-in account cart. Kroger and Whole Foods are link-only.')).toBeVisible();
+    const button = azure.getByRole('button', { name: pushLabel });
+    button.focus();
+    fireEvent.click(button);
+    expect(button).toHaveFocus();
+    expect(button).toBeEnabled();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(button);
+    expect(push.handler).toHaveBeenCalledTimes(1);
+    expect(mock.request(pushPath, 'POST')?.body).toEqual({ item_ids: [1, 2, 3, 4] });
+
+    const summary = 'Added 1, updated 1, skipped 2 in your Azure Standard cart.';
+    const cartUrl = 'https://www.azurestandard.com/cart?order=123';
+    const row = (item_id: number, name: string, status: AzureCartPushItem['status'], reason: string | null = null, message: string | null = null): AzureCartPushItem =>
+      ({ item_id, name, status, reason, message, sku: null, cart_quantity: null, previous_quantity: null, product_url: null });
+    push.respond([200, {
+      order_id: '123', order_created: false, cart_url: cartUrl, pushed: 1, updated: 1, skipped: 2, message: summary,
+      items: [row(1, 'Rice', 'pushed'), row(2, 'Flour', 'updated'), row(3, 'Oats', 'skipped', 'already_in_cart'),
+        row(4, 'Beans', 'skipped', 'price_increased', 'Review the higher price in your cart.')],
+    }]);
+    expect(await azure.findByText(summary)).toBeVisible();
+    const rows = azure.getAllByRole('listitem');
+    expect(rows.map((result) => result.textContent)).toEqual([
+      'Rice: Pushed', 'Flour: Updated', 'Oats: Already in cart', 'Beans: Skipped — Review the higher price in your cart.',
+    ]);
+    const cartLink = azure.getByRole('link', { name: 'Open Azure Standard Cart' });
+    expect(cartLink).toHaveAttribute('href', cartUrl);
+    expect(cartLink).toHaveAttribute('target', '_blank');
+    expect(cartLink).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(button).toHaveAttribute('aria-disabled', 'false');
+  });
+
+  it('ignores an unsafe cart response URL and omits an empty results list', async () => {
+    const message = 'Added 0, updated 0, skipped 0 in your Azure Standard cart.';
+    fakeApi({ grocery: approvedAzureItems('Rice'), routes: {
+      ['POST ' + pushPath]: success({ message, items: [], cart_url: 'http://example.org/unsafe' }),
+    } });
+    await openShopping();
+    const azure = azureCart();
+    fireEvent.click(azure.getByRole('button', { name: pushLabel }));
+    expect(await azure.findByText(message)).toBeVisible();
+    expect(azure.getByRole('link', { name: 'Open Azure Standard Cart' })).toHaveAttribute('href', 'https://www.azurestandard.com/cart');
+    expect(azure.queryByRole('list')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [409, 'Your Azure Standard session expired.', true],
+    [409, 'Another Azure Standard request is already running. Try again shortly.', false],
+    [502, 'Could not reach Azure Standard. Try again later.', false],
+  ] as const)('handles an Azure Standard cart push HTTP %i (%s)', async (status, detail, promptSignIn) => {
+    fakeApi({ grocery: approvedAzureItems('Rice'), routes: { ['POST ' + pushPath]: () => [status, { detail }] } });
+    await openShopping();
+    const azure = azureCart();
+    const button = azure.getByRole('button', { name: pushLabel });
+    fireEvent.click(button);
+    const alert = await azure.findByRole('alert');
+    expect(alert).toHaveTextContent(detail);
+    if (promptSignIn) expect(alert).toHaveTextContent('Sign in again in Settings → Azure Standard');
+    else expect(alert).not.toHaveTextContent('Settings → Azure Standard');
+    expect(button).toHaveAttribute('aria-disabled', 'false');
   });
 
   it('only uses current approvals and Whole Foods links, and estimates quantities without double counting', async () => {
@@ -2934,7 +3042,7 @@ describe('settings', () => {
     const loginName = 'Sign in to Azure Standard';
     const syncName = 'Sync Orders Now — Azure Standard';
     const disconnectName = 'Disconnect Azure Standard';
-    const statusRoute = 'GET ' + azureBase + '/status';
+    const statusRoute = 'GET ' + azureStatusPath;
     const loginRoute = 'POST ' + azureBase + '/login';
     const syncRoute = 'POST ' + azureBase + '/orders/sync';
 
@@ -2950,6 +3058,38 @@ describe('settings', () => {
       expect(button).toBeEnabled();
       expect(button).toHaveFocus();
     }
+
+    it('shows checked catalog reachability separately from the signed-in account', async () => {
+      const { api } = await openChecklist({
+        [statusRoute]: success({ ...azureDisconnected, catalog_status: 'reachable', account_status: 'not_signed_in' }),
+      });
+      expect(await panel().findByText('Public catalog: Reachable')).toBeVisible();
+      expect(panel().getByText('Azure Standard account: Not signed in (catalog only)')).toBeVisible();
+      expect(api.request(azureStatusPath, 'GET')).toBeDefined();
+    });
+
+    it('distinguishes a reachable catalog from an expired account after the checklist test', async () => {
+      const accountMessage = 'Your Azure Standard session expired. Sign in again in Settings → Azure Standard.';
+      const status = vi.fn<Handler>()
+        .mockReturnValueOnce([200, { ...azureConnected, catalog_status: 'reachable', account_status: 'signed_in' }])
+        .mockReturnValue([200, { ...azureDisconnected, catalog_status: 'reachable', account_status: 'session_expired', session_expired: true }]);
+      const { api, checklist } = await openChecklist({
+        [statusRoute]: status,
+        'POST /setup/test/azure_standard': success({
+          ...integrationCheck('azure_standard', 'ok', 30), message: 'Azure Standard public catalog responded.',
+          account_status: 'session_expired', account_message: accountMessage,
+        }),
+      });
+      expect(await panel().findByText('Azure Standard account: Signed in')).toBeVisible();
+      const azure = within(await checklist.findByRole('article', { name: 'Azure Standard' }));
+      fireEvent.click(azure.getByRole('button', { name: 'Test connection' }));
+      expect(await azure.findByText('Catalog reachable')).toBeVisible();
+      expect(azure.getByText('Azure Standard account (last live check): Session expired')).toBeVisible();
+      expect(azure.getByText(accountMessage)).toBeVisible();
+      expect(await panel().findByRole('button', { name: loginName })).toBeVisible();
+      expect(panel().getByText('Azure Standard account: Session expired')).toBeVisible();
+      expect(api.request('/setup/test/azure_standard', 'POST')).toBeDefined();
+    });
 
     it('starts disconnected and clears the password immediately on submit, then renders the returned connection', async () => {
       const login = deferredReply();
