@@ -8,12 +8,13 @@ import requests
 from gkeepapi.node import List, Note
 from sqlalchemy import select
 
-from app import google_tasks, keep_worker
+from app import keep, keep_worker
 from app.integrations import GKeepSyncClient, IntegrationUnavailable, KeepChecklistItem, KeepListNotFound
 from app.models import SyncState, User
 from test_google_tasks import BASE, callback, connected, google, session, start_state, user
 
 IMPORT = f"{BASE}/import-keep"
+KEEP_SYNC = "/api/sync/keep/run"
 EMAIL = "owner@example.test"
 TOKEN = "synthetic-keep-token"
 
@@ -208,7 +209,7 @@ def test_reports_when_not_all_imported_items_were_removed(connected, google, kee
     ("Home pantry", "pantry", "copy"),
     ("Assistant groceries", "grocery", "tasks_error"),
 ])
-def test_import_prunes_source_cursor_before_attempting_removal(
+def test_import_reconciles_source_cursor_around_removal(
     connected, google, keep_adapter, observed_db_sessions, title, source_role, mode,
 ):
     read, remove = keep_adapter
@@ -234,11 +235,24 @@ def test_import_prunes_source_cursor_before_attempting_removal(
             return db.get(SyncState, user_id).snapshot
 
     expected = snapshot
+    pending = snapshot
     if mode not in {"copy", "tasks_error"} and title.casefold() == titles[source_role].casefold():
+        pending = {
+            **snapshot,
+            "keep_lists": {
+                source_role: {**source, "rows": {
+                    "beans": beans,
+                    "rice": {**rice, "pending_import_removal": True},
+                    "milk": {**milk, "pending_import_removal": True},
+                }},
+                other_role: other,
+            },
+        }
+        expected_rows = {"beans": beans, "milk": milk} if mode == "partial" else {"beans": beans}
         expected = {
             **snapshot,
-            "keep_lists": {source_role: {**source, "rows": {"beans": beans}}, other_role: other},
-        }
+            "keep_lists": {source_role: {**source, "rows": expected_rows}, other_role: other},
+        } if mode != "timeout" else pending
 
     before_removal = []
 
@@ -266,19 +280,20 @@ def test_import_prunes_source_cursor_before_attempting_removal(
         remove.assert_not_called()
     else:
         remove.assert_called_once_with(EMAIL, TOKEN, title, read.return_value)
-        assert before_removal == [(False, expected)]
+        assert before_removal == [(False, pending)]
 
 
-def test_import_and_tasks_sync_share_exclusivity(connected, google, keep_adapter):
+def test_import_and_both_syncs_share_exclusivity(connected, google, keep_adapter):
     read, _ = keep_adapter
     read.return_value = [KeepChecklistItem(id="rice", text="Rice")]
 
     def check_exclusive():
         assert connected.post(f"{BASE}/run").status_code == 409
+        assert connected.post(KEEP_SYNC).status_code == 409
 
     google.during_fetch = check_exclusive
     connected.post(IMPORT, json={}).raise_for_status()
-    assert not google_tasks.SYNCING
+    assert not keep.SYNCING
 
 
 @pytest.fixture
@@ -289,6 +304,46 @@ def keep_note(monkeypatch):
     note.title = "  Grocery List "
     keep.all.return_value = [note]
     return keep, note
+
+
+@pytest.mark.parametrize("lost_response", [False, True])
+def test_keep_sync_after_import_preserves_local_rows_and_reconciles_survivors(
+    connected, keep_adapter, keep_note, monkeypatch, lost_response,
+):
+    remote, note = keep_note
+    note.title = "Pantry List"
+    rice = note.add("Rice")
+    milk = note.add("Milk")
+    beans = note.add("Beans")
+    monkeypatch.setattr(keep_worker, "run_keep_sync", GKeepSyncClient._sync)
+    monkeypatch.setattr(keep_worker, "run_keep_list_items", GKeepSyncClient._read_list_items)
+    connected.post(KEEP_SYNC).raise_for_status()
+    before = {item["name"]: item["id"] for item in connected.get("/api/pantry").raise_for_status().json()}
+    connected.delete(f"/api/pantry/{before['Beans']}").raise_for_status()
+    assert set(before) == {"Rice", "Milk", "Beans"}
+
+    def remove_items(email, token, title, items):
+        milk.text = "Oat milk"
+        if lost_response:
+            rice.delete()
+            remote.sync()
+            raise subprocess.TimeoutExpired("keep worker", keep_worker.SYNC_TIMEOUT)
+        beans.trash()
+        removed = GKeepSyncClient._remove_list_items(email, token, title, items)
+        assert removed == [rice.id]
+        return removed
+
+    monkeypatch.setattr(keep_worker, "run_keep_remove_items", remove_items)
+
+    result = connected.post(IMPORT, json={"keep_list_title": "Pantry List"}).raise_for_status().json()
+    assert result["removed_from_keep"] is False
+    assert rice.deleted and not milk.deleted
+    assert connected.post(KEEP_SYNC).raise_for_status().json()["status"] == "synced"
+    after = {item["name"]: item["id"] for item in connected.get("/api/pantry").raise_for_status().json()}
+    assert after == {"Rice": before["Rice"], "Oat milk": before["Milk"]}
+    assert connected.get("/api/grocery").raise_for_status().json() == []
+    if lost_response:
+        assert beans.deleted
 
 
 def test_read_checklist_only_returns_eligible_items(keep_note):

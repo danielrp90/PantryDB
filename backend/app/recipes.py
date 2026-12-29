@@ -20,7 +20,8 @@ from starlette.concurrency import run_in_threadpool
 from .app_settings import get_merged_config
 from .auth import CurrentUser
 from .db import DB
-from .google_tasks import exclusive_sync, stored_token, sync_tasks
+from .google_tasks import stored_token, sync_tasks
+from .keep import exclusive_sync
 from .grocery_providers import AzureStandardProvider
 from .ingredients import MAX_INGREDIENT_LINE_LENGTH, ingredient_name
 from .integrations import (

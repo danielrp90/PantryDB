@@ -3,7 +3,6 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import hmac
-from threading import Lock
 from typing import Annotated, Literal
 from urllib.parse import quote, urlencode
 
@@ -20,7 +19,7 @@ from .auth import CurrentUser
 from .db import DB, settings
 from .integrations import IntegrationUnavailable, KeepListNotFound, KeepListTitles, Name
 from .items import transfer
-from .keep import KeepAdapter, get_local_items
+from .keep import KeepAdapter, exclusive_sync, get_local_items
 from .models import GoogleTasksConnection, GroceryItem, PantryItem, SyncState, User
 from .normalization import normalize
 
@@ -34,22 +33,6 @@ STATE_AGE = timedelta(minutes=10)
 
 router = APIRouter(prefix="/sync/tasks", tags=["Google Tasks"], responses={401: {"description": "No valid session"}})
 UNAVAILABLE = {502: {"description": "Google Tasks is not connected or could not be reached"}}
-# Per process: the backend runs a single Uvicorn worker.
-SYNCING: set[int] = set()
-SYNCING_LOCK = Lock()
-
-
-@contextmanager
-def exclusive_sync(user_id: int) -> Iterator[None]:
-    with SYNCING_LOCK:
-        if user_id in SYNCING:
-            raise HTTPException(409, "A Google Tasks sync is already running. Try again shortly.")
-        SYNCING.add(user_id)
-    try:
-        yield
-    finally:
-        with SYNCING_LOCK:
-            SYNCING.discard(user_id)
 
 
 @contextmanager
@@ -529,7 +512,9 @@ def read_lists(db: DB, user: CurrentUser):
         raise HTTPException(502, "Could not load Google Tasks lists. Try again or reconnect Google Tasks.") from None
 
 
-def prune_keep_source_cursor(db: DB, user_id: int, list_title: str, attempted_ids: set[str]) -> None:
+def update_keep_import_cursor(
+    db: DB, user_id: int, list_title: str, attempted_ids: set[str], removed_ids: set[str] | None = None,
+) -> None:
     with db.begin():
         db.execute(select(User.id).where(User.id == user_id).with_for_update(key_share=True)).scalar_one()
         state = db.get(SyncState, user_id)
@@ -545,8 +530,18 @@ def prune_keep_source_cursor(db: DB, user_id: int, list_title: str, attempted_id
                 continue
             source = lists.get(role, {})
             rows = source.get("rows", {})
-            if attempted_ids.intersection(rows):
-                updated[role] = {**source, "rows": {key: row for key, row in rows.items() if key not in attempted_ids}}
+            if not attempted_ids.intersection(rows):
+                continue
+            updated_rows = rows.copy()
+            for item_id in attempted_ids.intersection(rows):
+                if removed_ids is None:
+                    updated_rows[item_id] = {**rows[item_id], "pending_import_removal": True}
+                elif item_id in removed_ids:
+                    del updated_rows[item_id]
+                else:
+                    updated_rows[item_id] = {key: value for key, value in rows[item_id].items()
+                                             if key != "pending_import_removal"}
+            updated[role] = {**source, "rows": updated_rows}
         if updated:
             state.snapshot = {**state.snapshot, "keep_lists": {**lists, **updated}}
 
@@ -607,7 +602,8 @@ def import_keep(payload: KeepToTasksIn, db: DB, user: CurrentUser, adapter: Keep
             raise HTTPException(502, "Google Tasks import failed. Try again or reconnect Google Tasks.") from None
 
         if payload.remove_from_keep:
-            prune_keep_source_cursor(db, user_id, list_title, {item.id for item in items})
+            attempted_ids = {item.id for item in items}
+            update_keep_import_cursor(db, user_id, list_title, attempted_ids)
             try:
                 removed = adapter.remove_list_items(email, list_title, items)
             except IntegrationUnavailable:
@@ -616,7 +612,9 @@ def import_keep(payload: KeepToTasksIn, db: DB, user: CurrentUser, adapter: Keep
                     "Retry the import to remove them without adding duplicate open tasks."
                 )
             else:
-                result.removed_from_keep = len(removed) == len(items)
+                removed_ids = set(removed)
+                update_keep_import_cursor(db, user_id, list_title, attempted_ids, removed_ids)
+                result.removed_from_keep = attempted_ids == removed_ids
                 if not result.removed_from_keep:
                     result.message = (
                         "Items are in Google Tasks, but not all could be removed from Google Keep "

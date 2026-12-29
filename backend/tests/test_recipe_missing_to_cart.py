@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from app import google_tasks, recipes
+from app import keep, recipes
 from app.grocery_providers import AzureStandardProvider
 from app.integrations import IntegrationUnavailable, ProductMatch, get_grocery_providers
 from app.main import app
@@ -238,7 +238,7 @@ def test_sync_failure_preserves_grocery_addition_and_handoff(connected, google, 
     elif failure == "busy":
         with session() as db:
             user_id = db.scalars(select(GoogleTasksConnection.user_id)).one()
-        monkeypatch.setattr(google_tasks, "SYNCING", {user_id})
+        monkeypatch.setattr(keep, "SYNCING", {user_id})
     else:
         monkeypatch.setattr(recipes, "sync_tasks", Mock(side_effect=IntegrationUnavailable("private-refresh-token")))
 

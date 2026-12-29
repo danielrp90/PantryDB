@@ -235,6 +235,7 @@ class _KeepRow(BaseModel):
     name: Name
     checked: bool
     local_ids: list[int] | None = None
+    pending_import_removal: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     def same_remote_state(self, other: _KeepRow) -> bool:
         return self.name == other.name and self.checked == other.checked
@@ -458,7 +459,7 @@ class GKeepSyncClient:
                 row = _KeepRow(name=name, checked=item.checked)
                 remote.append((role, item, row, prior.get(item.id)))
             for item_id, row in prior.items():
-                if not row.checked and item_id not in present:
+                if not row.checked and not row.pending_import_removal and item_id not in present:
                     removed.setdefault((role, normalize(row.name)), []).append(row)
 
         observed = {(_keep_destination(role, row), normalize(row.name)) for role, _, row, _ in remote}
