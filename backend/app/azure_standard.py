@@ -24,6 +24,7 @@ from .integrations import IntegrationUnavailable, ProductMatch
 from .items import cache_match, owned_items
 from .models import AzureStandardConnection, AzureStandardImportedLine, PantryItem, Product, User
 from .normalization import normalize
+from .provider_health import run_with_deadline
 from .setup import AccountStatus, Checker, PrivateInputRoute
 
 API_URL = "https://api.azurestandard.com"
@@ -1103,16 +1104,16 @@ def get_status(db: DB, user: CurrentUser, checker: Checker, check_catalog: bool 
     )
 
 
-def check_account(db: DB, user_id: int) -> tuple[AccountStatus, str]:
+def check_account(db: DB, user_id: int, deadline: float) -> tuple[AccountStatus, str]:
     """Verify the stored Azure Standard session with one read-only request."""
     try:
         with exclusive_sync(user_id):
-            return _verify_account(db, user_id)
+            return _verify_account(db, user_id, deadline)
     except HTTPException:
         return "unverified", "Another Azure Standard request is running. Try again shortly."
 
 
-def _verify_account(db: DB, user_id: int) -> tuple[AccountStatus, str]:
+def _verify_account(db: DB, user_id: int, deadline: float) -> tuple[AccountStatus, str]:
     expired = "session_expired", "Your Azure Standard session expired. Sign in again in Settings -> Azure Standard."
     session = read_session(db, user_id)
     if session is None:
@@ -1125,12 +1126,15 @@ def _verify_account(db: DB, user_id: int) -> tuple[AccountStatus, str]:
     params: dict[str, str | int] = {"status": "open,placed", "limit": 1, "start": 0}
     if session.person_id:
         params["filter-person"] = session.person_id
+
+    def probe(client: Client) -> list[dict[str, str]]:
+        response = _get_with_deadline(client, "/orders", params=params, deadline=deadline)
+        _reconcile_set_cookies(client, response)
+        _extract_order_list(_check_auth_response(response))
+        return _extract_cookies(client)
+
     try:
-        with open_client(session.cookies) as client:
-            response = _get_with_deadline(client, "/orders", params=params, deadline=time.monotonic() + TIMEOUT)
-            _reconcile_set_cookies(client, response)
-            _extract_order_list(_check_auth_response(response))
-            cookies = _extract_cookies(client)
+        cookies = run_with_deadline(lambda: open_client(session.cookies), probe, deadline)
     except AzureSessionExpired:
         expire_session(db, user_id, session.ciphertext)
         return expired

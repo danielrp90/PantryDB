@@ -1,12 +1,14 @@
 import json
 import logging
 from decimal import Decimal
+from threading import Event
+from time import monotonic
 
 import httpx
 import pytest
 from sqlalchemy import select
 
-from app import azure_cart, azure_standard, grocery_providers, provider_health
+from app import azure_cart, azure_standard, grocery_providers, provider_health, setup
 from app.app_settings import decrypt_value
 from app.integrations import ProductMatch, azure_product_url
 from app.items import cache_match
@@ -459,3 +461,29 @@ def test_push_does_not_create_an_order_before_reading_every_page(connected, azur
 
     assert connected.post(PUSH).status_code == 502
     assert not azure.writes()
+
+
+def test_setup_check_stays_within_one_budget(connected, azure, monkeypatch):
+    release = Event()
+
+    def hang(request):
+        release.wait(5)
+        return False
+
+    azure.fail_on = hang
+    monkeypatch.setattr(setup, "CHECK_TIMEOUT", 0.2)
+    started = monotonic()
+    body = connected.post("/api/setup/test/azure_standard").json()
+    elapsed = monotonic() - started
+    release.set()
+
+    assert body["account_status"] == "unverified"
+    assert elapsed < 2
+    assert connection()[1] is False
+
+
+def test_setup_check_skips_the_account_probe_when_the_budget_is_spent(connected, azure, monkeypatch):
+    monkeypatch.setattr(setup, "CHECK_TIMEOUT", 0)
+
+    assert connected.post("/api/setup/test/azure_standard").json()["account_status"] == "unverified"
+    assert not azure.requests

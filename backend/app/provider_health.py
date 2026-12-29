@@ -8,6 +8,7 @@ from concurrent.futures import Future
 from contextlib import suppress
 from threading import Event, Thread, get_ident
 from time import monotonic
+from typing import Callable, TypeVar
 
 from httpx import Client, HTTPError, InvalidURL, Request, Timeout, TimeoutException
 
@@ -41,6 +42,9 @@ gkeepapi.Keep().authenticate(credentials["email"], credentials["master_token"], 
 """
 
 
+T = TypeVar("T")
+
+
 class ProbeError(Exception):
     pass
 
@@ -52,11 +56,8 @@ def _remaining(deadline: float) -> float:
     return remaining
 
 
-def _probe_http(provider: SetupProviderName, deadline: float, config: MergedConfig) -> None:
-    def set_request_timeout(request: Request) -> None:
-        request.extensions["timeout"] = Timeout(_remaining(deadline)).as_dict()
-
-    base_url = "https://api.kroger.com" if provider == "kroger" else ""
+def run_with_deadline(open_client: Callable[[], Client], work: Callable[[Client], T], deadline: float) -> T:
+    """Run HTTP work in a worker thread so that the caller never waits past the deadline."""
     result = Future()
     cancelled = Event()
     client = None
@@ -64,16 +65,13 @@ def _probe_http(provider: SetupProviderName, deadline: float, config: MergedConf
     def run():
         nonlocal client
         try:
-            with Client(base_url=base_url, timeout=PROBE_TIMEOUT, follow_redirects=False,
-                        trust_env=provider not in {"ai_vision", "ollama"},
-                        event_hooks={"request": [set_request_timeout]}) as active_client:
+            with open_client() as active_client:
                 client = active_client
-                if not cancelled.is_set():
-                    _run_http_probe(provider, active_client, config)
+                value = None if cancelled.is_set() else work(active_client)
         except BaseException as exc:
             result.set_exception(exc)
         else:
-            result.set_result(None)
+            result.set_result(value)
 
     worker = Thread(target=run, daemon=True)
     _remaining(deadline)
@@ -89,7 +87,21 @@ def _probe_http(provider: SetupProviderName, deadline: float, config: MergedConf
 
             Thread(target=close, daemon=True).start()
         raise TimeoutException("Provider deadline expired.")
-    result.result()
+    return result.result()
+
+
+def _probe_http(provider: SetupProviderName, deadline: float, config: MergedConfig) -> None:
+    def set_request_timeout(request: Request) -> None:
+        request.extensions["timeout"] = Timeout(_remaining(deadline)).as_dict()
+
+    base_url = "https://api.kroger.com" if provider == "kroger" else ""
+    run_with_deadline(
+        lambda: Client(base_url=base_url, timeout=PROBE_TIMEOUT, follow_redirects=False,
+                       trust_env=provider not in {"ai_vision", "ollama"},
+                       event_hooks={"request": [set_request_timeout]}),
+        lambda client: _run_http_probe(provider, client, config),
+        deadline,
+    )
 
 
 def _run_http_probe(provider: SetupProviderName, client: Client, config: MergedConfig) -> None:

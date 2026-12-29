@@ -1,4 +1,5 @@
 import re
+from time import monotonic
 from typing import Annotated, Callable, Literal, Protocol, get_args
 
 import httpx
@@ -57,7 +58,9 @@ class ProviderCheckResult(BaseModel):
 
 
 AccountStatus = Literal["signed_in", "session_expired", "not_signed_in", "unverified"]
-AccountCheck = Callable[[Session, int], tuple[AccountStatus, str]]
+# The last argument is the monotonic deadline shared with the provider probe.
+AccountCheck = Callable[[Session, int, float], tuple[AccountStatus, str]]
+CHECK_TIMEOUT = 5.0
 
 
 class AzureStandardCheckResult(ProviderCheckResult):
@@ -297,10 +300,11 @@ def setup_status(db: DB, checker: Checker):
              summary="Check one integration", responses={401: {"description": "No valid session"}})
 def test_provider(provider: SetupProviderName, db: DB, user: CurrentUser, checker: Checker,
                   account_check: AzureAccountCheck):
+    deadline = monotonic() + CHECK_TIMEOUT
     result = checker.test(provider)
     if provider != "azure_standard" or account_check is None:
         return result
-    account_status, account_message = account_check(db, user.id)
+    account_status, account_message = account_check(db, user.id, deadline)
     return AzureStandardCheckResult(
         **result.model_dump(), account_status=account_status, account_message=account_message,
     )

@@ -286,7 +286,8 @@ approved items. Items sharing a SKU are added together.
 (`signed_in`, `session_expired`, `not_signed_in`, from the stored session).
 `POST /api/setup/test/azure_standard` reports catalog reachability in `status`
 and adds `account_status` (also `unverified`) and `account_message` after
-checking the session with Azure Standard.
+checking the session with Azure Standard. Both probes share one 5-second
+budget, so a slow catalog can leave the account `unverified`.
 
 Azure Standard catalog matches carry a `product_url` for the product page.
 Matches cached without one gain it on the next search or cart push.
